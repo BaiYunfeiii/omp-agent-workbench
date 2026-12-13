@@ -1,0 +1,362 @@
+use std::{
+    collections::HashMap,
+    path::Path as FsPath,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use subtle::ConstantTimeEq;
+use tokio::sync::OnceCell;
+
+use crate::{
+    launch::Launch,
+    store::{Binding, Failure, Inbox, QuestionRef, Receipt, Report, SessionRef, Snapshot, Store},
+};
+
+type Shared = Arc<App>;
+type Result<T> = std::result::Result<T, Failure>;
+type OpenKey = (String, String, i64);
+type OpenAttempt = Arc<OnceCell<std::result::Result<OpenReply, StatusCode>>>;
+
+pub struct App {
+    store: Mutex<Store>,
+    control: String,
+    source: String,
+    pub launch: Option<Launch>,
+    opens: Mutex<HashMap<OpenKey, OpenAttempt>>,
+    question_action: tokio::sync::Mutex<()>,
+}
+
+impl App {
+    pub fn new(store: Store, control: String, source: String, launch: Option<Launch>) -> Self {
+        Self {
+            store: Mutex::new(store),
+            control,
+            source,
+            launch,
+            opens: Mutex::default(),
+            question_action: tokio::sync::Mutex::default(),
+        }
+    }
+
+    pub fn db(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().expect("store lock")
+    }
+
+    fn control(&self, headers: &HeaderMap) -> Result<()> {
+        let token = bearer(headers)?;
+        if matches_token(token, &self.control) {
+            Ok(())
+        } else if matches_token(token, &self.source) {
+            Err(Failure::Forbidden)
+        } else {
+            Err(Failure::Unauthorized)
+        }
+    }
+
+    fn source(&self, headers: &HeaderMap) -> Result<()> {
+        let token = bearer(headers)?;
+        if matches_token(token, &self.source) {
+            Ok(())
+        } else if matches_token(token, &self.control) {
+            Err(Failure::Forbidden)
+        } else {
+            Err(Failure::Unauthorized)
+        }
+    }
+
+    fn worker<'a>(&self, headers: &'a HeaderMap) -> Result<Option<&'a str>> {
+        let token = bearer(headers)?;
+        if matches_token(token, &self.control) {
+            Ok(None)
+        } else if matches_token(token, &self.source) {
+            Err(Failure::Forbidden)
+        } else {
+            Ok(Some(token))
+        }
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Result<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| !value.is_empty())
+        .ok_or(Failure::Unauthorized)
+}
+
+fn matches_token(candidate: &str, expected: &str) -> bool {
+    bool::from(candidate.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+impl Failure {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Missing => StatusCode::NOT_FOUND,
+            Self::Conflict => StatusCode::CONFLICT,
+            Self::Database(_) => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        if let Self::Database(error) = &self {
+            eprintln!("Gateway database: {error}");
+        }
+        status_response(self.status())
+    }
+}
+
+fn status_response(status: StatusCode) -> Response {
+    (status, Json(json!({"error": status.canonical_reason()}))).into_response()
+}
+
+pub fn routes(app: Shared) -> Router {
+    Router::new()
+        .route("/v2/inbox", post(inbox))
+        .route("/v2/receipts/{id}", get(receipt))
+        .route("/v2/snapshot", get(snapshot))
+        .route("/v2/session/bind", post(bind))
+        .route("/v2/session/report", post(report))
+        .route("/v2/session/questions", post(assigned))
+        .route("/v2/questions/{id}/open", post(open))
+        .route("/v2/questions/{id}/transfer", post(transfer))
+        .route("/v2/tickets/{id}/stop", post(stop))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .with_state(app)
+}
+
+fn acceptable(text: &str, bound: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= bound && !text.contains('\0')
+}
+
+fn key(text: &str) -> bool {
+    acceptable(text, 256)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
+async fn inbox(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(event): Json<Inbox>,
+) -> Result<Response> {
+    app.source(&headers)?;
+    if event.kind != "request"
+        || !key(&event.event_id)
+        || !acceptable(&event.text, 30_000)
+        || event.title.as_ref().is_some_and(|s| !acceptable(s, 600))
+        || event.references.len() > 20
+        || event.references.iter().any(|s| !acceptable(s, 1024))
+        || event.tags.len() > 20
+        || event.tags.iter().any(|s| !acceptable(s, 160))
+    {
+        return Err(Failure::Invalid);
+    }
+    let (receipt, duplicate) = app.db().accept(event)?;
+    let status = if duplicate {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((status, Json(receipt)).into_response())
+}
+
+async fn receipt(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Receipt>> {
+    app.source(&headers)?;
+    Ok(Json(app.db().receipt(&id)?))
+}
+
+async fn snapshot(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Snapshot>> {
+    app.control(&headers)?;
+    Ok(Json(app.db().snapshot()?))
+}
+
+async fn bind(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(binding): Json<Binding>,
+) -> Result<Response> {
+    let worker = app.worker(&headers)?;
+    if !key(&binding.session_id)
+        || !key(&binding.instance_id)
+        || !acceptable(&binding.cwd, 4096)
+        || !FsPath::new(&binding.cwd).is_absolute()
+        || binding
+            .session_file
+            .as_ref()
+            .is_some_and(|s| !acceptable(s, 4096) || !FsPath::new(s).is_absolute())
+        || binding
+            .activation
+            .as_ref()
+            .is_some_and(|s| !acceptable(s, 2048))
+        || binding.title.as_ref().is_some_and(|s| !acceptable(s, 600))
+        || binding
+            .text
+            .as_ref()
+            .is_some_and(|s| !acceptable(s, 30_000))
+        || binding.ticket_id.as_ref().is_some_and(|s| !key(s))
+    {
+        return Err(Failure::Invalid);
+    }
+    let session = binding.session_id.clone();
+    let _action = app.question_action.lock().await;
+    let ticket = app.db().bind(binding, worker)?;
+    Ok(Json(json!({ "ticketId": ticket, "sessionId": session })).into_response())
+}
+
+async fn report(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(report): Json<Report>,
+) -> Result<StatusCode> {
+    let worker = app.worker(&headers)?;
+    if !key(&report.ticket_id)
+        || !key(&report.session_id)
+        || !key(&report.instance_id)
+        || report.question_id.as_ref().is_some_and(|s| !key(s))
+        || report
+            .summary
+            .as_ref()
+            .is_some_and(|s| !acceptable(s, 8192))
+        || report.node_id.as_ref().is_some_and(|s| !key(s))
+        || report.field_count.is_some_and(|n| !(0..=1024).contains(&n))
+    {
+        return Err(Failure::Invalid);
+    }
+    // The exact receiving session may anchor a transferred question while
+    // its activation mailbox is handling the open request.
+    let _action = if report.operation == "accept" {
+        None
+    } else {
+        Some(app.question_action.lock().await)
+    };
+    app.db().report(&report, worker)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn assigned(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(session): Json<SessionRef>,
+) -> Result<Response> {
+    let worker = app.worker(&headers)?;
+    let questions = app.db().assigned(&session, worker)?;
+    Ok(Json(json!({"questions":questions})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Transfer {
+    #[serde(flatten)]
+    current: QuestionRef,
+    to_session_id: String,
+}
+
+async fn transfer(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(target): Json<Transfer>,
+) -> Result<Response> {
+    app.control(&headers)?;
+    let _action = app.question_action.lock().await;
+    let version = app
+        .db()
+        .transfer(&id, &target.current, &target.to_session_id)?;
+    Ok(Json(json!({"sessionId":target.to_session_id,"version":version})).into_response())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenReply {
+    status: &'static str,
+    session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+async fn open(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(target): Json<QuestionRef>,
+) -> Response {
+    if let Err(error) = app.control(&headers) {
+        return error.into_response();
+    }
+    let key = (id.clone(), target.session_id.clone(), target.version);
+    let attempt = {
+        let mut active = app.opens.lock().expect("activation lock");
+        active.entry(key.clone()).or_default().clone()
+    };
+    let result = attempt
+        .get_or_init(|| async {
+            let _action = app.question_action.lock().await;
+            let current = app.db().target(&id, &target).map_err(|err| err.status())?;
+            let mut reply = OpenReply {
+                status: "unavailable",
+                session_id: current.session_id.clone(),
+                reason: None,
+            };
+            let reason = if !current.active {
+                "该原生会话当前未确认在线"
+            } else if current.activation.is_none() {
+                "该原生窗口未提供安全的唤起入口"
+            } else if let Some(launch) = &app.launch {
+                if let Some(outcome) = launch.activate(&current).await {
+                    if outcome.attached() {
+                        reply.status = "attached";
+                    }
+                    reply.reason = outcome.reason;
+                    app.db().target(&id, &target).map_err(|err| err.status())?;
+                    return Ok(reply);
+                }
+                "终端未确认已切到原生会话"
+            } else {
+                "尚未配置原生窗口唤起"
+            };
+            reply.reason = Some(reason.into());
+            Ok(reply)
+        })
+        .await;
+    let mut active = app.opens.lock().expect("activation lock");
+    if active
+        .get(&key)
+        .is_some_and(|entry| Arc::ptr_eq(entry, &attempt))
+    {
+        active.remove(&key);
+    }
+    match result {
+        Ok(reply) => Json(reply.clone()).into_response(),
+        Err(status) => status_response(*status),
+    }
+}
+
+async fn stop(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    app.control(&headers)?;
+    app.db().stop(&id)?;
+    Ok(StatusCode::OK)
+}

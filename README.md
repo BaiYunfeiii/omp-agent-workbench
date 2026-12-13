@@ -2,21 +2,21 @@
 
 让一个人用一张看板跟进多个委托。每张工单可有多个独立 OMP 会话同时工作。需要你决定时，点卡片回到对应的原生 TUI。关窗和重启之后仍能找回进展。
 
-**当前阶段**　新版仓库已建立，准备实施第一个增量。Rust Gateway、Rust + GPUI 看板、OMP 原生交互分别有实验记录，完整产品尚未联测。
+**当前阶段**　增量 1 已有可运行的本机链路。隔离环境中，关窗可收件，原生 OMP Router 可派出 Worker，GPUI 可找回原生待答。受管经典控制台已测前置，手开 ConPTY 已测身份核对、交接和原生答复。详见[启动、复验与当前限制](docs/releases/increment-1.md)。
 
 ## 从这里开始
 
-- [MVP 与三个增量](docs/mvp.md) · [待办](docs/backlog.md) · [验收 N1–N10](docs/verification.md)
+- [首轮可运行版本](docs/releases/increment-1.md) · [MVP 与三个增量](docs/mvp.md) · [待办](docs/backlog.md) · [验收 N1–N10](docs/verification.md)
 - [产品设计图册](docs/poc/008-prd-to-test/design.html) · [产品 PDF](docs/poc/008-prd-to-test/design.pdf) · [访谈原意](docs/poc/008-prd-to-test/discovery.md)
 - [架构决定 D29–D34](docs/architecture.md) · [技术方案](docs/poc/009-gateway-architecture/README.md) · [技术图册](docs/poc/009-gateway-architecture/technical.html) · [技术 PDF](docs/poc/009-gateway-architecture/technical.pdf)
 - [最新并行卡片与详情](docs/poc/010-desktop-board/README.md#同一工单的并行会话) · [看板实验源码](experiments/desktop-board/README.md) · [隔离探针](experiments/gateway-fit/README.md)
 - [术语](GLOSSARY.md) · [协作策略](docs/policy.md) · [Harness 参考](examples/harness/README.md) · [项目约定样例](docs/poc/008-prd-to-test/project-policy.md)
 
-## 第一迭代
+## 增量 1
 
-以 B059、B062、B066、B070、B071 为起点。普通 `omp` 默认独立运行，显式选入后才建卡或关联已有工单。另一路由监听器通过可信 HTTP 接口投递。看板关闭期间 Gateway 仍能收件、去重、按需启动可调教的 Router，安排 Worker 在原生 OMP 内执行。重新打开看板，能定位待答，回到正确的 TUI 作答并继续。先在本机隔离环境用合成数据验证。
+普通 `omp` 默认独立运行。在附带扩展的 TUI 中显式选入即可建卡或关联。另一入口接受带独立来源凭据的本机 HTTP 投递。Gateway 在看板关窗时继续入库和去重，根据配置按需启动 OMP Router，再分派私下调研。
 
-同一工作目录下同时开两个会话，检查双击、转交、旧问题和重启时都不会回错会话或重复执行。比较受管与手开 OMP 的技能、记忆、工具和审批行为。上限为 1 时仍能接单和叫停。独立测试与修复复测、完整并行恢复和工作机资源验证在后续增量推进。
+现有链路覆盖同目录手开双会话、按问题版本转交、并发打开、单名额时继续收件查询和叫停。重启时保留待答与未知名额。能力对照使用合成 Skill、Memory 和原生工具审批。真实个人环境、跨整机重启恢复、独立测试与修复复测见[后续验收](docs/verification.md)。
 
 ## 资料来源
 

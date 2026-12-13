@@ -36,12 +36,14 @@ export async function withTerminals(script, setup, test) {
     const agent = process.env.PI_CODING_AGENT_DIR;
     mkdirSync(agent);
     const options = await setup(root);
-    const {extension, origin, dispose, ask} = typeof options === "string" ? {extension:options} : options;
+    const {extension, origin, dispose, ask, extraExtensions = [], extraArgs = [], config = {},
+      nativeDiscovery = false} = typeof options === "string" ? {extension:options} : options;
     if (origin) assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
     writeFileSync(join(agent, "config.yml"), JSON.stringify({
       startup: { setupWizard: false, checkUpdate: false }, update: { auto: false }, task: { crossInstance: false },
       composer: { predictions: false }, spelling: { autocomplete: "off" },
       ...(ask ? {ask: {timeout: ask.timeout, notify: "off"}} : {}),
+      ...config,
     }));
     writeFileSync(join(agent, "models.yml"), JSON.stringify({ providers: {
       fixture: { api: "openai-completions", baseUrl: (origin ?? "http://127.0.0.1:1") + "/v1", apiKey: "local",
@@ -51,12 +53,14 @@ export async function withTerminals(script, setup, test) {
     writeFileSync(guard, `
       const send = globalThis.fetch;
       globalThis.fetch = (input, init) => {
-        if (new URL(input.url ?? input).origin !== ${JSON.stringify(origin)})
+        const target = new URL(input.url ?? input).origin;
+        if (target !== ${JSON.stringify(origin)} &&
+            !(target === process.env.OMP_WORKBENCH_URL && new URL(target).hostname === "127.0.0.1"))
           throw Error("network disabled outside the terminal fixture");
         return send(input, init);
       };`);
     const terminals = [];
-    async function open(name, resume) {
+    async function open(name, resume, env = {}) {
       const cwd = join(root, name);
       mkdirSync(cwd, {recursive:true});
       const ready = join(cwd,"ready");
@@ -64,18 +68,22 @@ export async function withTerminals(script, setup, test) {
       const tty = new PtySession();
       let tail = "", ended;
       const exit = tty.startArgv({ application: process.execPath, cwd, cols: 110, rows: 36, timeoutMs: 90000,
-        args: ["--preload", guard, cli, ...(origin ? ["--tools", ask ? "ask" : "write"] : ["--offline"]),
-          "--no-title", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp",
-          "--model", "fixture/unused", "--extension", extension, ...(resume ? ["--resume",resume] : [])],
+        env: { ...process.env, ...env },
+        args: ["--preload", guard, cli,
+          ...(origin ? (nativeDiscovery ? [] : ["--tools", ask ? "ask" : "write"]) : ["--offline"]),
+          "--no-title", ...(!nativeDiscovery ? ["--no-skills", "--no-rules", "--no-context-files"] : []), "--no-lsp",
+          "--model", "fixture/unused", "--extension", extension,
+          ...extraExtensions.flatMap(path => ["--extension", path]), ...extraArgs,
+          ...(resume ? ["--resume",resume] : [])],
       }, (error, text) => { tail = (tail + (error || text)).slice(-64000); }).then(r => ended = r);
       terminals.push({ tty, exit });
-      async function mark(key) {
+      async function mark(key, requireTui = true) {
         const file = join(cwd, key);
         for (let i = 0; i < 300; i++) {
           const text = existsSync(file) && readFileSync(file,"utf8");
           if (text && (key !== "ready" || text !== previous)) {
             const value = JSON.parse(text);
-            assert.ok(value.tty && value.ui && value.id);
+            if (requireTui) assert.ok(value.tty && value.ui && value.id);
             return value;
           }
           if (ended) break;

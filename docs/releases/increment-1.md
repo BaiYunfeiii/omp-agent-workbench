@@ -1,0 +1,102 @@
+# 增量 1 · 不再传话
+
+2026-12-13 · Windows x64 · Rust 1.100.1 MSVC · GPUI 0.2.2 · Bun 1.4.4 · OMP 19.2.1
+
+第一条产品链路由 Rust Gateway、独立 GPUI 看板和原生 OMP 组成。联测使用回环、隔离配置、合成资料和脚本模型。验收范围跟踪在 [Backlog](../backlog.md#访谈后的新版待验证项) 和 [N1–N10](../verification.md#新版协作验收)。
+
+## 启动与收件
+
+在有 Rust MSVC 工具链和 Windows SDK 的开发终端，从仓库根目录构建。
+
+~~~powershell
+cargo build --locked --manifest-path gateway/Cargo.toml
+cargo build --locked --manifest-path board/Cargo.toml
+~~~
+
+下面用本机新库测试收件与看板。看板和手开 TUI 使用控制凭据，投递方使用单独的来源凭据。
+
+~~~powershell
+$workbenchRun = Join-Path $PWD ('.runtime/smoke-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $workbenchRun | Out-Null
+$env:OMP_WORKBENCH_DB = Join-Path $workbenchRun 'workbench.sqlite'
+$env:OMP_WORKBENCH_PORT = '0'
+$env:OMP_WORKBENCH_LIMIT = '1'
+$env:OMP_WORKBENCH_TOKEN = [guid]::NewGuid().ToString('N')
+$env:OMP_WORKBENCH_SOURCE_TOKEN = [guid]::NewGuid().ToString('N')
+Remove-Item Env:OMP_WORKBENCH_LAUNCH -ErrorAction SilentlyContinue
+$gatewayLog = Join-Path $workbenchRun 'gateway.log'
+$gateway = Start-Process -PassThru -WindowStyle Hidden -RedirectStandardOutput $gatewayLog -FilePath (Resolve-Path 'gateway/target/debug/omp-workbench-gateway.exe')
+try {
+    $startup = $null
+    for ($attempt = 0; $attempt -lt 40 -and !$gateway.HasExited; $attempt++) {
+        $startup = Select-String -LiteralPath $gatewayLog -Pattern '^OMP_WORKBENCH_URL=(.*)$' | Select-Object -First 1
+        if ($startup) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if (!$startup) { throw 'Gateway did not report a listening address' }
+    $env:OMP_WORKBENCH_URL = $startup.Matches[0].Groups[1].Value
+    $eventBody = @{ eventId = 'synthetic-001'; kind = 'request'; text = '调研合成订单的取消期限'; tags = @('合成') } | ConvertTo-Json
+    Invoke-RestMethod "$env:OMP_WORKBENCH_URL/v2/inbox" -Method Post -ContentType 'application/json; charset=utf-8' -Headers @{ Authorization = "Bearer $env:OMP_WORKBENCH_SOURCE_TOKEN" } -Body $eventBody
+    Start-Process -Wait -FilePath (Resolve-Path 'board/target/debug/omp-workbench-board.exe')
+} finally {
+    if (!$gateway.HasExited) { Stop-Process -InputObject $gateway }
+}
+~~~
+
+Gateway 绑定 IPv4 回环。端口设为 0 时，客户端用 Gateway 打印的实际 URL。未配置 Router 和 Worker 时，来件保存在看板的待分派卡。首次 202，同号同内容重投 200 并返回原回执，同号异文 409。回执确认入库，处置状态见看板。首个来源接口处理有权投递的明确新办，续办、CI 事件与真实来源待联调。
+
+### 原生 TUI 与自动执行
+
+手开隔离配置的 OMP 时，附加 `--extension <绝对路径>/omp/workbench.ts`。用 `/workbench new <委托>` 新办，或用 `/workbench link <工单 ID>` 关联。扩展在选入前不登记聊天。用原生 `ask` 填表，或用 `/workbench question <描述>` 登记需人答复的讨论。Agent 也可调用关联后启用的 `workbench_report`。用 `/workbench pending` 查看当前讨论和版本，再用 `/workbench resolve <问题 ID> <版本> <本人答复>` 写回原生会话。
+
+Gateway 通过 `OMP_WORKBENCH_LAUNCH` 读取本机 JSON。配置、凭据、个人会话、数据库和工单目录存放于仓库外或忽略目录。
+
+| 字段 | 用途 |
+| --- | --- |
+| `cwd` | 固定的绝对工作目录 |
+| `router` | 绝对 Bun 可执行文件及 `omp/router.mjs` 的绝对路径。Gateway 的启动环境另提供 `OMP_ROUTER_BUN`、`OMP_ROUTER_CLI`、`OMP_ROUTER_MODEL` |
+| `worker` | 绝对 Bun 可执行文件、OMP CLI 及参数，包括 `--extension` 和扩展绝对路径。与 Router 同时配置时开启自动分派 |
+| `activation` | 可选。绝对 Bun 可执行文件及 `omp/activate.mjs` 的绝对路径，供 Gateway 尝试唤起原生会话 |
+| `newConsole` | Windows 默认创建自己的原生控制台。无界面测试进程可设为 `false` |
+
+可运行的隔离配置及回环模型见 [原生联测](../../tests/omp-integrated.mjs)。Router 是按需启动的无工具 OMP，读取所选 Harness 并给出调研或澄清建议及理由。Gateway 只接受这两种处置，由固定配置启动研究用途的 Worker。澄清显示在「待我处理」，收到答复后恢复分派的流程留待实现。合成联测的 Worker 只用原生 ask 和报告工具。实际工具能力由运行配置提供，试验委托限私下调研。
+
+## 接口与状态
+
+| 接口 | 本轮语义 |
+| --- | --- |
+| `POST /v2/inbox`、`GET /v2/receipts/{id}` | 来源凭据，事务写入请求、卡片和回执 |
+| `GET /v2/snapshot` | 控制凭据，一致快照。GPUI 校验协议版本，异步轮询，断线保留上次数据和时间并禁用控制 |
+| `POST /v2/session/bind`、`report`、`questions` | 手开本人使用控制凭据，受管运行使用本次启动凭据。心跳确认活会话。讨论与两种原生交互分别记账 |
+| `POST /v2/questions/{id}/open` | 核对问题版本、会话、进程实例和原生分支节点。同一目标的并发请求合并。打开结果与作答独立 |
+| `POST /v2/questions/{id}/transfer` | 只转交指定讨论问题，由接收会话建立新版本的分支节点。其他问题和原生交互留在各自当前会话 |
+| `POST /v2/tickets/{id}/stop` | 立即入库并禁止新派工。请求结束本 Gateway 持有的受管进程，确认退出后释放名额。手开 TUI 仍由本人控制 |
+
+工单关联多个会话。每个会话可登记多项独立问题。执行和等待按会话保存，卡片分行汇总，标签按完整值做交集筛选。原生表单记为一次交互，字段数与结果另存。超时、取消、无效和审批拒绝不会处理已登记的讨论或改变授权。
+
+## 复验
+
+~~~powershell
+python tests/gateway_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+cargo test --locked --manifest-path board/Cargo.toml
+npm install --prefix .runtime --no-save --package-lock=false @oh-my-pi/pi-coding-agent@19.2.1 bun@1.4.4
+.runtime/node_modules/bun/bin/bun.exe tests/omp-native.mjs .runtime/node_modules
+.runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules
+~~~
+
+装有 Python Pillow、可创建 Win32 私有桌面的 Windows 环境可执行 `python -B tests/board_window_smoke.py`。截图写入忽略目录。
+
+| 实测 | 结果 |
+| --- | --- |
+| Gateway 黑盒，5 项通过 | 并发重投只入一单，凭据相互隔离。A 执行与 B 等待分别保留。双击只发一次激活。同一问题交接后旧会话和错节点无法处理。满额时继续收件、查询和叫停。强退 Gateway 后保留未答与未知名额，旧运行凭据无法重复派工。Router、Worker 和激活器为合成进程 |
+| 真实 GPUI + 真实 Gateway | Windows 私有桌面验证关窗收件、重开、同目录双会话详情、双击本机入口、界面叫停后旧题保留且入口禁用、断线保留快照并禁用操作。激活目标由合成适配器记录 |
+| 真实 Gateway + OMP | 同一合成原文在修改 Router 的隔离 AGENTS 前后得到调研与澄清两种处置。受管 Worker 在原生 TUI 提问，实际切到经典控制台前台，并在名额为 1 时被叫停。两个同目录手开 ConPTY 验证旧版本 409、B 接收交接并回答、A 原生提交表单后继续且另一讨论仍保留。手开 ConPTY 核验成功后提示手切 |
+| 原生能力对照 | 普通与受管 OMP 均加载合成 Skill，能查回相同的 Mnemopi 记忆，原生工具清单及写入审批拒绝一致。另验带默认值的原生表单超时不确认业务决定。两组均用同一隔离配置和脚本模型 |
+
+桌面的双击检查与原生控制台的前台检查来自两条复验。自动执行的经典控制台证据通过 Gateway 接口触发。当前叫停针对 Gateway 持有的进程，派生进程和已发起工具动作需核对现场。原生审批期间叫停、已有讨论与原生表单合并提醒待复验。
+
+## 本轮取舍
+
+- Minimalist 与 QA 优先验证单一写入者、事务去重和首条可运行链路。Visionary 与 TL 要求先持久预约名额，按实际退出释放，并显式保留未知状态。采用快照轮询及单条默认 Router → Worker 路径，数据允许同单多会话。
+- UX 保留三列、一单一卡、详情分会话及原生作答。入口只按当前问题绑定定位。Windows Terminal 和隐藏 ConPTY 可能没有可见的附属控制台， 核验后提示手切，保留原待答。工作机出现可靠跨重启接续需求且身份复核通过后，再引入持久终端宿主。
+- 当前还需验证任意手开窗口前置、整机重启、未知执行核销、个人真实能力、真实模型分派、Project Policy 调度和跨分支交接依据。桌面通知、续办事件、多 Worker 自动调度和外部协作流程留待后续增量。

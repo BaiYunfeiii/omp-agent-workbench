@@ -1,0 +1,15 @@
+[package]
+name = "omp-workbench-board"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[profile.release]
+strip = "debuginfo"

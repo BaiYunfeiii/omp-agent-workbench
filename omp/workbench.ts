@@ -1,0 +1,346 @@
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { randomUUID } from "node:crypto";
+import { activateConsole } from "./windows-console.ts";
+
+const markerType = "omp-workbench-question";
+const toolName = "workbench_report";
+
+type Kind = "discussion" | "ask" | "approval";
+type Outcome = "submitted" | "cancelled" | "timedOut" | "invalid" | "approved" | "denied";
+type Identity = {
+  ticketId: string;
+  sessionId: string;
+  sessionFile?: string;
+  cwd: string;
+  instanceId: string;
+};
+type Question = { questionId: string; version: number; nodeId: string; kind: Kind };
+type Binding = Identity & { context: ExtensionContext; questions: Map<string, Question> };
+type Pending = { binding: Binding; question: Question; reported: Promise<void> };
+type AssignedQuestion = { id: string; version: number; summary: string; kind: Kind; nodeId?: string | null };
+
+export default function workbench(pi: ExtensionAPI) {
+  const managed = process.env.OMP_WORKBENCH_RUN;
+  const token = managed || process.env.OMP_WORKBENCH_TOKEN;
+  const configuredUrl = process.env.OMP_WORKBENCH_URL;
+  const ticket = process.env.OMP_WORKBENCH_TICKET;
+  const instanceId = randomUUID();
+  const activationKey = randomUUID();
+  const pending = new Map<string, Pending>();
+  let current: Binding | undefined;
+  let mailbox: ReturnType<typeof Bun.serve> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+
+  function getOrigin() {
+    if (!configuredUrl || !token) throw new Error("未配置本机工作台地址和凭据");
+    const origin = new URL(configuredUrl);
+    if (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1" || !origin.port ||
+        origin.pathname !== "/" || origin.search || origin.hash || origin.username || origin.password) {
+      throw new Error("工作台地址须为带端口的 HTTP 回环地址");
+    }
+    return origin;
+  }
+
+  async function post(route: string, data: object) {
+    const response = await fetch(new URL(`/v2/session/${route}`, getOrigin()), {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(data),
+      redirect: "error",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) throw new Error(`工作台未接受 ${route}（HTTP ${response.status}）`);
+    return response;
+  }
+
+  function identity(ctx: ExtensionContext) {
+    return {
+      sessionId: ctx.sessionManager.getSessionId(),
+      sessionFile: ctx.sessionManager.getSessionFile(),
+      cwd: ctx.cwd,
+      instanceId,
+    };
+  }
+
+  function isMainTui(ctx: ExtensionContext) {
+    return ctx.agent.kind === "main" && ctx.mode === "tui" && ctx.hasUI;
+  }
+
+  function getBinding(ctx: ExtensionContext) {
+    const actual = identity(ctx);
+    if (!isMainTui(ctx) || !current || actual.sessionId !== current.sessionId ||
+        actual.sessionFile !== current.sessionFile || actual.cwd !== current.cwd) return undefined;
+    return current;
+  }
+
+  function hasNode(ctx: ExtensionContext, question: Question) {
+    return ctx.sessionManager.getBranch().some(entry => {
+      if (entry.id !== question.nodeId || entry.type !== "custom" || entry.customType !== markerType) return false;
+      const data = entry.data as { questionId?: string; version?: number } | undefined;
+      return data?.questionId === question.questionId && data.version === question.version;
+    });
+  }
+
+  function startMailbox() {
+    mailbox ??= Bun.serve({
+      hostname: "127.0.0.1", port: 0, maxRequestBodySize: 8192,
+      async fetch(request) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/open") {
+          return new Response(null, { status: 404 });
+        }
+        if (request.headers.get("authorization") !== `Bearer ${activationKey}`) {
+          return new Response(null, { status: 401 });
+        }
+        const binding = current;
+        const supplied = await request.json().catch(() => null);
+        if (!binding || !supplied || getBinding(binding.context) !== binding ||
+            supplied.ticketId !== binding.ticketId || supplied.sessionId !== binding.sessionId ||
+            (supplied.sessionFile ?? undefined) !== binding.sessionFile || supplied.cwd !== binding.cwd ||
+            supplied.instanceId !== binding.instanceId) {
+          return Response.json({ status: "unavailable", reason: "当前原生会话的身份已变化" });
+        }
+        let question = binding.questions.get(supplied.questionId);
+        if (supplied.nodeId == null || !question) {
+          // Gateway holds the question action lock during open. This endpoint is read-only.
+          const assignment = (await assigned(binding).catch(() => [])).find(item =>
+            item.id === supplied.questionId && item.version === supplied.version);
+          question = assignment && await hydrate(binding, assignment).catch(() => undefined);
+        }
+        if (getBinding(binding.context) !== binding || !question || supplied.version !== question.version ||
+            (supplied.nodeId != null && supplied.nodeId !== question.nodeId) || !hasNode(binding.context, question)) {
+          return Response.json({ status: "unavailable", reason: "当前分支已没有这个问题版本" });
+        }
+        return Response.json(activateConsole());
+      },
+    });
+    return `${mailbox.port}:${activationKey}`;
+  }
+
+  function report(binding: Binding, operation: string, fields: object = {}) {
+    return post("report", {
+      ticketId: binding.ticketId, sessionId: binding.sessionId, instanceId: binding.instanceId,
+      operation, ...fields,
+    });
+  }
+
+  async function assigned(binding: Binding): Promise<AssignedQuestion[]> {
+    const response = await post("questions", {
+      ticketId: binding.ticketId, sessionId: binding.sessionId, instanceId: binding.instanceId,
+    });
+    const result = await response.json();
+    return result.questions;
+  }
+
+  async function bind(ctx: ExtensionContext, target: { ticketId?: string; title?: string; text?: string }) {
+    if (!isMainTui(ctx)) throw new Error("请在原生 OMP 主会话中使用工作台");
+    if (current) throw new Error("本会话已关联，请从工单详情查看");
+    getOrigin();
+    const identified = identity(ctx);
+    const response = await post("bind", { ...identified, ...target, activation: startMailbox() });
+    const linked = await response.json();
+    if (linked.sessionId !== identified.sessionId || !linked.ticketId ||
+        identity(ctx).sessionId !== identified.sessionId ||
+        (target.ticketId !== undefined && target.ticketId !== linked.ticketId)) {
+      throw new Error("工作台返回的会话身份不一致");
+    }
+    const binding = { ...identified, ticketId: linked.ticketId, context: ctx, questions: new Map() };
+    current = binding;
+    pi.setActiveTools([...new Set([...pi.getActiveTools(), toolName])]);
+    heartbeat = setInterval(() => {
+      if (getBinding(ctx) === binding) void report(binding, "heartbeat").catch(() => {});
+    }, 5000);
+    return binding;
+  }
+
+  async function deactivate() {
+    const binding = current;
+    if (!binding) return;
+    current = undefined;
+    clearInterval(heartbeat);
+    pending.clear();
+    binding.questions.clear();
+    pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName));
+    await report(binding, "inactive").catch(() => {});
+  }
+
+  function markQuestion(ctx: ExtensionContext, questionId: string, version: number, kind: Kind, summary: string) {
+    pi.appendEntry(markerType, { questionId, version, kind, summary });
+    const entry = ctx.sessionManager.getBranch().find(entry => entry.type === "custom" &&
+      entry.customType === markerType &&
+      (entry.data as { questionId?: string; version?: number } | undefined)?.questionId === questionId &&
+      (entry.data as { version?: number }).version === version);
+    if (!entry) throw new Error("无法在当前会话分支找到工作台标记");
+    return { questionId, version, nodeId: entry.id, kind };
+  }
+
+  async function hydrate(binding: Binding, item: AssignedQuestion) {
+    const ctx = binding.context;
+    if (getBinding(ctx) !== binding || item.kind !== "discussion") return undefined;
+    const cached = binding.questions.get(item.id);
+    const question = cached?.version === item.version && (!item.nodeId || item.nodeId === cached.nodeId) && hasNode(ctx, cached)
+      ? cached
+      : item.nodeId
+        ? { questionId: item.id, version: item.version, kind: item.kind, nodeId: item.nodeId }
+        : markQuestion(ctx, item.id, item.version, item.kind, item.summary);
+    if (!hasNode(ctx, question)) return undefined;
+    binding.questions.set(item.id, question);
+    if (!item.nodeId) await report(binding, "accept", question);
+    return question;
+  }
+
+  function addQuestion(binding: Binding, ctx: ExtensionContext, kind: Kind, summary: string) {
+    const question = markQuestion(ctx, randomUUID(), 1, kind, summary);
+    binding.questions.set(question.questionId, question);
+    const reported = report(binding, "question", { ...question, summary }).then(() => {});
+    return { binding, question, reported };
+  }
+
+  function notifyError(ctx: ExtensionContext, error: unknown) {
+    ctx.ui.notify(error instanceof Error ? error.message : "工作台未能同步", "warning");
+  }
+
+  function observeStart(ctx: ExtensionContext, callId: string, kind: "ask" | "approval", summary: string) {
+    const binding = getBinding(ctx);
+    const key = `${kind}:${callId}`;
+    if (!binding || pending.has(key)) return;
+    try {
+      const record = addQuestion(binding, ctx, kind, summary);
+      pending.set(key, record);
+      void record.reported.catch(error => notifyError(ctx, error));
+    } catch (error) {
+      notifyError(ctx, error);
+    }
+  }
+
+  function observeEnd(ctx: ExtensionContext, callId: string, kind: "ask" | "approval", toolOutcome: Outcome, fieldCount?: number) {
+    const key = `${kind}:${callId}`;
+    const record = pending.get(key);
+    if (!record || getBinding(ctx) !== record.binding) return;
+    pending.delete(key);
+    record.binding.questions.delete(record.question.questionId);
+    void record.reported.then(() => report(record.binding, "resolve", {
+      ...record.question, toolOutcome, fieldCount,
+    })).catch(error => notifyError(ctx, error));
+  }
+
+  pi.registerTool({
+    name: toolName,
+    label: "工作台进展",
+    description: "仅在已关联会话中登记确需本人答复的讨论，或报告当前执行摘要。不会替本人答复或批准。",
+    parameters: pi.zod.object({
+      kind: pi.zod.enum(["discussion", "running", "waiting", "deliver"]),
+      summary: pi.zod.string().min(1).max(2000),
+    }),
+    defaultInactive: true,
+    approval: "write",
+    async execute(_id, { kind, summary }, _signal, _update, ctx) {
+      const binding = getBinding(ctx);
+      if (!binding) throw new Error("当前会话尚未关联工作台");
+      if (kind === "discussion") {
+        const { question, reported } = addQuestion(binding, ctx, kind, summary);
+        await reported;
+        return { content: [{ type: "text", text: `已登记问题 ${question.questionId}（版本 ${question.version}）` }] };
+      }
+      await report(binding, kind, { summary });
+      return { content: [{ type: "text", text: "已同步工作台" }] };
+    },
+  });
+
+  pi.registerCommand("workbench", {
+    description: "工作台关联、登记讨论或同步本人答复",
+    async handler(args, ctx) {
+      if (!isMainTui(ctx)) return;
+      const [action, ...parts] = args.trim().split(/\s+/);
+      const argument = args.trim().slice(action.length).trim();
+      try {
+        if (action === "new" && argument) {
+          if (managed) throw new Error("受管会话无法新建工单");
+          const linked = await bind(ctx, { title: argument.slice(0, 100), text: argument });
+          ctx.ui.notify(`已关联 ${linked.ticketId}`, "info");
+          pi.sendUserMessage(argument);
+          return;
+        }
+        if (action === "link" && parts.length === 1) {
+          if (managed) throw new Error("受管会话无法重新关联");
+          const linked = await bind(ctx, { ticketId: argument });
+          ctx.ui.notify(`已关联 ${linked.ticketId}`, "info");
+          return;
+        }
+        const binding = getBinding(ctx);
+        if (action === "pending" && !argument && binding) {
+          const pending = await Promise.all((await assigned(binding)).map(async item =>
+            await hydrate(binding, item) ? `${item.id} ${item.version} ${item.summary}` : ""));
+          const description = pending.filter(Boolean).join("\n");
+          ctx.ui.notify(description || "本会话没有已核对的待答讨论", "info");
+          return;
+        }
+        if (action === "question" && argument && binding) {
+          const { question, reported } = addQuestion(binding, ctx, "discussion", argument);
+          await reported;
+          ctx.ui.notify(`已登记 ${question.questionId} ${question.version}`, "info");
+          return;
+        }
+        if (action === "resolve" && parts.length >= 3 && binding) {
+          const [id, version] = parts;
+          const item = (await assigned(binding)).find(item => item.id === id && String(item.version) === version);
+          const question = item && await hydrate(binding, item);
+          if (!question || question.kind !== "discussion" || version !== String(question.version) || !hasNode(ctx, question)) {
+            throw new Error("本会话的讨论版本已失效，请从工作台重新定位");
+          }
+          const summary = argument.replace(/^\S+\s+\S+\s+/, "");
+          pi.appendEntry("omp-workbench-answer", { questionId: id, version: question.version, summary });
+          await report(binding, "resolve", { ...question, summary });
+          binding.questions.delete(id);
+          ctx.ui.notify(`已同步本人答复 ${id}`, "info");
+          if (getBinding(ctx) === binding) pi.sendUserMessage(summary);
+          return;
+        }
+        ctx.ui.notify("用法 /workbench new <委托>、link <工单>、question <讨论>、pending、resolve <问题 ID> <版本> <本人答复>", "info");
+      } catch (error) {
+        notifyError(ctx, error);
+      }
+    },
+  });
+
+  pi.on("session_start", async (_event, ctx) => {
+    if (!managed || !ticket || !isMainTui(ctx)) return;
+    try {
+      const binding = await bind(ctx, { ticketId: ticket });
+      const prompt = process.env.OMP_WORKBENCH_PROMPT;
+      if (prompt && getBinding(ctx) === binding) pi.sendUserMessage(prompt);
+    } catch (error) {
+      notifyError(ctx, error);
+      ctx.shutdown();
+    }
+  });
+  pi.on("session_switch", deactivate);
+  pi.on("session_branch", deactivate);
+  pi.on("session_shutdown", async () => {
+    await deactivate();
+    await mailbox?.stop(true);
+  });
+
+  pi.on("tool_execution_start", (event, ctx) => {
+    if (event.toolName === "ask") {
+      observeStart(ctx, event.toolCallId, "ask", "原生 OMP 正在请求输入");
+    }
+  });
+  pi.on("tool_result", (event, ctx) => {
+    if (event.toolName !== "ask") return;
+    const details = event.details as { timedOut?: boolean; answers?: Array<{ answer?: string }> } | undefined;
+    const fields = details?.answers;
+    const outcome = details?.timedOut ? "timedOut" : event.isError ? "cancelled" :
+      fields?.some(field => Boolean(field.answer?.trim())) ? "submitted" : "invalid";
+    observeEnd(ctx, event.toolCallId, "ask", outcome, fields?.length);
+  });
+  pi.on("tool_approval_requested", (event, ctx) => {
+    if (event.sessionId === identity(ctx).sessionId) {
+      observeStart(ctx, event.toolCallId, "approval", `原生 OMP 工具审批 · ${event.toolName}`);
+    }
+  });
+  pi.on("tool_approval_resolved", (event, ctx) => {
+    if (event.sessionId === identity(ctx).sessionId) {
+      observeEnd(ctx, event.toolCallId, "approval", event.approved ? "approved" : "denied");
+    }
+  });
+}
