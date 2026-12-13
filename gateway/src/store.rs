@@ -8,6 +8,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::limits::{self, ExecutionLimit};
+
 pub type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Debug)]
@@ -38,6 +40,52 @@ fn now() -> i64 {
 
 const LEASE_SECONDS: i64 = 30;
 
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    Manual,
+    Research,
+    Implement,
+}
+
+impl Scope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Research => "research",
+            Self::Implement => "implement",
+        }
+    }
+
+    fn from_database(value: &str) -> Self {
+        match value {
+            "manual" => Self::Manual,
+            "research" => Self::Research,
+            "implement" => Self::Implement,
+            _ => unreachable!("scope is constrained by SQLite"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Ingress {
+    Listener,
+    Owner,
+}
+
+impl Ingress {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Listener => "listener",
+            Self::Owner => "owner",
+        }
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Inbox {
@@ -49,6 +97,10 @@ pub struct Inbox {
     pub references: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paused: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -113,12 +165,15 @@ pub struct Target {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub protocol: u8,
     pub tickets: Vec<TicketView>,
+    pub execution_limit: ExecutionLimit,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TicketView {
     id: String,
     title: String,
@@ -126,6 +181,9 @@ pub struct TicketView {
     state: String,
     revision: i64,
     tags: Vec<String>,
+    tags_revision: i64,
+    scope: Scope,
+    paused: bool,
     execution: Option<String>,
     waiting: Option<String>,
     sessions: Vec<SessionView>,
@@ -189,6 +247,8 @@ pub struct Run {
     pub role: Role,
     pub text: String,
     pub references: Vec<String>,
+    pub scope: Scope,
+    pub console_job: Option<String>,
 }
 
 pub struct Store {
@@ -197,7 +257,10 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(
+        path: &Path,
+        initial_limit: u32,
+    ) -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let parent = path
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
@@ -222,6 +285,7 @@ impl Store {
         crate::migrations::apply_embedded(&mut db)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         let tx = db.transaction()?;
+        limits::initialize(&tx, initial_limit)?;
         tx.execute_batch(
             "UPDATE tickets SET state='unknown', revision=revision+1,
                 waiting='先核对上次进程，当前名额仍保留'
@@ -231,19 +295,27 @@ impl Store {
              UPDATE sessions SET seen=0 WHERE seen>0;",
         )?;
         tx.commit()?;
-        Ok(Self {
+        let mut store = Self {
             db,
             _instance_lock: lock,
-        })
+        };
+        store.reconcile_console_jobs()?;
+        Ok(store)
     }
 
-    pub fn accept(&mut self, event: Inbox) -> Result<(Receipt, bool)> {
+    pub fn accept(&mut self, actor: Ingress, event: Inbox) -> Result<(Receipt, bool)> {
+        let scope = match (actor, event.scope) {
+            (Ingress::Listener, None) if !event.paused => Scope::Research,
+            (Ingress::Listener, _) => return Err(Failure::Forbidden),
+            (Ingress::Owner, Some(scope @ (Scope::Research | Scope::Implement))) => scope,
+            (Ingress::Owner, _) => return Err(Failure::Invalid),
+        };
         let body = serde_json::to_string(&event).expect("inbox serializes");
         let tx = self.db.transaction()?;
         let previous = tx
             .query_row(
-                "SELECT body,response FROM receipts WHERE event_id=?1",
-                [&event.event_id],
+                "SELECT body,response FROM receipts WHERE actor=?1 AND event_id=?2",
+                params![actor.name(), event.event_id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
@@ -261,7 +333,7 @@ impl Store {
         let receipt = Receipt {
             receipt_id: id(),
             ticket_id: id(),
-            state: "queued".into(),
+            state: if event.paused { "paused" } else { "queued" }.into(),
             revision: 1,
         };
         let title = event
@@ -269,13 +341,21 @@ impl Store {
             .unwrap_or_else(|| event.text.trim().chars().take(72).collect());
         let tags = serde_json::to_string(&event.tags).expect("tags serialize");
         tx.execute(
-            "INSERT INTO tickets(id,title,text,tags,state,waiting)
-             VALUES (?1,?2,?3,?4,'queued','等 Router 分派')",
-            params![receipt.ticket_id, title, event.text, tags],
+            "INSERT INTO tickets(id,title,text,tags,state,waiting,scope,paused)
+             VALUES (?1,?2,?3,?4,'queued','等 Router 分派',?5,?6)",
+            params![
+                receipt.ticket_id,
+                title,
+                event.text,
+                tags,
+                scope.name(),
+                event.paused
+            ],
         )?;
         tx.execute(
-            "INSERT INTO receipts(event_id,body,id,ticket_id,response) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT INTO receipts(actor,event_id,body,id,ticket_id,response) VALUES (?1,?2,?3,?4,?5,?6)",
             params![
+                actor.name(),
                 event.event_id,
                 body,
                 receipt.receipt_id,
@@ -287,14 +367,69 @@ impl Store {
         Ok((receipt, false))
     }
 
-    pub fn receipt(&self, id: &str) -> Result<Receipt> {
+    pub fn receipt(&self, actor: Ingress, id: &str) -> Result<Receipt> {
         self.db
-            .query_row("SELECT response FROM receipts WHERE id=?1", [id], |row| {
-                row.get::<_, String>(0)
-            })
+            .query_row(
+                "SELECT response FROM receipts WHERE actor=?1 AND id=?2",
+                params![actor.name(), id],
+                |row| row.get::<_, String>(0),
+            )
             .optional()?
             .map(|response| serde_json::from_str(&response).expect("saved receipt"))
             .ok_or(Failure::Missing)
+    }
+
+    pub fn execution_limit(&self) -> Result<ExecutionLimit> {
+        Ok(limits::view(&self.db)?)
+    }
+
+    pub fn set_execution_limit(&self, limit: u32, revision: i64) -> Result<ExecutionLimit> {
+        limits::update(&self.db, limit, revision)
+    }
+
+    pub fn set_gate(&self, ticket: &str, paused: bool, revision: i64) -> Result<()> {
+        let (state, actual, current): (String, i64, bool) = self
+            .db
+            .query_row(
+                "SELECT state,revision,paused FROM tickets WHERE id=?1 AND scope<>'manual'",
+                [ticket],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .ok_or(Failure::Missing)?;
+        if matches!(state.as_str(), "stopped" | "delivered") || revision != actual {
+            return Err(Failure::Conflict);
+        }
+        if current != paused {
+            self.db.execute(
+                "UPDATE tickets SET paused=?2, revision=revision+1 WHERE id=?1",
+                params![ticket, paused],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn set_tags(&self, ticket: &str, tags: &[String], revision: i64) -> Result<()> {
+        let (current, actual): (String, i64) = self
+            .db
+            .query_row(
+                "SELECT tags,tags_revision FROM tickets WHERE id=?1",
+                [ticket],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Failure::Missing)?;
+        if revision != actual {
+            return Err(Failure::Conflict);
+        }
+        let next = serde_json::to_string(tags).expect("tags serialize");
+        if current != next {
+            self.db.execute(
+                "UPDATE tickets SET tags=?2, tags_revision=tags_revision+1 WHERE id=?1",
+                params![ticket, next],
+            )?;
+        }
+        Ok(())
     }
 
     fn validate_worker(&self, ticket: &str, token: &str) -> Result<()> {
@@ -580,6 +715,14 @@ impl Store {
             }
             "deliver" => {
                 let summary = report.summary.as_deref().ok_or(Failure::Invalid)?;
+                let needs_verification: bool = tx.query_row(
+                    "SELECT scope='implement' FROM tickets WHERE id=?1",
+                    [&report.ticket_id],
+                    |row| row.get(0),
+                )?;
+                if needs_verification {
+                    return Err(Failure::Conflict);
+                }
                 let pending: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND pending=1)",
                     [&report.ticket_id],
@@ -664,20 +807,27 @@ impl Store {
     pub fn stop(&self, ticket: &str) -> Result<()> {
         let updated = self.db.execute(
             "UPDATE tickets SET state='stopped', execution='已收到停止指令', waiting=NULL, revision=revision+1
-             WHERE id=?1 AND state<>'stopped'", [ticket],
+             WHERE id=?1 AND state NOT IN ('stopped','delivered')", [ticket],
         )?;
         if updated == 0 {
-            self.db
-                .query_row("SELECT 1 FROM tickets WHERE id=?1", [ticket], |_| Ok(()))
+            let state: String = self
+                .db
+                .query_row("SELECT state FROM tickets WHERE id=?1", [ticket], |row| {
+                    row.get(0)
+                })
                 .optional()?
                 .ok_or(Failure::Missing)?;
+            if state == "delivered" {
+                return Err(Failure::Conflict);
+            }
         }
         Ok(())
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let mut tickets = self.db.prepare(
-            "SELECT id,title,text,state,revision,tags,execution,waiting FROM tickets ORDER BY rowid DESC",
+            "SELECT id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused
+             FROM tickets ORDER BY rowid DESC",
         )?;
         let mut sessions = self
             .db
@@ -730,6 +880,9 @@ impl Store {
                 state,
                 revision: row.get(4)?,
                 tags: serde_json::from_str(&row.get::<_, String>(5)?).expect("saved tags"),
+                tags_revision: row.get(8)?,
+                scope: Scope::from_database(&row.get::<_, String>(9)?),
+                paused: row.get(10)?,
                 execution,
                 waiting,
                 sessions: linked,
@@ -738,26 +891,36 @@ impl Store {
         Ok(Snapshot {
             protocol: 2,
             tickets: cards,
+            execution_limit: self.execution_limit()?,
         })
     }
 
-    pub fn reserve(&mut self, limit: u32) -> Result<Option<Run>> {
+    pub fn reserve(&mut self, owned_console: bool) -> Result<Option<Run>> {
+        self.reconcile_console_jobs()?;
         let tx = self.db.transaction()?;
-        let used: u32 = tx.query_row(
-            "SELECT count(*) FROM runs WHERE state IN ('active','unknown')",
-            [],
-            |row| row.get(0),
-        )?;
-        if used >= limit {
+        let limit = limits::view(&tx)?;
+        if limit.occupied >= limit.limit {
             return Ok(None);
         }
-        let job = tx.query_row(
-            "SELECT t.id,t.state,t.text,r.body FROM tickets t JOIN receipts r ON r.ticket_id=t.id
-             WHERE t.state IN ('queued','ready') ORDER BY t.rowid LIMIT 1",
-            [], |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,
-                         row.get::<_, String>(2)?,row.get::<_, String>(3)?)),
-        ).optional()?;
-        let Some((ticket_id, state, text, event)) = job else {
+        let job = tx
+            .query_row(
+                "SELECT t.id,t.state,t.text,r.body,
+                CASE WHEN t.state='ready' THEN COALESCE(t.worker_scope,t.scope) ELSE t.scope END
+             FROM tickets t JOIN receipts r ON r.ticket_id=t.id
+             WHERE t.state IN ('queued','ready') AND t.paused=0 ORDER BY t.rowid LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((ticket_id, state, text, event, scope)) = job else {
             return Ok(None);
         };
         let role = if state == "queued" {
@@ -766,9 +929,10 @@ impl Store {
             Role::Worker
         };
         let token = id();
+        let console_job = (owned_console && role == Role::Worker).then(id);
         tx.execute(
-            "INSERT INTO runs(token,ticket_id,role,state) VALUES(?1,?2,?3,'active')",
-            params![token, ticket_id, role.name()],
+            "INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,?3,'active',?4)",
+            params![token, ticket_id, role.name(), console_job],
         )?;
         let (state, waiting) = if role == Role::Router {
             ("routing", "等 Router 判断")
@@ -787,7 +951,51 @@ impl Store {
             role,
             text,
             references: event.references,
+            scope: Scope::from_database(&scope),
+            console_job,
         }))
+    }
+
+    #[cfg(windows)]
+    fn reconcile_console_jobs(&mut self) -> rusqlite::Result<()> {
+        let candidates = {
+            let mut query = self.db.prepare(
+                "SELECT token,ticket_id,console_job FROM runs WHERE state='unknown' AND console_job IS NOT NULL",
+            )?;
+            query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let ended: Vec<_> = candidates
+            .into_iter()
+            .filter(|(_, _, job)| crate::windows_job::known_empty(job))
+            .collect();
+        if ended.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        for (run, ticket, job) in ended {
+            tx.execute("UPDATE runs SET state='done' WHERE token=?1 AND console_job=?2 AND state='unknown'",
+                params![run, job])?;
+            tx.execute(
+                "UPDATE tickets SET waiting='进程已退出，仍需核对在途结果', revision=revision+1
+                 WHERE id=?1 AND state='unknown' AND NOT EXISTS(
+                   SELECT 1 FROM runs WHERE ticket_id=?1 AND state IN ('active','unknown'))",
+                [ticket],
+            )?;
+        }
+        tx.commit()
+    }
+
+    #[cfg(not(windows))]
+    fn reconcile_console_jobs(&mut self) -> rusqlite::Result<()> {
+        Ok(())
     }
 
     pub fn stopped(&self, run: &Run) -> Result<bool> {
@@ -811,20 +1019,28 @@ impl Store {
         )?;
         tx.execute("UPDATE sessions SET seen=-1 WHERE run=?1", [&run.token])?;
         let (state, waiting) = match &result {
-            Completion::Research(_) => ("ready", "等 OMP Worker 名额"),
+            Completion::Research(_) | Completion::Implement(_) => ("ready", "等 OMP Worker 名额"),
             Completion::Clarify(_) => ("clarify", "需核对委托范围"),
             Completion::Exited => ("unknown", "OMP Worker 已退出，需核对交付情况"),
             Completion::Failed => ("failed", "启动或执行失败，待核对"),
             Completion::Unconfirmed => ("unknown", "进程结局未确认，名额保留"),
         };
         let reason = match &result {
-            Completion::Research(reason) | Completion::Clarify(reason) => Some(reason.as_str()),
+            Completion::Research(reason)
+            | Completion::Implement(reason)
+            | Completion::Clarify(reason) => Some(reason.as_str()),
+            _ => None,
+        };
+        let worker_scope = match result {
+            Completion::Research(_) => Some(Scope::Research.name()),
+            Completion::Implement(_) => Some(Scope::Implement.name()),
             _ => None,
         };
         tx.execute(
-            "UPDATE tickets SET state=?2, waiting=?3, execution=COALESCE(?4,execution), revision=revision+1
+            "UPDATE tickets SET state=?2, waiting=?3, execution=COALESCE(?4,execution),
+                worker_scope=COALESCE(?5,worker_scope), revision=revision+1
              WHERE id=?1 AND state NOT IN ('stopped','delivered')",
-            params![run.ticket_id,state,waiting,reason],
+            params![run.ticket_id, state, waiting, reason, worker_scope],
         )?;
         tx.commit()?;
         Ok(())
@@ -847,6 +1063,7 @@ fn session_summary<'a>(summaries: impl Iterator<Item = &'a str>) -> Option<Strin
 
 pub enum Completion {
     Research(String),
+    Implement(String),
     Clarify(String),
     Exited,
     Failed,

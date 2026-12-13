@@ -27,6 +27,7 @@ export default function workbench(pi: ExtensionAPI) {
   const instanceId = randomUUID();
   const activationKey = randomUUID();
   const pending = new Map<string, Pending>();
+  const pendingDispatches = new Map<string, string>();
   let current: Binding | undefined;
   let mailbox: ReturnType<typeof Bun.serve> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -41,16 +42,20 @@ export default function workbench(pi: ExtensionAPI) {
     return origin;
   }
 
-  async function post(route: string, data: object) {
-    const response = await fetch(new URL(`/v2/session/${route}`, getOrigin()), {
+  async function send(path: string, data: object) {
+    const response = await fetch(new URL(path, getOrigin()), {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(data),
       redirect: "error",
       signal: AbortSignal.timeout(1500),
     });
-    if (!response.ok) throw new Error(`工作台未接受 ${route}（HTTP ${response.status}）`);
+    if (!response.ok) throw new Error(`工作台未接受请求（HTTP ${response.status}）`);
     return response;
+  }
+
+  function post(route: string, data: object) {
+    return send(`/v2/session/${route}`, data);
   }
 
   function identity(ctx: ExtensionContext) {
@@ -256,6 +261,22 @@ export default function workbench(pi: ExtensionAPI) {
       const [action, ...parts] = args.trim().split(/\s+/);
       const argument = args.trim().slice(action.length).trim();
       try {
+        if (action === "dispatch" && argument) {
+          if (managed || getBinding(ctx)) throw new Error("请从手开的未关联会话显式递交新委托");
+          const parsed = /^(?:(hold)\s+)?(research|implement)\s+([\s\S]+)$/.exec(argument);
+          if (!parsed) throw new Error("用法 /workbench dispatch [hold] <research|implement> <委托原文>");
+          const [, hold, scope, text] = parsed;
+          const eventId = pendingDispatches.get(argument) ?? randomUUID();
+          pendingDispatches.set(argument, eventId);
+          const response = await send("/v2/owner/inbox", { eventId, kind: "request", text, scope, paused: Boolean(hold) });
+          const receipt = await response.json();
+          if (typeof receipt.ticketId !== "string" || typeof receipt.receiptId !== "string") {
+            throw new Error("尚未确认工单回执，重试同一条命令可保留投递编号");
+          }
+          pendingDispatches.delete(argument);
+          ctx.ui.notify(`已受理 ${receipt.ticketId}${hold ? " · 暂缓执行" : ""}`, "info");
+          return;
+        }
         if (action === "new" && argument) {
           if (managed) throw new Error("受管会话无法新建工单");
           const linked = await bind(ctx, { title: argument.slice(0, 100), text: argument });
@@ -298,7 +319,7 @@ export default function workbench(pi: ExtensionAPI) {
           if (getBinding(ctx) === binding) pi.sendUserMessage(summary);
           return;
         }
-        ctx.ui.notify("用法 /workbench new <委托>、link <工单>、question <讨论>、pending、resolve <问题 ID> <版本> <本人答复>", "info");
+        ctx.ui.notify("用法 /workbench new <委托>、dispatch [hold] <research|implement> <委托>、link <工单>、question <讨论>、pending、resolve <问题 ID> <版本> <本人答复>", "info");
       } catch (error) {
         notifyError(ctx, error);
       }

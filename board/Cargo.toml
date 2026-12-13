@@ -9,6 +9,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
+unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["json"] }
 
 [profile.release]

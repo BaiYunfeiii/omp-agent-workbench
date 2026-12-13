@@ -1,10 +1,14 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod gateway;
+mod tag_input;
 
-use gateway::{Action, ActionResult, Client, Problem, Question, Session, Snapshot, Ticket};
+use gateway::{
+    Action, ActionResult, Client, ExecutionLimit, Problem, Question, Session, Snapshot, Ticket,
+};
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, time::Duration};
+use tag_input::TagInput;
 
 const LANES: [(&str, &str, u32, u32); 3] = [
     ("待我处理", "attention", 0xf5f0e9, 0x925410),
@@ -58,6 +62,14 @@ fn icon(name: &'static str, size: f32, color: u32) -> Svg {
         .size(px(size))
         .flex_shrink_0()
         .text_color(rgb(color))
+}
+
+fn execution_text(ticket: &Ticket) -> String {
+    if ticket.execution_gate() == Some(true) {
+        format!("已暂停新执行 · {}", ticket.execution())
+    } else {
+        ticket.execution().to_owned()
+    }
 }
 
 fn button(
@@ -117,6 +129,16 @@ struct Board {
     pending: Option<Action>,
     confirm_stop: bool,
     notice: Option<(String, bool)>,
+    limit_error: Option<&'static str>,
+    tag_input: Entity<TagInput>,
+    tag_draft: Option<TagDraft>,
+}
+
+struct TagDraft {
+    revision: i64,
+    tags: Vec<String>,
+    selected: Option<usize>,
+    error: Option<&'static str>,
 }
 
 impl Board {
@@ -143,6 +165,9 @@ impl Board {
             pending: None,
             confirm_stop: false,
             notice: None,
+            limit_error: None,
+            tag_input: cx.new(TagInput::new),
+            tag_draft: None,
         };
         board.poll(cx);
         board
@@ -185,6 +210,7 @@ impl Board {
                 if !matches!(self.sync, SyncState::Unavailable(_)) {
                     self.connection_epoch += 1;
                     self.notice = None;
+                    self.limit_error = None;
                 }
                 self.sync = SyncState::Unavailable(problem);
                 self.confirm_stop = false;
@@ -207,6 +233,7 @@ impl Board {
             self.selected = ticket;
             self.notice = None;
             self.confirm_stop = false;
+            self.tag_draft = None;
             self.detail_scroll.set_offset(Point::default());
             cx.notify();
         }
@@ -228,19 +255,163 @@ impl Board {
         cx.notify();
     }
 
+    fn open_tag_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sync != SyncState::Current || self.pending.is_some() {
+            return;
+        }
+        let Some(id) = self.selected.as_deref() else {
+            return;
+        };
+        let Some(ticket) = self.tickets().iter().find(|ticket| ticket.id == id) else {
+            return;
+        };
+        let Some(revision) = ticket.tags_revision else {
+            return;
+        };
+        self.tag_draft = Some(TagDraft {
+            revision,
+            tags: ticket.tags.clone(),
+            selected: None,
+            error: None,
+        });
+        self.tag_input.update(cx, |input, cx| {
+            input.replace_all(String::new(), cx);
+            input.focus(window);
+        });
+        self.detail_scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    fn choose_draft_tag(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.tag_draft else {
+            return;
+        };
+        let Some(tag) = draft.tags.get(index).cloned() else {
+            return;
+        };
+        draft.selected = Some(index);
+        draft.error = None;
+        self.tag_input.update(cx, |input, cx| {
+            input.replace_all(tag, cx);
+            input.focus(window);
+        });
+        cx.notify();
+    }
+
+    fn remove_draft_tag(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.tag_draft else {
+            return;
+        };
+        if let Some(index) = draft.selected.take() {
+            draft.tags.remove(index);
+            draft.error = None;
+            self.tag_input
+                .update(cx, |input, cx| input.replace_all(String::new(), cx));
+            cx.notify();
+        }
+    }
+
+    // With Save, an empty input leaves the current draft unchanged.
+    fn apply_tag_input(&mut self, allow_empty: bool, cx: &mut Context<Self>) -> bool {
+        let label = self
+            .tag_input
+            .read(cx)
+            .value()
+            .map(str::trim)
+            .map(str::to_owned);
+        let Some(draft) = &mut self.tag_draft else {
+            return false;
+        };
+        let error = match label.as_deref() {
+            None => Some("请先完成输入"),
+            Some("") if allow_empty => return true,
+            Some("") => Some("请输入标签"),
+            Some(label) if label.len() > 160 => Some("单个标签最多 160 字节"),
+            Some(_) if draft.selected.is_none() && draft.tags.len() == 20 => {
+                Some("一张工单最多 20 个标签")
+            }
+            Some(label)
+                if draft
+                    .tags
+                    .iter()
+                    .enumerate()
+                    .any(|(index, tag)| Some(index) != draft.selected && tag == label) =>
+            {
+                Some("已有同名标签")
+            }
+            _ => None,
+        };
+        draft.error = error;
+        if error.is_none() {
+            let label = label.expect("validated label");
+            if let Some(index) = draft.selected.take() {
+                draft.tags[index] = label;
+            } else {
+                draft.tags.push(label);
+            }
+            self.tag_input
+                .update(cx, |input, cx| input.replace_all(String::new(), cx));
+        }
+        cx.notify();
+        error.is_none()
+    }
+
+    fn save_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sync != SyncState::Current
+            || self.pending.is_some()
+            || !self.apply_tag_input(true, cx)
+        {
+            return;
+        }
+        let Some(draft) = &self.tag_draft else {
+            return;
+        };
+        let Some(id) = self.selected.as_deref() else {
+            return;
+        };
+        let Some(ticket) = self.tickets().iter().find(|ticket| ticket.id == id) else {
+            return;
+        };
+        if ticket.tags == draft.tags && ticket.tags_revision == Some(draft.revision) {
+            self.tag_draft = None;
+            self.focus.focus(window);
+            cx.notify();
+            return;
+        }
+        self.focus.focus(window);
+        self.run(
+            Action::SetTags {
+                ticket: id.to_owned(),
+                tags: draft.tags.clone(),
+                revision: draft.revision,
+            },
+            cx,
+        );
+    }
+
+    fn close_tag_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tag_draft = None;
+        self.focus.focus(window);
+        cx.notify();
+    }
+
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.sync != SyncState::Current
             || self.pending.is_some()
-            || self.selected.as_deref() != Some(action.ticket())
+            || self.selected.as_deref() != action.ticket()
         {
             return;
         }
         if !self
-            .tickets()
-            .iter()
-            .any(|ticket| action.available_for(ticket))
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| action.available(snapshot))
         {
-            self.notice = Some((Problem::Stale.message().into(), true));
+            if action.ticket().is_some() {
+                self.notice = Some((Problem::Stale.message().into(), true));
+            } else {
+                self.limit_error = Some("执行上限已变化，请核对后重试");
+            }
             cx.notify();
             return;
         }
@@ -249,6 +420,7 @@ impl Board {
         };
         self.confirm_stop = false;
         self.notice = None;
+        self.limit_error = None;
         self.pending = Some(action.clone());
         let epoch = self.connection_epoch;
         let executor = cx.background_executor().clone();
@@ -261,7 +433,12 @@ impl Board {
                     cx.notify();
                     return;
                 }
-                if board.selected.as_deref() == Some(action.ticket()) {
+                if action.ticket().is_none() {
+                    board.limit_error = result.err().map(|problem| match problem {
+                        Problem::Stale => "执行上限已变化，请核对后重试",
+                        _ => problem.message(),
+                    });
+                } else if board.selected.as_deref() == action.ticket() {
                     let target_changed = matches!(action, Action::Open { .. })
                         && !board
                             .tickets()
@@ -272,6 +449,12 @@ impl Board {
                     } else {
                         result
                     };
+                    if matches!(
+                        (&action, &result),
+                        (Action::SetTags { .. }, Ok(ActionResult::SettingsApplied))
+                    ) {
+                        board.tag_draft = None;
+                    }
                     board.notice = Some(match result {
                         Ok(ActionResult::Attached) => {
                             ("已定位原生会话，请在 OMP 中答复".into(), false)
@@ -283,6 +466,16 @@ impl Board {
                             (format!("无法打开会话 {session} · {reason}"), true)
                         }
                         Ok(ActionResult::StopAccepted) => ("Gateway 已记录停令".into(), false),
+                        Ok(ActionResult::SettingsApplied) => match action {
+                            Action::SetExecutionGate { paused: true, .. } => {
+                                ("已暂停新的受管执行".into(), false)
+                            }
+                            Action::SetExecutionGate { paused: false, .. } => {
+                                ("已允许继续原委托".into(), false)
+                            }
+                            Action::SetTags { .. } => ("标签已保存".into(), false),
+                            _ => ("设置已保存".into(), false),
+                        },
                         Err(problem) => (problem.message().into(), true),
                     });
                 }
@@ -294,7 +487,7 @@ impl Board {
         cx.notify();
     }
 
-    fn header(&self) -> Div {
+    fn header(&self, cx: &Context<Self>) -> Div {
         let (color, status) = match self.sync {
             SyncState::Starting => (MUTED, "正在连接 Gateway".into()),
             SyncState::Refreshing => (MUTED, "正在同步".into()),
@@ -339,8 +532,59 @@ impl Board {
                     )
                     .child(text("OMP 工作台", 17., INK).font_weight(FontWeight::BOLD))
                     .child(div().flex_1())
+                    .when_some(
+                        self.snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.execution_limit.as_ref()),
+                        |header, limit| header.child(self.limit_control(limit, cx).mr(px(12.))),
+                    )
                     .child(div().size(px(7.)).rounded(px(4.)).bg(rgb(color)))
                     .child(text(status, 13., color)),
+            )
+    }
+
+    fn limit_control(&self, slots: &ExecutionLimit, cx: &Context<Self>) -> Div {
+        let enabled =
+            self.sync == SyncState::Current && self.pending.is_none() && self.selected.is_none();
+        let summary = format!("受管 {}/{}", slots.occupied, slots.limit);
+        row()
+            .gap(px(6.))
+            .child(text(summary, 13., INK).whitespace_nowrap())
+            .when(slots.uncertain > 0, |bar| {
+                bar.child(text(format!("{} 待核对", slots.uncertain), 12., AMBER))
+            })
+            .when(slots.occupied > slots.limit, |bar| {
+                bar.child(text("等现有执行退出", 12., PURPLE))
+            })
+            .when_some(self.limit_error, |bar, error| {
+                bar.child(text(error, 12., AMBER))
+            })
+            .children(
+                [
+                    (
+                        "limit-down",
+                        "−",
+                        slots.limit.checked_sub(1).filter(|limit| *limit > 0),
+                    ),
+                    ("limit-up", "+", slots.limit.checked_add(1)),
+                ]
+                .into_iter()
+                .map(|(id, label, target)| {
+                    let action = target.map(|limit| Action::SetExecutionLimit {
+                        limit,
+                        revision: slots.revision,
+                    });
+                    button(id, label, None, enabled && action.is_some())
+                        .size(px(27.))
+                        .px_0()
+                        .on_click(cx.listener(move |board, event: &ClickEvent, _, cx| {
+                            if enabled && event.click_count() == 1 {
+                                if let Some(action) = &action {
+                                    board.run(action.clone(), cx);
+                                }
+                            }
+                        }))
+                }),
             )
     }
 
@@ -395,6 +639,7 @@ impl Board {
             "delivered" => TEAL,
             "clarify" | "failed" => AMBER,
             "stopped" => MUTED,
+            _ if ticket.paused == Some(true) => PURPLE,
             _ => 0x2c58ab,
         };
         column()
@@ -425,7 +670,7 @@ impl Board {
                     .gap(px(5.))
                     .child(icon("progress", 13., execution_color))
                     .child(
-                        text(ticket.execution().to_owned(), 13., execution_color)
+                        text(execution_text(ticket), 13., execution_color)
                             .line_height(px(16.))
                             .truncate(),
                     ),
@@ -618,7 +863,10 @@ impl Board {
             )
             .child(text("原始委托", 12., MUTED))
             .child(text(ticket.text.clone(), 14., INK))
-            .child(text(ticket.execution().to_owned(), 13., 0x2c58ab))
+            .when_some(self.tag_draft.as_ref(), |body, draft| {
+                body.child(self.tag_editor(ticket, draft, cx))
+            })
+            .child(text(execution_text(ticket), 13., 0x2c58ab))
             .when_some(
                 ticket.waiting.as_ref().filter(|text| !text.is_empty()),
                 |body, reason| body.child(text(format!("等待 · {reason}"), 13., PURPLE)),
@@ -669,6 +917,103 @@ impl Board {
             })
     }
 
+    fn tag_editor(&self, ticket: &Ticket, draft: &TagDraft, cx: &Context<Self>) -> Stateful<Div> {
+        let enabled = self.sync == SyncState::Current && self.pending.is_none();
+        let stale = ticket.tags_revision != Some(draft.revision);
+        let edit_caption = if draft.selected.is_some() {
+            "改名"
+        } else {
+            "添加"
+        };
+        column()
+            .id("tag-editor")
+            .gap(px(7.))
+            .p(px(10.))
+            .bg(rgb(0xf3f7f9))
+            .rounded(px(8.))
+            .child(text("标签", 14., INK).font_weight(FontWeight::BOLD))
+            .when(!draft.tags.is_empty(), |editor| {
+                editor.child(row().gap(px(5.)).flex_wrap().children(
+                    draft.tags.iter().enumerate().map(|(index, tag)| {
+                        let selected = draft.selected == Some(index);
+                        row()
+                            .id(("draft-tag", index))
+                            .px(px(7.))
+                            .max_w_full()
+                            .h(px(23.))
+                            .cursor_pointer()
+                            .bg(rgb(if selected { 0xd2ebe4 } else { 0xffffff }))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(rgb(if selected { TEAL } else { 0xe0e5ea }))
+                            .child(text(tag.clone(), 12., INK).truncate())
+                            .on_click(cx.listener(move |board, _, window, cx| {
+                                board.choose_draft_tag(index, window, cx)
+                            }))
+                    }),
+                ))
+            })
+            .child(
+                row()
+                    .gap(px(7.))
+                    .child(div().min_w_0().flex_1().child(self.tag_input.clone()))
+                    .child(
+                        button("apply-tag", edit_caption, None, true).on_click(cx.listener(
+                            |board, _, _, cx| {
+                                board.apply_tag_input(false, cx);
+                            },
+                        )),
+                    )
+                    .when(draft.selected.is_some(), |line| {
+                        line.child(
+                            button("remove-tag", "删除", None, true).on_click(
+                                cx.listener(|board, _, _, cx| board.remove_draft_tag(cx)),
+                            ),
+                        )
+                    }),
+            )
+            .when_some(draft.error, |editor, message| {
+                editor.child(text(message, 12., AMBER))
+            })
+            .child(
+                row()
+                    .gap(px(7.))
+                    .justify_end()
+                    .when(stale, |line| {
+                        line.child(text("标签已在其他位置更新", 12., AMBER).flex_1())
+                            .child(
+                                button("reload-tags", "载入当前标签", None, enabled).on_click(
+                                    cx.listener(|board, _, window, cx| {
+                                        board.open_tag_editor(window, cx);
+                                    }),
+                                ),
+                            )
+                    })
+                    .child(
+                        button("cancel-tags", "取消", None, true).on_click(cx.listener(
+                            |board, _, window, cx| {
+                                board.close_tag_editor(window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        button("save-tags", "保存标签", Some(TEAL), enabled && !stale).on_click(
+                            cx.listener(move |board, event: &ClickEvent, window, cx| {
+                                if enabled && !stale && event.click_count() == 1 {
+                                    board.save_tags(window, cx);
+                                }
+                            }),
+                        ),
+                    ),
+            )
+            .on_key_down(cx.listener(|board, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" && board.tag_input.read(cx).value().is_some() {
+                    board.apply_tag_input(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
     fn stop_control(&self, ticket: &Ticket, cx: &Context<Self>) -> Div {
         let actionable = self.sync == SyncState::Current && self.pending.is_none();
         let bar = row()
@@ -682,7 +1027,7 @@ impl Board {
             let action = Action::Stop {
                 ticket: ticket.id.clone(),
             };
-            bar.child(text("停令会阻止新的受管启动。", 13., AMBER).flex_1())
+            bar.child(text("停令会阻止新受管启动，并尝试结束当前受管进程。", 13., AMBER).flex_1())
                 .child(
                     button("cancel-stop", "取消", None, true).on_click(cx.listener(
                         |board, _, _, cx| {
@@ -706,7 +1051,28 @@ impl Board {
             } else {
                 "叫停工单"
             };
-            bar.child(
+            bar.when_some(ticket.execution_gate(), |bar, paused| {
+                let action = Action::SetExecutionGate {
+                    ticket: ticket.id.clone(),
+                    paused: !paused,
+                    revision: ticket.revision,
+                };
+                let caption = if paused {
+                    "继续原委托"
+                } else {
+                    "暂停新执行"
+                };
+                bar.child(
+                    button("execution-gate", caption, None, actionable).on_click(cx.listener(
+                        move |board, event: &ClickEvent, _, cx| {
+                            if actionable && event.click_count() == 1 {
+                                board.run(action.clone(), cx);
+                            }
+                        },
+                    )),
+                )
+            })
+            .child(
                 button("stop", label, None, actionable).on_click(cx.listener(
                     |board, event: &ClickEvent, _, cx| {
                         if event.click_count() == 1
@@ -741,7 +1107,27 @@ impl Board {
                 .gap(px(8.))
                 .flex_shrink_0()
                 .child(text(format!("工单 {id}"), 13., MUTED).truncate())
+                .when_some(ticket.and_then(Ticket::scope_label), |header, scope| {
+                    header.child(
+                        text(scope, 12., TEAL)
+                            .px(px(6.))
+                            .rounded(px(4.))
+                            .bg(rgb(0xe5f3ed)),
+                    )
+                })
                 .child(div().flex_1())
+                .when(
+                    ticket.is_some_and(|ticket| ticket.tags_revision.is_some())
+                        && self.tag_draft.is_none(),
+                    |header| {
+                        let enabled = self.sync == SyncState::Current && self.pending.is_none();
+                        header.child(button("edit-tags", "编辑标签", None, enabled).on_click(
+                            cx.listener(|board, _, window, cx| {
+                                board.open_tag_editor(window, cx);
+                            }),
+                        ))
+                    },
+                )
                 .child(
                     button("close", "返回看板", None, true)
                         .on_click(cx.listener(|board, _, _, cx| board.select(None, cx))),
@@ -823,12 +1209,18 @@ impl Render for Board {
             .font_family("Microsoft YaHei UI")
             .text_size(px(14.))
             .line_height(px(21.))
-            .on_key_down(cx.listener(|board, key: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|board, key: &KeyDownEvent, window, cx| {
                 if key.keystroke.key == "escape" {
-                    board.select(None, cx);
+                    if board.tag_draft.is_some() {
+                        if board.tag_input.read(cx).value().is_some() {
+                            board.close_tag_editor(window, cx);
+                        }
+                    } else {
+                        board.select(None, cx);
+                    }
                 }
             }))
-            .child(self.header().w_full())
+            .child(self.header(cx).w_full())
             .child(
                 column()
                     .w_full()

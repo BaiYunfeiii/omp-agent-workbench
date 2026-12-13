@@ -3,7 +3,8 @@
 Requires Pillow and permission to create a private Win32 desktop. This test
 never switches the input desktop and posts events only to its own test window.
 Captures go to .runtime. Pass --native to use real OMP ConPTY sessions and the
-production activation helper with a loopback fixture model.
+production activation helper with a loopback fixture model. Pass --controls
+to check the owner's execution gate, slot limit and labels.
 """
 
 import argparse
@@ -168,6 +169,81 @@ def run_window_test(test, executable):
             click(hwnd, 150, 350, dpi)
             time.sleep(0.5)
             capture(hwnd, "stopped-board")
+            close(job, hwnd)
+
+
+def run_owner_controls(test, executable):
+    ticket, _, _ = prepare_ticket(test)
+
+    def limits():
+        return test.ok(request(test.url, "/v2/execution-limit", test.control))
+
+    assert limits()["limit"] == 1
+    env = board_env(test.url, test.control)
+    with patch.dict(os.environ, env, clear=True), desktop.desktop() as (name, desk):
+        with desktop.launch(name, [executable], test.directory, False) as (job, pid, _):
+            hwnd = desktop.wait_for(lambda: desktop.first_window(desk, pid), "production GPUI window")
+            geometry = desktop.fit(hwnd, "gpui")
+            assert geometry["matched"], geometry
+            dpi = geometry["dpi"]
+
+            def edit_tags():
+                click(hwnd, 952, 70, dpi)
+                time.sleep(0.5)
+
+            def type_label(label):
+                # Feed the owned window's WM_CHAR path without operating the
+                # system IME or clipboard. WPARAM holds a UTF-16 code unit.
+                utf16 = label.encode("utf-16-le")
+                for offset in range(0, len(utf16), 2):
+                    code_unit = int.from_bytes(utf16[offset:offset + 2], "little")
+                    desktop.check(POST(hwnd, 0x0102, code_unit, 1))
+                time.sleep(0.5)
+
+            def save_labels(capture_name, expected):
+                rows = filled_rows(capture(hwnd, capture_name), 1030, dpi, TEAL)
+                assert rows, "The tag editor did not render a Save button"
+                click(hwnd, 1030, rows[0], dpi)
+                test.wait_for("save exact labels", lambda: test.ticket(ticket)["tags"] == expected)
+                time.sleep(1.5)
+
+            time.sleep(2)
+            capture(hwnd, "owner-controls")
+            click(hwnd, 1258, 27, dpi)
+            test.wait_for("raise execution limit", lambda: limits()["limit"] == 2)
+            time.sleep(1.5)
+            click(hwnd, 1225, 27, dpi)
+            test.wait_for("lower execution limit", lambda: limits()["limit"] == 1)
+            time.sleep(1.5)
+
+            click(hwnd, 120, 148, dpi)
+            wait_for_controls(hwnd, "owner-details", dpi, enabled=3, disabled=0)
+            click(hwnd, 946, 698, dpi)
+            test.wait_for("pause new execution", lambda: test.ticket(ticket)["paused"])
+            time.sleep(1.5)
+            capture(hwnd, "owner-paused")
+            click(hwnd, 946, 698, dpi)
+            test.wait_for("resume original commission", lambda: not test.ticket(ticket)["paused"])
+            time.sleep(1.5)
+
+            edit_tags()
+            type_label("试用-01")
+            save_labels("owner-label-draft", ["ID-001", "试用-01"])
+            edit_tags()
+            click(hwnd, 380, 245, dpi)  # Select the second draft label for renaming.
+            time.sleep(0.3)
+            type_label("专题-02")
+            save_labels("owner-label-renamed", ["ID-001", "专题-02"])
+            edit_tags()
+            click(hwnd, 326, 245, dpi)
+            time.sleep(0.3)
+            click(hwnd, 1036, 278, dpi)  # Remove the first label from the draft.
+            time.sleep(0.3)
+            save_labels("owner-label-removed", ["专题-02"])
+            replay = test.inbox("board-delivery", test.ticket(ticket)["text"])
+            assert replay.status == 200 and replay.body["ticketId"] == ticket
+            assert test.ticket(ticket)["tags"] == ["专题-02"]
+            capture(hwnd, "owner-labels-saved")
             close(job, hwnd)
 
 
@@ -371,6 +447,7 @@ def main():
     parser.add_argument("--gateway", type=Path, default=ROOT / "gateway/target/debug/omp-workbench-gateway.exe")
     parser.add_argument("--board", type=Path, default=ROOT / "board/target/debug/omp-workbench-board.exe")
     parser.add_argument("--native", action="store_true", help="Run the real native OMP scenario")
+    parser.add_argument("--controls", action="store_true", help="Run owner execution and label controls")
     parser.add_argument("--modules", type=Path, default=ROOT / ".runtime/node_modules")
     args = parser.parse_args()
     if os.name != "nt" or not args.gateway.is_file() or not args.board.is_file():
@@ -380,7 +457,8 @@ def main():
     if args.native:
         run_native_test(args)
         return
-    for exercise in (run_window_test, run_reconnect_test):
+    exercises = (run_owner_controls,) if args.controls else (run_window_test, run_reconnect_test)
+    for exercise in exercises:
         test = GatewayE2E()
         test.gateway = args.gateway.resolve()
         test.setUp()
@@ -388,7 +466,10 @@ def main():
             exercise(test, args.board.resolve())
         finally:
             test.doCleanups()
-    print("Board close/reopen, exact double-click, stop, incompatible protocol and in-place Gateway reconnect passed")
+    if args.controls:
+        print("Board execution limit, pause/resume and exact labels passed")
+    else:
+        print("Board close/reopen, exact double-click, stop, incompatible protocol and in-place Gateway reconnect passed")
 
 
 if __name__ == "__main__":

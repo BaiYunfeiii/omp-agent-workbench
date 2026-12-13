@@ -14,12 +14,20 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
-        CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION,
-        STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+        CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+        EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW,
+        TerminateProcess, WaitForSingleObject,
     },
 };
 
-pub struct ConsoleChild(OwnedHandle);
+use crate::windows_job::ConsoleJob;
+
+pub struct ConsoleChild(TrackedConsole);
+
+enum TrackedConsole {
+    Process(OwnedHandle),
+    Job(ConsoleJob),
+}
 
 impl ConsoleChild {
     pub fn spawn(
@@ -27,6 +35,7 @@ impl ConsoleChild {
         cwd: &Path,
         omit: &[&str],
         settings: &[(&str, &str)],
+        console_job: Option<&str>,
     ) -> io::Result<Self> {
         let executable = wide(OsStr::new(&args[0]));
         let cwd = wide(cwd.as_os_str());
@@ -59,9 +68,19 @@ impl ConsoleChild {
 
         // With a fresh console, Windows must supply the child standard handles.
         // Passing the Gateway's inherited pipes prevents OMP from detecting a TTY.
-        let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let job = console_job.map(ConsoleJob::create).transpose()?;
+        let mut attributes = job.as_ref().map(ConsoleJob::attributes).transpose()?;
+        let mut startup = STARTUPINFOEXW::default();
+        let mut flags = CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT;
+        if let Some(attributes) = attributes.as_mut() {
+            // Membership at creation prevents work before tree supervision.
+            startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            startup.lpAttributeList = attributes.as_ptr();
+            flags |= EXTENDED_STARTUPINFO_PRESENT;
+        } else {
+            startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        }
+        let mut process = PROCESS_INFORMATION::default();
         let started = unsafe {
             CreateProcessW(
                 executable.as_ptr(),
@@ -69,34 +88,48 @@ impl ConsoleChild {
                 null(),
                 null(),
                 0,
-                CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
+                flags,
                 environment.as_ptr().cast(),
                 cwd.as_ptr(),
-                &startup,
+                (&startup as *const STARTUPINFOEXW).cast::<STARTUPINFOW>(),
                 &mut process,
             )
         };
         if started == 0 {
             return Err(io::Error::last_os_error());
         }
-        // Successful CreateProcessW transfers ownership of both handles.
-        let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread.cast()) };
-        drop(thread);
-        Ok(Self(unsafe {
-            OwnedHandle::from_raw_handle(process.hProcess.cast())
+        let _thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
+        let process = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
+        drop(attributes);
+        Ok(Self(match job {
+            Some(job) => TrackedConsole::Job(job),
+            None => TrackedConsole::Process(process),
         }))
     }
 
     pub fn exited(&self) -> io::Result<bool> {
-        match unsafe { WaitForSingleObject(self.0.as_raw_handle().cast(), 0) } {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Ok(false),
-            _ => Err(io::Error::last_os_error()),
+        match &self.0 {
+            TrackedConsole::Job(job) => job.empty(),
+            TrackedConsole::Process(process) => {
+                match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                    WAIT_OBJECT_0 => Ok(true),
+                    WAIT_TIMEOUT => Ok(false),
+                    _ => Err(io::Error::last_os_error()),
+                }
+            }
         }
     }
 
-    pub fn terminate(&self) {
-        unsafe { TerminateProcess(self.0.as_raw_handle().cast(), 1) };
+    pub fn terminate(&self) -> io::Result<()> {
+        match &self.0 {
+            TrackedConsole::Job(job) => job.terminate(),
+            TrackedConsole::Process(process) => {
+                if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+        }
     }
 }
 

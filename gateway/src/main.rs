@@ -2,8 +2,11 @@ mod api;
 #[cfg(windows)]
 mod console;
 mod launch;
+mod limits;
 mod migrations;
 mod store;
+#[cfg(windows)]
+mod windows_job;
 
 use std::{env, error::Error, path::PathBuf, sync::Arc};
 
@@ -43,12 +46,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .transpose()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let address = listener.local_addr()?;
-    let app = Arc::new(App::new(Store::open(&database)?, control, source, launch));
+    let app = Arc::new(App::new(
+        Store::open(&database, limit)?,
+        control,
+        source,
+        launch,
+    ));
     if let Some(launch) = app.launch.clone().filter(Launch::dispatch_enabled) {
         tokio::spawn(launch::schedule(
             app.clone(),
             launch,
-            limit,
             format!("http://{address}"),
         ));
     }

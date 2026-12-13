@@ -51,7 +51,9 @@ def record(directory, name, value):
 
 
 def run_fixture(mode, directory):
-    if "OMP_WORKBENCH_TOKEN" in os.environ or "OMP_WORKBENCH_SOURCE_TOKEN" in os.environ:
+    if any(name in os.environ for name in (
+        "OMP_WORKBENCH_TOKEN", "OMP_WORKBENCH_SOURCE_TOKEN", "OMP_WORKBENCH_LISTENER_TOKEN",
+    )):
         raise RuntimeError("A child inherited a Gateway or listener credential")
     if mode == "router":
         envelope = json.load(sys.stdin)
@@ -66,7 +68,7 @@ def run_fixture(mode, directory):
         print(json.dumps({"status": "attached"}), flush=True)
         return
 
-    if mode != "worker":
+    if mode not in ("worker", "development"):
         raise ValueError(mode)
     url = os.environ["OMP_WORKBENCH_URL"]
     token = os.environ["OMP_WORKBENCH_RUN"]
@@ -96,6 +98,8 @@ def run_fixture(mode, directory):
         "sessionId": scope["sessionId"],
         "instanceId": scope["instanceId"],
         "prompt": os.environ["OMP_WORKBENCH_PROMPT"],
+        "entrypoint": mode,
+        "grant": os.environ.get("OMP_WORKBENCH_SCOPE"),
     })
     # The process holds the one managed slot until the Gateway stops it. The
     # marker and deadline also let a fixture exit after a failed/crashed test.
@@ -127,6 +131,15 @@ class GatewayE2E(unittest.TestCase):
     def set_policy(self, action):
         (self.directory / "policy.txt").write_text(action, encoding="utf-8")
 
+    def launch_config(self):
+        return {
+            "cwd": str(self.project),
+            "router": self.fixture("router"),
+            "worker": self.fixture("worker"),
+            "activation": self.fixture("activate"),
+            "newConsole": False,
+        }
+
     def start_gateway(self, launch=False, gateway=None, *, port=0):
         self.spawn_gateway(launch, gateway, port=port)
         self.url = self.wait_for("Gateway startup address", self.startup_address)
@@ -142,6 +155,7 @@ class GatewayE2E(unittest.TestCase):
             "OMP_WORKBENCH_DB": str(self.db_path),
             "OMP_WORKBENCH_TOKEN": self.control,
             "OMP_WORKBENCH_SOURCE_TOKEN": self.source,
+            "OMP_WORKBENCH_LISTENER_TOKEN": "unused-upstream-fixture-" + uuid4().hex,
             "OMP_WORKBENCH_LIMIT": "1",
             "PYTHONIOENCODING": "utf-8",
         })
@@ -149,13 +163,7 @@ class GatewayE2E(unittest.TestCase):
             if not (self.directory / "policy.txt").exists():
                 self.set_policy("research")
             config = self.directory / "launch.json"
-            config.write_text(json.dumps({
-                "cwd": str(self.project),
-                "router": self.fixture("router"),
-                "worker": self.fixture("worker"),
-                "activation": self.fixture("activate"),
-                "newConsole": False,
-            }), encoding="utf-8")
+            config.write_text(json.dumps(self.launch_config()), encoding="utf-8")
             env["OMP_WORKBENCH_LAUNCH"] = str(config)
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         with self.log.open("wb") as output:

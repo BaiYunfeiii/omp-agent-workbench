@@ -1,5 +1,6 @@
 // Windows integration with the Rust Gateway, real OMP, and loopback-only synthetic model responses.
 import assert from "node:assert/strict";
+import { dlopen } from "bun:ffi";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { withTerminals } from "../experiments/terminal/fixture.mjs";
@@ -12,11 +13,15 @@ const binary = gatewayArg
 const boardArg = process.argv.find(argument => argument.startsWith("--board-fixture="));
 const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
 const restartManual = process.argv.includes("--restart-manual");
+const dispatchOwner = process.argv.includes("--dispatch-owner");
+const restartOwned = process.argv.includes("--restart-owned");
+assert.ok(!restartOwned || !(boardFixture || restartManual || dispatchOwner || process.argv.includes("--manual-only")));
 const extension = join(repo, "omp", "workbench.ts");
 const control = "fixture-control-token-2026-only";
 const source = "fixture-ingress-token-2026-only";
 const modelEvidence = [];
 const form = "<form><label>Fixture scope<input name='scope' type='text'></label></form>";
+let ownedMonitor;
 
 function publishFixture(name, value) {
   const path = join(boardFixture, name);
@@ -53,6 +58,12 @@ await withTerminals(import.meta.path, root => {
           }
           state.pid = process.pid;
         }
+        if (${restartOwned} && process.env.OMP_WORKBENCH_RUN) {
+          const descendant = Bun.spawn([process.execPath, "-e", "await Bun.sleep(20_000)"],
+            { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+          state.pid = process.pid;
+          state.descendant = descendant.pid;
+        }
         writeFileSync("ready", JSON.stringify(state));
       });
     }
@@ -65,7 +76,10 @@ await withTerminals(import.meta.path, root => {
     if (context.includes("按照当前 OMP Harness")) {
       const research = context.includes("ROUTER-HARNESS-RESEARCH");
       const clarify = context.includes("ROUTER-HARNESS-CLARIFY");
-      modelEvidence.push({ router: true, research, clarify });
+      modelEvidence.push({
+        router: true, research, clarify,
+        ...(restartOwned && clarify ? { previousOwnedExited: ownedMonitor?.exited() } : {}),
+      });
       return completion({ content: JSON.stringify({
         action: research ? "research" : "clarify",
         reason: research ? "synthetic harness permits private research" : "synthetic harness requires clarification",
@@ -128,7 +142,9 @@ await withTerminals(import.meta.path, root => {
   writeFileSync(launch, JSON.stringify({
     cwd, router: [process.execPath, join(repo, "omp", "router.mjs")],
     worker: [process.execPath, "--preload", join(root, "offline.ts"), cli, "--model", "fixture/unused",
-      "--tools", "ask,workbench_report", "--no-lsp", "--extension", extension],
+      "--tools", "ask,workbench_report", "--no-lsp",
+      ...(restartOwned ? ["--extension", join(root, "observe.ts")] : []), "--extension", extension],
+    ...(restartOwned ? { ownedConsoleJob: true } : {}),
     activation,
   }));
   const startGateway = (port = "0") => Bun.spawn([binary], { cwd, env: { ...process.env,
@@ -149,6 +165,23 @@ await withTerminals(import.meta.path, root => {
       return { status: result.status, body: value ? JSON.parse(value) : undefined };
     };
     const snapshot = async () => (await receive("/v2/snapshot")).body;
+    const env = { OMP_WORKBENCH_URL: address, OMP_WORKBENCH_TOKEN: control };
+    if (dispatchOwner) {
+      const tui = await open("project", undefined, env);
+      assert.deepEqual((await snapshot()).tickets, []);
+      const text = "电子钱包：核对双账户余额占用和资金单幂等";
+      tui.write(`/workbench dispatch hold implement ${text}`);
+      const held = await until(async () => (await snapshot()).tickets.find(ticket => ticket.text === text),
+        () => tui.tail().slice(-2400));
+      assert.equal(held.scope, "implement");
+      assert.equal(held.paused, true);
+      assert.deepEqual(held.sessions, []);
+      await Bun.sleep(500);
+      assert.deepEqual(modelEvidence, []);
+      await tui.close();
+      console.log("PASS explicit native OMP commission records implementation scope and hold before any Router run");
+      return;
+    }
     if (!boardFixture && !restartManual && !process.argv.includes("--manual-only")) {
       const ingress = { eventId: "fixture-router-01", kind: "request", text: "调研合成订单取消期限", tags: ["合成"] };
       const accepted = await receive("/v2/inbox", ingress, source);
@@ -166,6 +199,47 @@ await withTerminals(import.meta.path, root => {
       assert.equal(workerTicket.sessions.filter(session => session.managed).length, 1);
       const worker = workerTicket.sessions.find(session => session.managed);
       const ask = worker.questions.find(question => question.kind === "ask");
+      if (restartOwned) {
+        const probe = await Bun.file(join(cwd, "ready")).json();
+        assert.equal(probe.id, worker.id);
+        assert.ok(probe.ui && probe.tty && probe.pid && probe.descendant);
+        ownedMonitor = observeProcesses([probe.pid, probe.descendant]);
+        assert.ok(ownedMonitor.running());
+        const running = (await receive("/v2/execution-limit")).body;
+        assert.deepEqual([running.limit, running.occupied, running.uncertain], [1, 1, 0]);
+        const workerCalls = modelEvidence.filter(item => item.worker).length;
+
+        writeFileSync(harness, "# Fixture Router Harness\nROUTER-HARNESS-CLARIFY\n");
+        const next = await receive("/v2/inbox", { ...ingress, eventId: "fixture-after-owned-crash" }, source);
+        assert.equal(next.status, 202);
+        assert.equal((await snapshot()).tickets.find(item => item.id === next.body.ticketId).state, "queued");
+
+        gateway.kill();
+        await gateway.exited;
+        gateway = startGateway(new URL(address).port);
+        assert.equal(await gatewayAddress(gateway), address);
+        const recovered = await until(async () => {
+          const current = await snapshot();
+          return current.tickets.find(item => item.id === next.body.ticketId)?.state === "clarify" && current;
+        }, snapshot);
+        assert.equal(ownedMonitor.exited(), true);
+        assert.equal(modelEvidence.find(item => item.clarify).previousOwnedExited, true);
+        const unknown = recovered.tickets.find(item => item.id === first);
+        assert.equal(unknown.state, "unknown");
+        assert.deepEqual(unknown.sessions, [{ ...worker, active: false }]);
+        assert.ok(unknown.sessions[0].questions.some(question => question.id === ask.id));
+        assert.equal(recovered.tickets.length, 2);
+        const replayed = await receive("/v2/inbox", ingress, source);
+        assert.equal(replayed.status, 200);
+        assert.deepEqual(replayed.body, duplicated.body);
+        await Bun.sleep(350);
+        assert.equal(modelEvidence.filter(item => item.worker).length, workerCalls);
+        assert.equal(modelEvidence.filter(item => item.router).length, 2);
+        const idle = (await receive("/v2/execution-limit")).body;
+        assert.deepEqual([idle.limit, idle.occupied, idle.uncertain], [1, 0, 0]);
+        console.log("PASS Gateway crash terminated the owned native OMP tree, released the slot without replay, and preserved unknown effects");
+        return;
+      }
       const opened = await receive(`/v2/questions/${ask.id}/open`, { sessionId: worker.id, version: ask.version });
       assert.equal(opened.status, 200);
       assert.equal(opened.body.sessionId, worker.id);
@@ -180,7 +254,6 @@ await withTerminals(import.meta.path, root => {
       console.log("PASS native OMP Router Harness change, dedupe, native Worker ask/stop with a one-slot limit");
     }
 
-    const env = { OMP_WORKBENCH_URL: address, OMP_WORKBENCH_TOKEN: control };
     const a = await open("project", undefined, env);
     a.write("/workbench new 合成手开任务");
     const manual = await until(async () => (await snapshot()).tickets.find(item =>
@@ -280,6 +353,7 @@ await withTerminals(import.meta.path, root => {
     await Bun.sleep(350);
     gateway.kill();
     await gateway.exited;
+    ownedMonitor?.close();
   }
 }).catch(error => {
   if (boardFixture) writeFileSync(join(boardFixture, "failure.txt"), String(error));
@@ -304,6 +378,35 @@ async function gatewayAddress(gateway) {
     clearTimeout(timer);
     reader.releaseLock();
   }
+}
+
+function observeProcesses(pids) {
+  const kernel = dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
+    WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
+    CloseHandle: { args: ["ptr"], returns: "i32" },
+  });
+  const handles = [];
+  const close = () => {
+    for (const handle of handles) kernel.symbols.CloseHandle(handle);
+    kernel.close();
+  };
+  try {
+    for (const pid of pids) {
+      const handle = kernel.symbols.OpenProcess(0x0010_0000, 0, pid);
+      assert.ok(handle, "Cannot observe the exact fixture process " + pid);
+      handles.push(handle);
+    }
+  } catch (error) {
+    close();
+    throw error;
+  }
+  const states = () => handles.map(handle => {
+    const status = kernel.symbols.WaitForSingleObject(handle, 0);
+    assert.ok(status === 0 || status === 258, "unexpected process wait status " + status);
+    return status;
+  });
+  return { close, running: () => states().every(status => status === 258), exited: () => states().every(status => status === 0) };
 }
 
 async function until(check, context, attempts = 180) {

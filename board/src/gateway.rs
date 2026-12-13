@@ -9,6 +9,16 @@ const DEFAULT_ORIGIN: &str = "http://127.0.0.1:41741";
 pub struct Snapshot {
     protocol: u64,
     pub tickets: Vec<Ticket>,
+    #[serde(rename = "executionLimit")]
+    pub execution_limit: Option<ExecutionLimit>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ExecutionLimit {
+    pub limit: u32,
+    pub occupied: u32,
+    pub uncertain: u32,
+    pub revision: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -19,6 +29,10 @@ pub struct Ticket {
     pub state: String,
     pub revision: u64,
     pub tags: Vec<String>,
+    #[serde(rename = "tagsRevision")]
+    pub tags_revision: Option<i64>,
+    pub paused: Option<bool>,
+    pub scope: Option<String>,
     pub execution: Option<String>,
     pub waiting: Option<String>,
     pub sessions: Vec<Session>,
@@ -47,6 +61,23 @@ impl Ticket {
 
     pub fn can_stop(&self) -> bool {
         !matches!(self.state.as_str(), "delivered" | "stopped")
+    }
+
+    pub fn execution_gate(&self) -> Option<bool> {
+        if self.can_stop() && matches!(self.scope.as_deref(), Some("research" | "implement")) {
+            self.paused
+        } else {
+            None
+        }
+    }
+
+    pub fn scope_label(&self) -> Option<&'static str> {
+        match self.scope.as_deref() {
+            Some("manual") => Some("手开委托"),
+            Some("research") => Some("仅调研"),
+            Some("implement") => Some("实现并测试"),
+            _ => None,
+        }
     }
 
     pub fn execution(&self) -> &str {
@@ -98,17 +129,49 @@ pub enum Action {
     Stop {
         ticket: String,
     },
+    SetExecutionGate {
+        ticket: String,
+        paused: bool,
+        revision: u64,
+    },
+    SetTags {
+        ticket: String,
+        tags: Vec<String>,
+        revision: i64,
+    },
+    SetExecutionLimit {
+        limit: u32,
+        revision: i64,
+    },
 }
 
 impl Action {
-    pub fn ticket(&self) -> &str {
+    pub fn ticket(&self) -> Option<&str> {
         match self {
-            Self::Open { ticket, .. } | Self::Stop { ticket } => ticket,
+            Self::Open { ticket, .. }
+            | Self::Stop { ticket }
+            | Self::SetExecutionGate { ticket, .. }
+            | Self::SetTags { ticket, .. } => Some(ticket),
+            Self::SetExecutionLimit { .. } => None,
+        }
+    }
+
+    pub fn available(&self, snapshot: &Snapshot) -> bool {
+        match self {
+            Self::SetExecutionLimit { limit, revision } => {
+                snapshot.execution_limit.as_ref().is_some_and(|current| {
+                    *limit > 0 && *limit != current.limit && *revision == current.revision
+                })
+            }
+            _ => snapshot
+                .tickets
+                .iter()
+                .any(|ticket| self.available_for(ticket)),
         }
     }
 
     pub fn available_for(&self, ticket: &Ticket) -> bool {
-        if ticket.id != self.ticket() {
+        if self.ticket() != Some(ticket.id.as_str()) {
             return false;
         }
         match self {
@@ -128,6 +191,13 @@ impl Action {
                     })
             }
             Self::Stop { .. } => ticket.can_stop(),
+            Self::SetExecutionGate {
+                paused, revision, ..
+            } => ticket.execution_gate() == Some(!*paused) && ticket.revision == *revision,
+            Self::SetTags { tags, revision, .. } => {
+                ticket.tags_revision == Some(*revision) && ticket.tags != *tags
+            }
+            Self::SetExecutionLimit { .. } => false,
         }
     }
 }
@@ -188,6 +258,7 @@ pub enum ActionResult {
         reason: Option<String>,
     },
     StopAccepted,
+    SettingsApplied,
 }
 
 #[derive(Serialize)]
@@ -195,6 +266,24 @@ pub enum ActionResult {
 struct OpenRequest<'a> {
     session_id: &'a str,
     version: u64,
+}
+
+#[derive(Serialize)]
+struct ExecutionGateRequest {
+    paused: bool,
+    revision: u64,
+}
+
+#[derive(Serialize)]
+struct TagsRequest<'a> {
+    tags: &'a [String],
+    revision: i64,
+}
+
+#[derive(Serialize)]
+struct ExecutionLimitRequest {
+    limit: u32,
+    revision: i64,
 }
 
 #[derive(Clone)]
@@ -302,7 +391,53 @@ impl Client {
                 Problem::from_http(response.status().as_u16())?;
                 Ok(ActionResult::StopAccepted)
             }
+            Action::SetExecutionGate {
+                ticket,
+                paused,
+                revision,
+            } => {
+                let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
+                self.set(
+                    &format!("/v2/tickets/{ticket}/execution-gate"),
+                    ExecutionGateRequest {
+                        paused: *paused,
+                        revision: *revision,
+                    },
+                )
+            }
+            Action::SetTags {
+                ticket,
+                tags,
+                revision,
+            } => {
+                let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
+                self.set(
+                    &format!("/v2/tickets/{ticket}/tags"),
+                    TagsRequest {
+                        tags,
+                        revision: *revision,
+                    },
+                )
+            }
+            Action::SetExecutionLimit { limit, revision } => self.set(
+                "/v2/execution-limit",
+                ExecutionLimitRequest {
+                    limit: *limit,
+                    revision: *revision,
+                },
+            ),
         }
+    }
+
+    fn set(&self, path: &str, request: impl Serialize) -> Result<ActionResult, Problem> {
+        let response = self
+            .agent
+            .post(format!("{}{path}", self.origin))
+            .header("Authorization", &self.authorization)
+            .send_json(request)
+            .map_err(|_| Problem::Offline)?;
+        Problem::from_http(response.status().as_u16())?;
+        Ok(ActionResult::SettingsApplied)
     }
 }
 
@@ -357,6 +492,9 @@ mod tests {
             state: "working".into(),
             revision: 1,
             tags: vec!["ID-0010".into()],
+            tags_revision: None,
+            paused: None,
+            scope: None,
             execution: None,
             waiting: Some("等 CI".into()),
             sessions: vec![
@@ -406,5 +544,58 @@ mod tests {
             ..ticket
         };
         assert_eq!(clarify.lane(), 0);
+    }
+
+    #[test]
+    fn owner_controls_use_their_own_current_versions() {
+        let ticket = Ticket {
+            id: "ticket".into(),
+            title: "提案".into(),
+            text: "先调研".into(),
+            state: "active".into(),
+            revision: 5,
+            tags: vec!["ID-001".into()],
+            tags_revision: Some(2),
+            paused: Some(false),
+            scope: Some("research".into()),
+            execution: None,
+            waiting: None,
+            sessions: vec![],
+        };
+        let pause = Action::SetExecutionGate {
+            ticket: "ticket".into(),
+            paused: true,
+            revision: 5,
+        };
+        assert!(pause.available_for(&ticket));
+        let mut latest = ticket;
+        latest.revision = 6;
+        assert!(!pause.available_for(&latest));
+        let labels = Action::SetTags {
+            ticket: "ticket".into(),
+            tags: vec!["ID-0010".into()],
+            revision: 2,
+        };
+        assert!(labels.available_for(&latest));
+        latest.tags_revision = Some(3);
+        assert!(!labels.available_for(&latest));
+
+        let lower = Action::SetExecutionLimit {
+            limit: 1,
+            revision: 2,
+        };
+        let mut snapshot = Snapshot {
+            protocol: 2,
+            tickets: vec![latest],
+            execution_limit: None,
+        };
+        assert!(!lower.available(&snapshot));
+        snapshot.execution_limit = Some(ExecutionLimit {
+            limit: 4,
+            occupied: 3,
+            uncertain: 1,
+            revision: 2,
+        });
+        assert!(lower.available(&snapshot));
     }
 }

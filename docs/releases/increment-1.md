@@ -43,11 +43,15 @@ try {
 }
 ~~~
 
-Gateway 绑定 IPv4 回环。端口设为 0 时，客户端用 Gateway 打印的实际 URL。未配置 Router 和 Worker 时，来件保存在看板的待分派卡。首次 202，同号同内容重投 200 并返回原回执，同号异文 409。回执确认入库，处置状态见看板。首个来源接口处理有权投递的明确新办，续办、CI 事件与真实来源待联调。
+Gateway 绑定 IPv4 回环。端口设为 0 时，客户端用 Gateway 打印的实际 URL。未配置 Router 和 Worker 时，来件保存在看板的待分派卡。首次 202，同号同内容重投 200 并返回原回执，同号异文 409。回执确认入库，处置状态见看板。经本人选定，首个入口使用本机独立监听器，真实平台接入后置。
+
+本机独立监听器用 Bun 运行 [omp/listener.mjs](../../omp/listener.mjs)，读取 `OMP_WORKBENCH_URL` 和 Gateway 的来源凭据 `OMP_WORKBENCH_SOURCE_TOKEN`。调用监听器的进程使用独立的 `OMP_WORKBENCH_LISTENER_TOKEN`，向监听器输出地址的 `/events` 以原事件 ID 投递新办请求。监听器转发回执，Gateway 根据授权与事件 ID 去重。监听器面向的新 PRD 委托最多进入私下调研。
 
 ### 原生 TUI 与自动执行
 
 手开隔离配置的 OMP 时，附加 `--extension <绝对路径>/omp/workbench.ts`。用 `/workbench new <委托>` 新办，或用 `/workbench link <工单 ID>` 关联。扩展在选入前不登记聊天。用原生 `ask` 填表，或用 `/workbench question <描述>` 登记需人答复的讨论。Agent 也可调用关联后启用的 `workbench_report`。用 `/workbench pending` 查看当前讨论和版本，再用 `/workbench resolve <问题 ID> <版本> <本人答复>` 写回原生会话。
+
+在未关联的可信手开会话中，操作者可用 `/workbench dispatch research <委托>` 显式委托方案，或用 `/workbench dispatch implement <委托>` 明确提交实施并测试。控制凭据授予本地会话本人操作能力。范围前加 `hold` 可保留原委托并暂缓派工。看板的「暂停新执行」阻止新运行，正在执行的活动继续受原生审批和独立停令约束。「继续原委托」恢复原门槛。
 
 Gateway 通过 `OMP_WORKBENCH_LAUNCH` 读取本机 JSON。配置、凭据、个人会话、数据库和工单目录存放于仓库外或忽略目录。
 
@@ -56,21 +60,26 @@ Gateway 通过 `OMP_WORKBENCH_LAUNCH` 读取本机 JSON。配置、凭据、个�
 | `cwd` | 固定的绝对工作目录 |
 | `router` | 绝对 Bun 可执行文件及 `omp/router.mjs` 的绝对路径。Gateway 的启动环境另提供 `OMP_ROUTER_BUN`、`OMP_ROUTER_CLI`、`OMP_ROUTER_MODEL` |
 | `worker` | 绝对 Bun 可执行文件、OMP CLI 及参数，包括 `--extension` 和扩展绝对路径。与 Router 同时配置时开启自动分派 |
+| `developmentWorker` | 可选的实施 Worker 命令。本人明确授予实施并测试、Router 选择实施且此命令已配置时才使用 |
 | `activation` | 可选。绝对 Bun 可执行文件及 `omp/activate.mjs` 的绝对路径，供 Gateway 尝试唤起原生会话 |
 | `newConsole` | Windows 默认创建自己的原生控制台。无界面测试进程可设为 `false` |
+| `ownedConsoleJob` | 可选。隔离的原生 Windows Worker 可启用受管进程树，平台确认原树已退场后可回收重启前的名额。适用于独立运行环境 |
 
-可运行的隔离配置及回环模型见 [原生联测](../../tests/omp-integrated.mjs)。Router 是按需启动的无工具 OMP，读取所选 Harness 并给出调研或澄清建议及理由。Gateway 只接受这两种处置，由固定配置启动研究用途的 Worker。澄清显示在「待我处理」，收到答复后恢复分派的流程留待实现。合成联测的 Worker 只用原生 ask 和报告工具。实际工具能力由运行配置提供，试验委托限私下调研。
+可运行的隔离配置及回环模型见 [原生联测](../../tests/omp-integrated.mjs)。Router 是按需启动的无工具 OMP，读取所选 Harness，在已授予的范围里建议调研、实施或澄清。澄清显示在「待我处理」，收到答复后恢复分派的流程留待实现。合成原生调研 Worker 使用原生 ask 和报告工具。实际工具能力由运行配置提供。实施工单须通过独立验收才可交付。
 
 ## 接口与状态
 
 | 接口 | 本轮语义 |
 | --- | --- |
 | `POST /v2/inbox`、`GET /v2/receipts/{id}` | 来源凭据，事务写入请求、卡片和回执 |
+| `POST /v2/owner/inbox`、`GET /v2/owner/receipts/{id}` | 本人控制凭据。原始委托、范围和是否暂缓随回执一起持久化 |
 | `GET /v2/snapshot` | 控制凭据，一致快照。GPUI 校验协议版本，异步轮询，断线保留上次数据和时间并禁用控制 |
 | `POST /v2/session/bind`、`report`、`questions` | 手开本人使用控制凭据，受管运行使用本次启动凭据。心跳确认活会话。讨论与两种原生交互分别记账 |
 | `POST /v2/questions/{id}/open` | 核对问题版本、会话、进程实例和原生分支节点。同一目标的并发请求合并。打开结果与作答独立 |
 | `POST /v2/questions/{id}/transfer` | 只转交指定讨论问题，由接收会话建立新版本的分支节点。其他问题和原生交互留在各自当前会话 |
 | `POST /v2/tickets/{id}/stop` | 立即入库并禁止新派工。请求结束本 Gateway 持有的受管进程，确认退出后释放名额。手开 TUI 仍由本人控制 |
+| `POST /v2/tickets/{id}/execution-gate`、`POST /v2/tickets/{id}/tags` | 暂停与恢复按工单版本校验。标签用独立版本保存，避免执行状态变化干扰编辑 |
+| `GET /v2/execution-limit`、`POST /v2/execution-limit` | 读取或更新持久化受管名额。初次启动从 `OMP_WORKBENCH_LIMIT` 设定。降低限额等待现有占用自然退场 |
 
 工单关联多个会话。每个会话可登记多项独立问题。执行和等待按会话保存，卡片分行汇总，标签按完整值做交集筛选。原生表单记为一次交互，字段数与结果另存。超时、取消、无效和审批拒绝不会处理已登记的讨论或改变授权。
 
@@ -78,16 +87,23 @@ Gateway 通过 `OMP_WORKBENCH_LAUNCH` 读取本机 JSON。配置、凭据、个�
 
 ~~~powershell
 python tests/gateway_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/commission_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/execution_limit_e2e.py gateway/target/debug/omp-workbench-gateway.exe
 cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path board/Cargo.toml
 npm install --prefix .runtime --no-save --package-lock=false @oh-my-pi/pi-coding-agent@19.2.1 bun@1.4.4
 .runtime/node_modules/bun/bin/bun.exe tests/omp-native.mjs .runtime/node_modules
 .runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules
 .runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --restart-manual
+.runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --restart-owned
+.runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --dispatch-owner
 .runtime/node_modules/bun/bin/bun.exe tests/omp-approval-stop.mjs .runtime/node_modules
 ~~~
 
-给 Gateway 黑盒命令加上 `--legacy-gateway <上一版可执行文件>` 可复验上一版实际建库后保留回执的用例。装有 Python Pillow、可创建 Win32 私有桌面的 Windows 环境可执行 `python -B tests/board_window_smoke.py`。加上 `--native` 可复验真实 GPUI 到真实 OMP ConPTY 的点击链路。截图写入忽略目录。
+给 Gateway 黑盒命令加上 `--legacy-gateway <旧版可执行文件>` 可复验接管实际写入的未版本化数据库并保留回执。装有 Python Pillow、可创建 Win32 私有桌面的 Windows 环境可执行 `python -B tests/board_window_smoke.py`。加上 `--native` 可复验真实 GPUI 到真实 OMP ConPTY 的点击链路。截图写入忽略目录。
+加上 `--controls` 可复验 GPUI 暂停与继续、调整名额和标签编辑。
+
+真实手开的 TUI 已验证暂缓时零派工。还用 V1 发布版本实际建库，升级到 V4 后保留原回执、去重结果与历史委托范围。
 
 | 实测 | 结果 |
 | --- | --- |
@@ -98,6 +114,9 @@ npm install --prefix .runtime --no-save --package-lock=false @oh-my-pi/pi-coding
 | Gateway 重启 + 两个真实手开 TUI | 原生 TUI 保持运行。Gateway 在同一地址重启后，两会话通过原实例的心跳自动恢复在线，保留工单、问题及版本。之后直接在原窗口验证了交接、版本检查和原生作答 |
 | 原生能力对照 | 普通与受管 OMP 均加载合成 Skill，能查回相同的 Mnemopi 记忆，原生工具清单及写入审批拒绝一致。另验带默认值的原生表单超时不确认业务决定。两组均用同一隔离配置和脚本模型 |
 | 原生审批期间叫停 | 真实受管 OMP 的写入审批占用唯一名额，Gateway 仍可收件、重投去重和查询。叫停后，独立进程句柄确认后续 Router 发出模型请求时原 Worker 已退出。待批项保留在停止历史，合成写入未发生 |
+| 委托、监听器与限额 | 同一电子钱包验收文本对照调研、实施、暂缓和本人恢复。独立本机监听器验证认证、原号重投与异文冲突。实现测试夹具使用单独 Worker 入口，自报无法交付。限额 4 降为 1 时已有运行继续，调高后排队工单获准，设置跨重启保留 |
+| 隔离 Windows 进程树 | 真实 OMP 待答及夹具子进程在同一独立 Job。强退 Gateway，确认两者均退出后在原地址释放唯一名额。旧卡保留待答及未确认结果，重复投递没有再执行原任务 |
+| 真实 GPUI 控制 | 同一看板窗口实测暂停与恢复、名额 1→2→1、输入中文字符后新增改名删除标签。原号投递不恢复已删除标签。系统中文输入法候选窗待验证 |
 
 GPUI 实际点击已到达正确的原生 ConPTY 会话。经典控制台切到前台仍由 Gateway 接口单独验证，GPUI 到经典控制台前台的整链结果待工作机验证。当前叫停针对 Gateway 持有的进程，派生进程和已发起工具动作需核对现场。已有讨论与原生表单合并提醒、断线期间完成的原生表单或审批状态同步待复验。
 

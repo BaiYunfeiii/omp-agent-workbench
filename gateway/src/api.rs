@@ -18,7 +18,10 @@ use tokio::sync::OnceCell;
 
 use crate::{
     launch::Launch,
-    store::{Binding, Failure, Inbox, QuestionRef, Receipt, Report, SessionRef, Snapshot, Store},
+    limits::ExecutionLimit,
+    store::{
+        Binding, Failure, Inbox, Ingress, QuestionRef, Receipt, Report, SessionRef, Snapshot, Store,
+    },
 };
 
 type Shared = Arc<App>;
@@ -128,13 +131,21 @@ pub fn routes(app: Shared) -> Router {
     Router::new()
         .route("/v2/inbox", post(inbox))
         .route("/v2/receipts/{id}", get(receipt))
+        .route("/v2/owner/inbox", post(owner_inbox))
+        .route("/v2/owner/receipts/{id}", get(owner_receipt))
         .route("/v2/snapshot", get(snapshot))
+        .route(
+            "/v2/execution-limit",
+            get(execution_limit).post(set_execution_limit),
+        )
         .route("/v2/session/bind", post(bind))
         .route("/v2/session/report", post(report))
         .route("/v2/session/questions", post(assigned))
         .route("/v2/questions/{id}/open", post(open))
         .route("/v2/questions/{id}/transfer", post(transfer))
         .route("/v2/tickets/{id}/stop", post(stop))
+        .route("/v2/tickets/{id}/execution-gate", post(set_gate))
+        .route("/v2/tickets/{id}/tags", post(set_tags))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(app)
 }
@@ -150,24 +161,40 @@ fn key(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 
+fn valid_tags(tags: &[String]) -> bool {
+    tags.len() <= 20 && tags.iter().all(|tag| acceptable(tag, 160))
+}
+
 async fn inbox(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(event): Json<Inbox>,
 ) -> Result<Response> {
     app.source(&headers)?;
+    accept(&app, Ingress::Listener, event)
+}
+
+async fn owner_inbox(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(event): Json<Inbox>,
+) -> Result<Response> {
+    app.control(&headers)?;
+    accept(&app, Ingress::Owner, event)
+}
+
+fn accept(app: &App, actor: Ingress, event: Inbox) -> Result<Response> {
     if event.kind != "request"
         || !key(&event.event_id)
         || !acceptable(&event.text, 30_000)
         || event.title.as_ref().is_some_and(|s| !acceptable(s, 600))
         || event.references.len() > 20
         || event.references.iter().any(|s| !acceptable(s, 1024))
-        || event.tags.len() > 20
-        || event.tags.iter().any(|s| !acceptable(s, 160))
+        || !valid_tags(&event.tags)
     {
         return Err(Failure::Invalid);
     }
-    let (receipt, duplicate) = app.db().accept(event)?;
+    let (receipt, duplicate) = app.db().accept(actor, event)?;
     let status = if duplicate {
         StatusCode::OK
     } else {
@@ -182,12 +209,93 @@ async fn receipt(
     Path(id): Path<String>,
 ) -> Result<Json<Receipt>> {
     app.source(&headers)?;
-    Ok(Json(app.db().receipt(&id)?))
+    Ok(Json(app.db().receipt(Ingress::Listener, &id)?))
+}
+
+async fn owner_receipt(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Receipt>> {
+    app.control(&headers)?;
+    Ok(Json(app.db().receipt(Ingress::Owner, &id)?))
 }
 
 async fn snapshot(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Snapshot>> {
     app.control(&headers)?;
     Ok(Json(app.db().snapshot()?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitUpdate {
+    limit: u32,
+    revision: i64,
+}
+
+async fn execution_limit(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<ExecutionLimit>> {
+    app.control(&headers)?;
+    Ok(Json(app.db().execution_limit()?))
+}
+
+async fn set_execution_limit(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(change): Json<LimitUpdate>,
+) -> Result<Json<ExecutionLimit>> {
+    app.control(&headers)?;
+    Ok(Json(
+        app.db()
+            .set_execution_limit(change.limit, change.revision)?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GateUpdate {
+    paused: bool,
+    revision: i64,
+}
+
+async fn set_gate(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(change): Json<GateUpdate>,
+) -> Result<StatusCode> {
+    app.control(&headers)?;
+    app.db().set_gate(&id, change.paused, change.revision)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TagUpdate {
+    tags: Vec<String>,
+    revision: i64,
+}
+
+async fn set_tags(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(change): Json<TagUpdate>,
+) -> Result<StatusCode> {
+    app.control(&headers)?;
+    if !valid_tags(&change.tags)
+        || change
+            .tags
+            .iter()
+            .enumerate()
+            .any(|(index, tag)| change.tags[..index].contains(tag))
+    {
+        return Err(Failure::Invalid);
+    }
+    app.db().set_tags(&id, &change.tags, change.revision)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn bind(
