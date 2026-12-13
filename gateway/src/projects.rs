@@ -33,10 +33,21 @@ pub struct Project {
     pub id: String,
     pub pin: String,
     pub cwd: PathBuf,
+    canonical_cwd: PathBuf,
     pub development_worker: Vec<String>,
     pub verifier: Option<Vec<String>>,
     pub effects: ProjectEffects,
     pub child_profiles: Vec<String>,
+}
+
+impl Project {
+    pub fn check_cwd(&self) -> io::Result<()> {
+        if canonical_directory(&self.cwd)? == self.canonical_cwd {
+            Ok(())
+        } else {
+            Err(invalid("configured project directory changed after it was pinned"))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -58,7 +69,7 @@ impl Projects {
                 return Err(invalid("invalid project launch profile ID"));
             }
             let project = compile_project(id.clone(), config)?;
-            if !roots.insert(project.cwd.clone()) {
+            if !roots.insert(project.canonical_cwd.clone()) {
                 return Err(invalid(
                     "project launch profiles must use distinct canonical roots",
                 ));
@@ -103,19 +114,20 @@ impl Projects {
         Ok(self
             .profiles
             .values()
-            .filter(|project| path.starts_with(&project.cwd))
-            .max_by_key(|project| project.cwd.components().count()))
+            .filter(|project| path.starts_with(&project.canonical_cwd))
+            .max_by_key(|project| project.canonical_cwd.components().count()))
     }
 }
 
 fn compile_project(id: String, config: ProjectConfig) -> io::Result<Project> {
-    let cwd = canonical_directory(&config.cwd)?;
+    let canonical_cwd = canonical_directory(&config.cwd)?;
+    let cwd = native_cwd(&config.cwd, &canonical_cwd);
     validate_command(&config.development_worker)?;
     if let Some(args) = &config.verifier {
         validate_command(args)?;
     }
     let effects = ProjectEffects {
-        worktree: Resource::worktree(&cwd)?,
+        worktree: Resource::worktree(&canonical_cwd)?,
         integration: config
             .integration_claim
             .as_deref()
@@ -129,11 +141,12 @@ fn compile_project(id: String, config: ProjectConfig) -> io::Result<Project> {
     };
     // Hash the configured launch identity. File contents and toolchain versions
     // remain evidence checked by the implementation and verification stages.
-    let pin = pin((&cwd, &config.development_worker, &config.verifier, &effects))?;
+    let pin = pin((&canonical_cwd, &config.development_worker, &config.verifier, &effects))?;
     Ok(Project {
         id,
         pin,
         cwd,
+        canonical_cwd,
         development_worker: config.development_worker,
         verifier: config.verifier,
         effects,
@@ -144,6 +157,23 @@ fn compile_project(id: String, config: ProjectConfig) -> io::Result<Project> {
 fn pin(material: impl Serialize) -> io::Result<String> {
     let bytes = serde_json::to_vec(&material).map_err(io::Error::other)?;
     Ok(format!("sha256-v1:{:x}", Sha256::digest(bytes)))
+}
+
+fn native_cwd(configured: &Path, canonical: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        // OMP hashes path.resolve(cwd) for the default Mnemopi bank.
+        // Preserve spelling only for the same direct Windows directory.
+        fn normalize(path: &Path) -> String {
+            let raw = path.to_string_lossy().replace('/', "\\");
+            raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+        }
+        if normalize(configured).eq_ignore_ascii_case(&normalize(canonical)) {
+            return configured.to_owned();
+        }
+    }
+    let _ = configured;
+    canonical.to_owned()
 }
 
 fn canonical_directory(path: &Path) -> io::Result<PathBuf> {

@@ -57,6 +57,8 @@ pub struct Launch {
     projects: Projects,
     #[serde(skip)]
     default_worktree: Option<Resource>,
+    #[serde(skip)]
+    canonical_cwd: PathBuf,
     #[serde(default = "default_console")]
     new_console: bool,
     #[serde(default)]
@@ -130,6 +132,7 @@ impl Launch {
         {
             projects::validate_command(args)?;
         }
+        launch.canonical_cwd = launch.cwd.canonicalize()?;
         launch.default_worktree = if launch.development_worker.is_some() {
             Some(Resource::worktree(&launch.cwd)?)
         } else {
@@ -224,6 +227,17 @@ impl Launch {
         project.map_or(self.cwd.as_path(), |profile| profile.cwd.as_path())
     }
 
+    fn check_cwd(&self, project: Option<&Project>) -> io::Result<()> {
+        if let Some(project) = project {
+            return project.check_cwd();
+        }
+        if self.cwd.canonicalize()? == self.canonical_cwd {
+            Ok(())
+        } else {
+            Err(io::Error::other("default working directory changed after startup"))
+        }
+    }
+
     fn command(&self, args: &[String], project: Option<&Project>) -> Command {
         let mut process = Command::new(&args[0]);
         process
@@ -304,7 +318,7 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
             .reserve(launch.owned_console_job, &launch)
             .map(|job| {
                 job.map(|run| {
-                    let child = match run.role {
+                    let child = launch.check_cwd(run.project.as_ref()).and_then(|()| match run.role {
                         Role::Router => json_process(&mut launch.command(
                             launch.router.as_deref().expect("configured Router"),
                             run.project.as_ref(),
@@ -320,7 +334,7 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
                             ),
                         )
                         .map(Spawned::Verifier),
-                    };
+                    });
                     (run, child)
                 })
             });
