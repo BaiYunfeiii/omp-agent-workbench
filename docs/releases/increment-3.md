@@ -16,10 +16,21 @@
 python -B tests/project_policy_fixture.py
 python -B tests/project_profiles_e2e.py gateway/target/debug/omp-workbench-gateway.exe
 python -B tests/deployment_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/same_ticket_work_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/same_ticket_window_smoke.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/mvp_gate.py gateway/target/debug/omp-workbench-gateway.exe
 python -B tests/mvp_resource_smoke.py --gateway gateway/target/debug/omp-workbench-gateway.exe
+.runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --native-child
+.runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --native-parallel
 ~~~
 
 项目 A 在临时 Git 仓库用实际 worktree 和 cherry-pick 集成，模拟维护者把 feature 转测。A 等待时，项目 B 按本地验证约定完成独立验证。同项目另一写入等待确切资源释放。配置变化后原卡没有切换目标，B 可以继续。Git 远端和维护者均为本机夹具，真实平台接入后置。
+
+可信的项目配置可用 `childProfiles` 声明主 Worker 可以协作的其他工作目录。主 Worker 以 `workbench_child` 报告子工作目标和决定版本，也可用同一个工具显式让位。子 Worker 继承原范围，只有自己的结果上报权限。已报告的子结果要等会话正常退场才可用于自动接续。退出异常保留为待核对，并释放已确认退场的进程名额。
+
+真实 OMP 已验两条路径。一条在名额为 1 时传递同工作树的占用，另一条在名额为 2 时让同一工单的两个 OMP 在不同目录同时执行。原工单上自动汇集子任务结果并交给独立验证。Gateway 的进程夹具另验非零退出、同资源等待、停令和迟到报告。真实 GPUI 私有窗口验证父卡一直只有一张，详情分开排队、已报告待退场和已完成。
+
+四单混合重启门禁保留已交方案、等待部署、本人待答和落盘后中断的卡片状态。原地址和回执继续可查，错误凭据和旧执行结果不能排新工作。另一个工单凭匹配版本的本机事件继续独立验证，原先落盘的文件未改变。
 
 普通 OMP 与工作台的短窗对照使用相同的原生 ConPTY 及回环脚本模型。工作台组额外运行 Gateway、GPUI 和四张工单。Win32 私有桌面中反序跑了两轮，每个主要阶段采样 4 秒。下表是自有 Job 内的私有提交和按单逻辑核计的 CPU 占用中位数。
 

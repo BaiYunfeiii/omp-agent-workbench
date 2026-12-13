@@ -4,8 +4,8 @@ mod gateway;
 mod tag_input;
 
 use gateway::{
-    Action, ActionResult, Client, Decision, ExecutionLimit, Problem, Question, Session, Snapshot,
-    Ticket, Verification, VerificationStatus,
+    Action, ActionResult, ChildWorkState, Client, Decision, ExecutionLimit, Problem, Question,
+    ResourceClaim, Session, Snapshot, Ticket, Verification, VerificationStatus, scope_label,
 };
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, time::Duration};
@@ -70,6 +70,14 @@ fn execution_text(ticket: &Ticket) -> String {
         format!("已暂停新执行 · {}", ticket.execution())
     } else {
         ticket.execution().to_owned()
+    }
+}
+
+fn waiting_text(reason: &str) -> String {
+    if reason.starts_with("等") {
+        reason.to_owned()
+    } else {
+        format!("等待 · {reason}")
     }
 }
 
@@ -179,6 +187,120 @@ fn decisions_details(decisions: &[Decision]) -> Div {
                     12.,
                     MUTED,
                 ))
+        }))
+}
+
+fn child_work_details(ticket: &Ticket) -> Div {
+    column()
+        .gap(px(8.))
+        .p(px(11.))
+        .rounded(px(8.))
+        .bg(rgb(0xf4f7f9))
+        .child(text("子任务", 15., INK).font_weight(FontWeight::BOLD))
+        .children(ticket.children.iter().map(|child| {
+            let color = match child.state {
+                ChildWorkState::Queued => PURPLE,
+                ChildWorkState::Running | ChildWorkState::Reported => 0x2c58ab,
+                ChildWorkState::Completed => TEAL,
+                ChildWorkState::Stopped => MUTED,
+                ChildWorkState::Unknown => AMBER,
+            };
+            let grant = match child.scope.as_str() {
+                "implement" => Some("实施范围"),
+                scope => scope_label(scope),
+            };
+            let revised = ticket
+                .decision_revision
+                .filter(|current| *current != child.decision_revision);
+            column()
+                .id(SharedString::from(child.id.clone()))
+                .gap(px(4.))
+                .p(px(8.))
+                .rounded(px(6.))
+                .bg(rgb(0xffffff))
+                .child(
+                    row()
+                        .items_start()
+                        .gap(px(10.))
+                        .child(
+                            text(child.objective.clone(), 14., INK)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .child(text(child.state.label(), 12., color).flex_shrink_0()),
+                )
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .flex_wrap()
+                        .when_some(grant, |line, scope| line.child(text(scope, 12., MUTED)))
+                        .child(text(
+                            format!("决定 v{}", child.decision_revision),
+                            12.,
+                            MUTED,
+                        ))
+                        .when_some(
+                            child
+                                .project_id
+                                .as_ref()
+                                .filter(|id| Some(id.as_str()) != ticket.project_id.as_deref()),
+                            |line, id| {
+                                line.child(
+                                    text(format!("项目 {id}"), 12., MUTED)
+                                        .max_w_full()
+                                        .whitespace_normal(),
+                                )
+                            },
+                        )
+                        .child(
+                            text(format!("请求 {}", child.request_id), 12., MUTED)
+                                .max_w_full()
+                                .whitespace_normal(),
+                        ),
+                )
+                .when_some(revised, |group, current| {
+                    group.child(text(format!("当前决定已更新为 v{current}"), 12., AMBER))
+                })
+                .when_some(
+                    child.result.as_ref().filter(|result| !result.is_empty()),
+                    |group, result| group.child(text(result.clone(), 13., INK)),
+                )
+        }))
+}
+
+fn resource_details(claims: &[ResourceClaim]) -> Div {
+    column()
+        .gap(px(7.))
+        .p(px(11.))
+        .rounded(px(8.))
+        .bg(rgb(0xf4f7f9))
+        .child(text("本工单占用的资源", 15., INK).font_weight(FontWeight::BOLD))
+        .children(claims.iter().map(|claim| {
+            let kind = match claim.namespace.as_str() {
+                "worktree" => "工作树",
+                "integration" => "集成目标",
+                "environment" => "测试环境",
+                other => other,
+            };
+            let (state, color) = if claim.uncertain {
+                ("占用待核对", AMBER)
+            } else {
+                ("占用中", MUTED)
+            };
+            column()
+                .gap(px(2.))
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .child(text(kind.to_owned(), 13., INK).font_weight(FontWeight::SEMIBOLD))
+                        .child(text(state, 12., color)),
+                )
+                .child(
+                    text(claim.key.clone(), 13., MUTED)
+                        .w_full()
+                        .whitespace_normal(),
+                )
         }))
 }
 
@@ -785,18 +907,15 @@ impl Board {
                             .truncate(),
                     ),
             )
-            .when_some(
-                ticket.waiting.as_ref().filter(|value| !value.is_empty()),
-                |card, waiting| {
-                    card.child(
-                        row().gap(px(5.)).child(icon("clock", 13., PURPLE)).child(
-                            text(format!("等待 · {waiting}"), 13., PURPLE)
-                                .line_height(px(16.))
-                                .truncate(),
-                        ),
-                    )
-                },
-            )
+            .when_some(ticket.waiting_reason(), |card, waiting| {
+                card.child(
+                    row().gap(px(5.)).child(icon("clock", 13., PURPLE)).child(
+                        text(waiting_text(waiting), 13., PURPLE)
+                            .line_height(px(16.))
+                            .truncate(),
+                    ),
+                )
+            })
             .child(
                 row()
                     .mt(px(2.))
@@ -948,7 +1067,7 @@ impl Board {
             )
             .when_some(
                 session.waiting.as_ref().filter(|value| !value.is_empty()),
-                |group, waiting| group.child(text(format!("等待 · {waiting}"), 13., PURPLE)),
+                |group, waiting| group.child(text(waiting_text(waiting), 13., PURPLE)),
             )
             .children(
                 session
@@ -977,16 +1096,18 @@ impl Board {
             )
             .child(text("原始委托", 12., MUTED))
             .child(text(ticket.text.clone(), 14., INK))
+            .when_some(ticket.project_id.as_ref(), |body, project| {
+                body.child(text(format!("项目 {project}"), 12., MUTED))
+            })
             .when_some(self.tag_draft.as_ref(), |body, draft| {
                 body.child(self.tag_editor(ticket, draft, cx))
             })
             .when(show_execution, |body| {
                 body.child(text(execution, 13., 0x2c58ab))
             })
-            .when_some(
-                ticket.waiting.as_ref().filter(|text| !text.is_empty()),
-                |body, reason| body.child(text(format!("等待 · {reason}"), 13., PURPLE)),
-            )
+            .when_some(ticket.waiting_reason(), |body, reason| {
+                body.child(text(waiting_text(reason), 13., PURPLE))
+            })
             .when_some(self.notice.as_ref(), |body, (message, problem)| {
                 body.child(
                     text(message.clone(), 13., if *problem { AMBER } else { TEAL })
@@ -1021,6 +1142,12 @@ impl Board {
             })
             .when(!ticket.decisions.is_empty(), |body| {
                 body.child(decisions_details(&ticket.decisions))
+            })
+            .when(!ticket.children.is_empty(), |body| {
+                body.child(child_work_details(ticket))
+            })
+            .when(!ticket.resource_claims.is_empty(), |body| {
+                body.child(resource_details(&ticket.resource_claims))
             })
             .when(ticket.sessions.len() > pending, |body| {
                 let heading = if pending == 0 {

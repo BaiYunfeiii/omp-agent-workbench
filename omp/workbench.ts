@@ -5,6 +5,7 @@ import { activateConsole } from "./windows-console.ts";
 const markerType = "omp-workbench-question";
 const toolName = "workbench_report";
 const verifyToolName = "workbench_verify";
+const childToolName = "workbench_child";
 
 type Kind = "discussion" | "ask" | "approval";
 type Outcome = "submitted" | "cancelled" | "timedOut" | "invalid" | "approved" | "denied";
@@ -28,7 +29,8 @@ class GatewayRejection extends Error {
 
 export default function workbench(pi: ExtensionAPI) {
   const managed = process.env.OMP_WORKBENCH_RUN;
-  const implementation = Boolean(managed && process.env.OMP_WORKBENCH_SCOPE === "implement");
+  const childId = process.env.OMP_WORKBENCH_CHILD_ID;
+  const implementation = Boolean(managed && !childId && process.env.OMP_WORKBENCH_SCOPE === "implement");
   const token = managed || process.env.OMP_WORKBENCH_TOKEN;
   const configuredUrl = process.env.OMP_WORKBENCH_URL;
   const ticket = process.env.OMP_WORKBENCH_TICKET;
@@ -172,6 +174,7 @@ export default function workbench(pi: ExtensionAPI) {
     current = binding;
     const tools = [...pi.getActiveTools(), toolName];
     if (implementation) tools.push(verifyToolName);
+    if (managed) tools.push(childToolName);
     pi.setActiveTools([...new Set(tools)]);
     heartbeat = setInterval(() => {
       if (getBinding(ctx) === binding) void report(binding, "heartbeat").catch(() => {});
@@ -186,7 +189,7 @@ export default function workbench(pi: ExtensionAPI) {
     clearInterval(heartbeat);
     pending.clear();
     binding.questions.clear();
-    pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName && name !== verifyToolName));
+    pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName && name !== verifyToolName && name !== childToolName));
     await report(binding, "inactive").catch(() => {});
   }
 
@@ -300,6 +303,47 @@ export default function workbench(pi: ExtensionAPI) {
       await post("verification", { ...sessionRef(binding), basis, waitForDeployment }, true);
       handedOff = binding;
       return { content: [{ type: "text", text: "已交接独立验证。请结束本轮执行，Gateway 会在会话退场后接续。" }] };
+    },
+  });
+
+  pi.registerTool({
+    name: childToolName,
+    label: "同单子工作",
+    description: "主 Worker 可在原授权内安排子工作或主动让位。子 Worker 仅报告自己的结论并退场。",
+    parameters: pi.zod.object({
+      action: pi.zod.enum(["delegate", "yield", "result"]),
+      requestId: pi.zod.string().min(1).max(256).optional(),
+      objective: pi.zod.string().min(1).max(12000).optional(),
+      projectId: pi.zod.string().min(1).max(256).optional(),
+      decisionRevision: pi.zod.number().int().nonnegative().optional(),
+      summary: pi.zod.string().min(1).max(2000).optional(),
+    }),
+    defaultInactive: true,
+    approval: "write",
+    async execute(_id, request, _signal, _update, ctx) {
+      const binding = getBinding(ctx);
+      if (!managed || !binding) throw new Error("当前不是受管工作台会话");
+      const here = sessionRef(binding);
+      if (request.action === "result") {
+        if (!childId || !request.summary) throw new Error("请在子会话提供该子工作的结论");
+        await post("child-result", { ...here, childId, summary: request.summary }, true);
+        handedOff = binding;
+        return { content: [{ type: "text", text: "已登记本子工作的结论，当前会话应结束本轮。" }] };
+      }
+      if (childId || request.decisionRevision === undefined) {
+        throw new Error("仅主 Worker 可按当前决定版本安排子工作");
+      }
+      if (request.action === "delegate") {
+        if (!request.requestId || !request.objective) throw new Error("请提供稳定请求编号和子工作目标");
+        const accepted = await post("children", {
+          ...here, requestId: request.requestId, objective: request.objective,
+          projectId: request.projectId, decisionRevision: request.decisionRevision,
+        }, true);
+        return { content: [{ type: "text", text: JSON.stringify(await accepted.json()) }] };
+      }
+      await post("yield", { ...here, decisionRevision: request.decisionRevision }, true);
+      handedOff = binding;
+      return { content: [{ type: "text", text: "已登记让位。当前会话退场后，Gateway 会根据子工作结果接续原委托。" }] };
     },
   });
 

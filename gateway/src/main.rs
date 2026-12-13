@@ -1,4 +1,5 @@
 mod api;
+mod child_work;
 #[cfg(windows)]
 mod console;
 mod deployment_events;

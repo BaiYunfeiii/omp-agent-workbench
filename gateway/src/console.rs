@@ -15,18 +15,16 @@ use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
         CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-        EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW,
-        TerminateProcess, WaitForSingleObject,
+        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOEXW,
+        STARTUPINFOW, TerminateProcess, WaitForSingleObject,
     },
 };
 
 use crate::windows_job::ConsoleJob;
 
-pub struct ConsoleChild(TrackedConsole);
-
-enum TrackedConsole {
-    Process(OwnedHandle),
-    Job(ConsoleJob),
+pub struct ConsoleChild {
+    process: OwnedHandle,
+    job: Option<ConsoleJob>,
 }
 
 impl ConsoleChild {
@@ -101,35 +99,41 @@ impl ConsoleChild {
         let _thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
         let process = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
         drop(attributes);
-        Ok(Self(match job {
-            Some(job) => TrackedConsole::Job(job),
-            None => TrackedConsole::Process(process),
-        }))
+        Ok(Self { process, job })
     }
 
     pub fn exited(&self) -> io::Result<bool> {
-        match &self.0 {
-            TrackedConsole::Job(job) => job.empty(),
-            TrackedConsole::Process(process) => {
-                match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
-                    WAIT_OBJECT_0 => Ok(true),
-                    WAIT_TIMEOUT => Ok(false),
-                    _ => Err(io::Error::last_os_error()),
-                }
+        if let Some(job) = &self.job {
+            if !job.empty()? {
+                return Ok(false);
             }
+        }
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
         }
     }
 
-    pub fn terminate(&self) -> io::Result<()> {
-        match &self.0 {
-            TrackedConsole::Job(job) => job.terminate(),
-            TrackedConsole::Process(process) => {
-                if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            }
+    pub fn clean_exit(&self) -> io::Result<bool> {
+        if !self.exited()? {
+            return Ok(false);
         }
+        let mut code = 0;
+        if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(code == 0)
+    }
+
+    pub fn terminate(&self) -> io::Result<()> {
+        if let Some(job) = &self.job {
+            return job.terminate();
+        }
+        if unsafe { TerminateProcess(self.process.as_raw_handle(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
@@ -159,4 +163,49 @@ fn quote(arg: &OsStr, line: &mut Vec<u16>) {
     }
     line.extend(std::iter::repeat_n(BACKSLASH, slashes * 2));
     line.push(QUOTE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    const EXIT_FIXTURE: &str = "OMP_WORKBENCH_TEST_CONSOLE_EXIT";
+
+    #[test]
+    #[ignore = "only run in the spawned exit fixture"]
+    fn exit_fixture() {
+        if let Ok(code) = std::env::var(EXIT_FIXTURE) {
+            std::process::exit(code.parse().unwrap());
+        }
+    }
+
+    #[test]
+    fn confirmed_process_exit_can_be_unclean() {
+        for (exit, clean) in [("0", true), ("7", false)] {
+            let process = Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "console::tests::exit_fixture"])
+                .env(EXIT_FIXTURE, exit)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            let child = ConsoleChild {
+                process: process.into(),
+                job: None,
+            };
+            assert_eq!(
+                unsafe { WaitForSingleObject(child.process.as_raw_handle(), 5_000) },
+                WAIT_OBJECT_0
+            );
+            assert!(child.exited().unwrap());
+            assert_eq!(child.clean_exit().unwrap(), clean);
+        }
+    }
 }

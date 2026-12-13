@@ -59,17 +59,50 @@ fn encode(resources: &[Resource]) -> String {
     serde_json::to_string(resources).expect("resource keys serialize")
 }
 
-/// Scan scheduling candidates under the same Store transaction as reservation.
+#[cfg(test)]
 pub fn blocked(connection: &Connection, resources: &[Resource]) -> rusqlite::Result<bool> {
+    blocked_except(connection, resources, &[])
+}
+
+pub fn blocked_except(
+    connection: &Connection, resources: &[Resource], transferable: &[String],
+) -> rusqlite::Result<bool> {
     connection.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM json_each(?1) requested JOIN run_effect_claims held
              ON held.namespace=json_extract(requested.value,'$.namespace')
              AND held.resource_key=json_extract(requested.value,'$.key')
+             WHERE held.state='uncertain' OR held.run_token NOT IN (SELECT value FROM json_each(?2))
          )",
-        [encode(resources)],
+        params![encode(resources), serde_json::to_string(transferable).expect("owners serialize")],
         |row| row.get(0),
     )
+}
+
+pub fn transferable(db: &Connection, ticket: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = db.prepare(
+        "SELECT r.token FROM runs r JOIN tickets t ON t.id=r.ticket_id
+         WHERE r.ticket_id=?1 AND r.state='done' AND (
+             (t.state IN ('waiting_children','ready') AND t.yielding_run=r.token)
+             OR EXISTS(SELECT 1 FROM ticket_children c WHERE c.run_token=r.token AND c.state='completed'
+                 AND c.decision_revision=t.decision_revision))",
+    )?;
+    statement.query_map([ticket], |row| row.get(0))?.collect()
+}
+
+pub fn transfer_yielded(
+    db: &Connection, old_runs: &[String], next_run: &str, resources: &[Resource],
+) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE run_effect_claims SET run_token=?2 WHERE run_token IN (SELECT value FROM json_each(?1)) AND state='held'
+         AND EXISTS(SELECT 1 FROM runs a JOIN runs b ON a.ticket_id=b.ticket_id
+           WHERE a.token=run_effect_claims.run_token AND a.state='done' AND b.token=?2 AND b.state='active')
+         AND EXISTS(SELECT 1 FROM json_each(?3) requested
+           WHERE json_extract(value,'$.namespace')=run_effect_claims.namespace
+           AND json_extract(value,'$.key')=run_effect_claims.resource_key)",
+        params![serde_json::to_string(old_runs).expect("owners serialize"), next_run, encode(resources)],
+    )?;
+    Ok(())
 }
 
 /// Reserve all requested resources for an active run, or reserve none.
@@ -155,7 +188,12 @@ pub fn release_verified_work(
         "DELETE FROM run_effect_claims WHERE run_token IN (
             SELECT v.implementation_run FROM ticket_verifications v
             JOIN runs w ON w.token=v.implementation_run AND w.state='done'
-            WHERE v.ticket_id=?1 AND v.verifier_run=?2)",
+            WHERE v.ticket_id=?1 AND v.verifier_run=?2
+            UNION
+            SELECT c.run_token FROM ticket_children c
+            JOIN tickets t ON t.id=c.ticket_id AND c.decision_revision=t.decision_revision
+            JOIN runs w ON w.token=c.run_token AND w.state='done'
+            WHERE c.ticket_id=?1 AND c.state='completed')",
         params![ticket, verifier_run],
     )
 }
@@ -167,7 +205,8 @@ pub fn mark_unverified_work(
 ) -> rusqlite::Result<()> {
     connection.execute(
         "UPDATE run_effect_claims SET state='uncertain' WHERE run_token IN (
-            SELECT implementation_run FROM ticket_verifications WHERE ticket_id=?1 AND verifier_run=?2)",
+            SELECT implementation_run FROM ticket_verifications WHERE ticket_id=?1 AND verifier_run=?2
+            UNION SELECT run_token FROM ticket_children WHERE ticket_id=?1 AND state='completed')",
         params![ticket, verifier_run],
     )?;
     Ok(())

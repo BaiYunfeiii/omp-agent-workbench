@@ -21,8 +21,9 @@ use crate::{
     launch::Launch,
     limits::ExecutionLimit,
     store::{
-        Binding, ContinuationInput, DecisionInput, Failure, Handoff, Inbox, Ingress, QuestionRef,
-        Receipt, Report, SessionContext, SessionRef, Snapshot, Store,
+        Binding, ChildInput, ChildResult, ContinuationInput, DecisionInput, Failure, Handoff,
+        Inbox, Ingress, QuestionRef, Receipt, Report, SessionContext, SessionRef, Snapshot, Store,
+        YieldInput,
     },
 };
 
@@ -149,6 +150,9 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/session/decisions", post(owner_decision))
         .route("/v2/session/continue", post(owner_continuation))
         .route("/v2/session/verification", post(verification_handoff))
+        .route("/v2/session/children", post(launch_child))
+        .route("/v2/session/child-result", post(child_result))
+        .route("/v2/session/yield", post(yield_children))
         .route("/v2/questions/{id}/open", post(open))
         .route("/v2/questions/{id}/transfer", post(transfer))
         .route("/v2/tickets/{id}/stop", post(stop))
@@ -454,6 +458,49 @@ async fn context(
 ) -> Result<Json<SessionContext>> {
     let worker = app.worker(&headers)?;
     Ok(Json(app.db().context(&session, worker)?))
+}
+
+async fn launch_child(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<ChildInput>,
+) -> Result<Response> {
+    let worker = app.worker(&headers)?;
+    if input.project_id.as_deref().is_some_and(|id| !key(id)) {
+        return Err(Failure::Invalid);
+    }
+    let launch = app.launch.as_ref().ok_or(Failure::Conflict)?;
+    let (receipt, replayed) = app.db().enqueue_child(&input, worker, launch)?;
+    Ok((
+        if replayed {
+            StatusCode::OK
+        } else {
+            StatusCode::ACCEPTED
+        },
+        Json(receipt),
+    )
+        .into_response())
+}
+
+async fn child_result(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(result): Json<ChildResult>,
+) -> Result<StatusCode> {
+    let worker = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
+    app.db().child_result(&result, worker)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn yield_children(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<YieldInput>,
+) -> Result<StatusCode> {
+    let worker = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
+    let launch = app.launch.as_ref().ok_or(Failure::Conflict)?;
+    app.db().yield_to_children(&input, worker, launch)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn owner_continuation(

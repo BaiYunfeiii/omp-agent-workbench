@@ -15,13 +15,16 @@ const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".lengt
 const restartManual = process.argv.includes("--restart-manual");
 const dispatchOwner = process.argv.includes("--dispatch-owner");
 const decisionOwner = process.argv.includes("--decision-owner");
-const verifyNative = process.argv.includes("--verify-native");
+const nativeParallel = process.argv.includes("--native-parallel");
+const nativeChild = nativeParallel || process.argv.includes("--native-child");
+const verifyNative = nativeChild || process.argv.includes("--verify-native");
 const restartOwned = process.argv.includes("--restart-owned");
 assert.ok(!restartOwned || !(boardFixture || restartManual || dispatchOwner || decisionOwner || verifyNative || process.argv.includes("--manual-only")));
 const extension = join(repo, "omp", "workbench.ts");
 const control = "fixture-control-token-2026-only";
 const source = "fixture-ingress-token-2026-only";
 const modelEvidence = [];
+let sawParallel = false;
 const form = "<form><label>Fixture scope<input name='scope' type='text'></label></form>";
 const nativeBasis = {
   integration: "wallet-native-feature-1", environment: "wallet-native-loopback",
@@ -80,6 +83,12 @@ await withTerminals(import.meta.path, root => {
     const { messages } = await request.json();
     const context = JSON.stringify(messages);
     const last = messages.at(-1);
+    const content = JSON.stringify(last?.content ?? "");
+    if (nativeChild && last?.role === "tool" && content.includes("wallet-native-child")) {
+      if (nativeParallel) await until(() => sawParallel, () => modelEvidence);
+      return completion({ tool_calls: [{ index: 0, id: "fixture-yield", type: "function",
+        function: { name: "workbench_child", arguments: JSON.stringify({ action: "yield", decisionRevision: 0 }) } }] }, "tool_calls");
+    }
     if (context.includes("按照当前 OMP Harness")) {
       const research = context.includes("ROUTER-HARNESS-RESEARCH");
       const clarify = context.includes("ROUTER-HARNESS-CLARIFY");
@@ -94,10 +103,19 @@ await withTerminals(import.meta.path, root => {
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
       modelEvidence.push({ worker: true });
+      let name = verifyNative ? "workbench_verify" : "ask";
+      let args = verifyNative ? nativeBasis : { html: form };
+      if (nativeChild && content.includes("Child objective:")) {
+        if (nativeParallel) await until(() => sawParallel, () => modelEvidence);
+        name = "workbench_child";
+        args = { action: "result", summary: "子会话确认预付款与折扣占用分开核对。" };
+      } else if (nativeChild && /completedChildCount\\?":0/.test(content)) {
+        name = "workbench_child";
+        args = { action: "delegate", requestId: "wallet-native-child", objective: "核对钱包两账户占用", decisionRevision: 0,
+          ...(nativeParallel ? {projectId: "wallet-child"} : {}) };
+      }
       return completion({ tool_calls: [{ index: 0, id: "fixture-worker-ask", type: "function",
-        function: verifyNative
-          ? { name: "workbench_verify", arguments: JSON.stringify(nativeBasis) }
-          : { name: "ask", arguments: JSON.stringify({ html: form }) } }] }, "tool_calls");
+        function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("fixture-native-answer")) {
       return completion({ tool_calls: [{ index: 0, id: "fixture-manual-ask", type: "function",
@@ -153,6 +171,11 @@ await withTerminals(import.meta.path, root => {
   activation.push(join(repo, "omp", "activate.mjs"));
   const launch = join(root, "launch.json");
   const verifier = join(root, "verify-native.mjs");
+  const childCwd = join(root, "wallet-child");
+  const developmentWorker = [process.execPath, "--preload", join(root, "offline.ts"), cli,
+    "--model", "fixture/unused", "--tools", "workbench_child,workbench_verify", "--approval-mode", "yolo",
+    "--no-lsp", "--extension", extension];
+  if (nativeParallel) mkdirSync(childCwd);
   if (verifyNative) {
     writeFileSync(join(cwd, "installed-version.json"), JSON.stringify(nativeBasis));
     writeFileSync(verifier, `
@@ -172,16 +195,17 @@ await withTerminals(import.meta.path, root => {
       ...(restartOwned ? ["--extension", join(root, "observe.ts")] : []), "--extension", extension],
     ...(restartOwned ? { ownedConsoleJob: true } : {}),
     ...(verifyNative ? {
-      developmentWorker: [process.execPath, "--preload", join(root, "offline.ts"), cli,
-        "--model", "fixture/unused", "--tools", "workbench_verify", "--approval-mode", "yolo",
-        "--no-lsp", "--extension", extension],
-      verifier: [process.execPath, verifier],
+      developmentWorker, verifier: [process.execPath, verifier],
+      ...(nativeParallel ? {projects: {
+        "wallet-parent": { cwd, developmentWorker, verifier: [process.execPath, verifier], childProfiles: ["wallet-child"] },
+        "wallet-child": { cwd: childCwd, developmentWorker },
+      }} : {}),
     } : {}),
     activation,
   }));
   const startGateway = (port = "0") => Bun.spawn([binary], { cwd, env: { ...process.env,
     OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: port,
-    OMP_WORKBENCH_LIMIT: "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
+    OMP_WORKBENCH_LIMIT: nativeParallel ? "2" : "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
     ...routerEnv,
   }, stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   let gateway = startGateway();
@@ -201,15 +225,30 @@ await withTerminals(import.meta.path, root => {
     if (verifyNative) {
       const accepted = await receive("/v2/owner/inbox", {
         eventId: "wallet-native-handoff", kind: "request", text: "实现并验证电子钱包 AC-06", scope: "implement",
+        ...(nativeParallel ? {projectId: "wallet-parent"} : {}),
       });
       assert.equal(accepted.status, 202);
       first = accepted.body.ticketId;
+      if (nativeParallel) {
+        const concurrent = await until(async () => (await snapshot()).tickets.find(item =>
+          item.id === first && item.sessions.filter(session => session.active && session.managed).length === 2), snapshot);
+        assert.equal(new Set(concurrent.sessions.map(session => session.cwd)).size, 2);
+        sawParallel = true;
+      }
       const delivered = await until(async () => (await snapshot()).tickets.find(item =>
         item.id === first && item.verification?.assessment?.status === "verified" && item.state === "delivered"), snapshot, 260);
-      assert.equal(delivered.sessions.length, 1);
-      assert.ok(delivered.sessions[0].managed && !delivered.sessions[0].active);
+      assert.equal(delivered.sessions.length, nativeChild ? 3 : 1);
+      assert.ok(delivered.sessions.every(session => session.managed && !session.active));
+      if (nativeChild) {
+        assert.equal(delivered.children.length, 1);
+        assert.equal(delivered.children[0].state, "completed");
+        assert.match(delivered.children[0].result, /子会话确认/);
+        assert.deepEqual(delivered.resourceClaims, []);
+        console.log(nativeParallel ? "PASS two real native OMP sessions execute distinct directories on one ticket"
+          : "PASS native OMP child serializes same-worktree work, preserves the same card, and hands back at limit one");
+      }
       assert.ok(modelEvidence.some(item => item.worker));
-      console.log("PASS native OMP hands off to an independent verifier and releases slot one before delivery");
+      console.log("PASS native OMP hands off to an independent verifier and releases the implementation slot");
       return;
     }
     if (dispatchOwner || decisionOwner) {

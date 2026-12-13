@@ -41,6 +41,70 @@ pub struct Ticket {
     pub decision_revision: Option<u64>,
     #[serde(default)]
     pub decisions: Vec<Decision>,
+    #[serde(default)]
+    pub children: Vec<ChildWork>,
+    #[serde(rename = "projectId")]
+    pub project_id: Option<String>,
+    #[serde(default, rename = "resourceClaims")]
+    pub resource_claims: Vec<ResourceClaim>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildWork {
+    pub id: String,
+    pub request_id: String,
+    pub objective: String,
+    pub scope: String,
+    pub decision_revision: u64,
+    pub project_id: Option<String>,
+    pub state: ChildWorkState,
+    pub result: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChildWorkState {
+    Queued,
+    Running,
+    Reported,
+    Completed,
+    Stopped,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ChildWorkState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "排队中",
+            Self::Running => "执行中",
+            Self::Reported => "已报告，等待退场",
+            Self::Completed => "已完成",
+            Self::Stopped => "已停止",
+            Self::Unknown => "待核对",
+        }
+    }
+
+    fn settled(self) -> bool {
+        matches!(self, Self::Completed | Self::Stopped)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ResourceClaim {
+    pub namespace: String,
+    pub key: String,
+    pub uncertain: bool,
+}
+
+pub fn scope_label(scope: &str) -> Option<&'static str> {
+    match scope {
+        "manual" => Some("手开委托"),
+        "research" => Some("仅调研"),
+        "implement" => Some("实现并测试"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -137,13 +201,17 @@ impl Ticket {
     }
 
     pub fn is_delivered(&self) -> bool {
-        if self.state != "delivered" {
+        if self.state != "delivered" || self.has_unsettled_children() {
             return false;
         }
         match self.verification {
             Some(_) => self.verification_status() == Some(VerificationStatus::Verified),
             None => self.scope.as_deref() != Some("implement") || self.decision_revision.is_none(),
         }
+    }
+
+    fn has_unsettled_children(&self) -> bool {
+        self.children.iter().any(|child| !child.state.settled())
     }
 
     fn verification_basis_changed(&self, verification: &Verification) -> bool {
@@ -208,22 +276,33 @@ impl Ticket {
     }
 
     pub fn scope_label(&self) -> Option<&'static str> {
-        match self.scope.as_deref() {
-            Some("manual") => Some("手开委托"),
-            Some("research") => Some("仅调研"),
-            Some("implement") => Some("实现并测试"),
-            _ => None,
-        }
+        self.scope.as_deref().and_then(scope_label)
+    }
+
+    pub fn waiting_reason(&self) -> Option<&str> {
+        self.waiting
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .or(match self.state.as_str() {
+                "waiting_children" => Some("子任务汇合"),
+                "waiting_deployment" => Some("约定版本部署"),
+                _ => None,
+            })
     }
 
     pub fn execution(&self) -> &str {
         match self.state.as_str() {
+            "waiting_children" => return "子任务协作",
+            "waiting_deployment" => return "集成待验证",
             "verification_ready" => return "等待独立测试",
             "verifying" => return "独立测试中",
             "review" => {
                 return self
                     .verification_status()
                     .map_or("测试结果待核对", VerificationStatus::label);
+            }
+            "delivered" if self.has_unsettled_children() => {
+                return "子任务尚待核对";
             }
             "delivered" if self.verification.is_some() || !self.is_delivered() => {
                 return self
@@ -659,6 +738,9 @@ mod tests {
             verification: None,
             decision_revision: None,
             decisions: vec![],
+            children: vec![],
+            project_id: None,
+            resource_claims: vec![],
         };
         let open = |session: &str, question: &str, version| Action::Open {
             ticket: ticket.id.clone(),
@@ -718,6 +800,9 @@ mod tests {
             verification: None,
             decision_revision: None,
             decisions: vec![],
+            children: vec![],
+            project_id: None,
+            resource_claims: vec![],
         };
         let pause = Action::SetExecutionGate {
             ticket: "ticket".into(),
@@ -773,6 +858,9 @@ mod tests {
             sessions: vec![],
             decision_revision: Some(3),
             decisions: vec![],
+            children: vec![],
+            project_id: None,
+            resource_claims: vec![],
             verification: Some(Verification {
                 basis: VerificationBasis {
                     integration: "feature-0123".into(),
@@ -834,5 +922,53 @@ mod tests {
         assert_eq!(ticket.lane(), 1);
         ticket.decision_revision = None;
         assert_eq!(ticket.lane(), 2);
+    }
+
+    #[test]
+    fn child_wait_and_resource_ownership_do_not_become_owner_actions() {
+        let mut ticket = Ticket {
+            id: "parent".into(),
+            title: "并行调研".into(),
+            text: "复核合成证据".into(),
+            state: "waiting_children".into(),
+            revision: 5,
+            tags: vec![],
+            tags_revision: None,
+            paused: Some(false),
+            scope: Some("research".into()),
+            execution: None,
+            waiting: None,
+            sessions: vec![],
+            decision_revision: Some(2),
+            decisions: vec![],
+            verification: None,
+            project_id: Some("wallet".into()),
+            children: vec![ChildWork {
+                id: "child".into(),
+                request_id: "ac-06-scan".into(),
+                objective: "核对合成规则".into(),
+                scope: "research".into(),
+                decision_revision: 2,
+                project_id: Some("wallet".into()),
+                state: ChildWorkState::Reported,
+                result: Some("子任务的报告".into()),
+            }],
+            resource_claims: vec![ResourceClaim {
+                namespace: "worktree".into(),
+                key: "fixture".into(),
+                uncertain: true,
+            }],
+        };
+        assert_eq!(ticket.waiting_reason(), Some("子任务汇合"));
+        assert_eq!(ticket.lane(), 1);
+        ticket.state = "delivered".into();
+        assert_eq!(ticket.lane(), 1);
+        ticket.children[0].state = ChildWorkState::Completed;
+        assert_eq!(ticket.lane(), 2);
+        ticket.state = "waiting_deployment".into();
+        assert_eq!(ticket.waiting_reason(), Some("约定版本部署"));
+        assert_eq!(ticket.lane(), 1);
+        ticket.waiting = Some("等待本工单依赖的测试环境".into());
+        assert_eq!(ticket.waiting_reason(), Some("等待本工单依赖的测试环境"));
     }
 }

@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     deployment_events::{self, DeploymentEvent, DeploymentReceipt},
+    child_work::{self, ChildView},
     launch::Launch,
     limits::{self, ExecutionLimit},
     projects::Project,
@@ -203,6 +204,7 @@ pub struct TicketView {
     paused: bool,
     project_id: Option<String>,
     resource_claims: Vec<resources::ClaimView>,
+    children: Vec<ChildView>,
     decision_revision: u64,
     decisions: Vec<Decision>,
     verification: Option<VerificationView>,
@@ -287,6 +289,7 @@ pub struct SessionContext {
     references: Vec<String>,
     continuation: Option<String>,
     verification: Option<VerificationView>,
+    children: Vec<ChildView>,
 }
 
 #[derive(Deserialize)]
@@ -311,11 +314,40 @@ pub struct AssignedQuestion {
     pub node_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildInput {
+    #[serde(flatten)]
+    pub session: SessionRef,
+    pub request_id: String,
+    pub objective: String,
+    pub decision_revision: u64,
+    pub project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildResult {
+    #[serde(flatten)]
+    pub session: SessionRef,
+    pub child_id: String,
+    pub summary: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YieldInput {
+    #[serde(flatten)]
+    pub session: SessionRef,
+    pub decision_revision: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Router,
     Worker,
     Verifier,
+    Child,
 }
 
 impl Role {
@@ -324,6 +356,7 @@ impl Role {
             Self::Router => "router",
             Self::Worker => "worker",
             Self::Verifier => "verifier",
+            Self::Child => "child",
         }
     }
 }
@@ -342,6 +375,8 @@ pub struct Run {
     pub project: Option<Project>,
     pub effects: Vec<Resource>,
     pub continuation: Option<String>,
+    pub child_id: Option<String>,
+    pub children: Vec<ChildView>,
 }
 
 pub struct Store {
@@ -388,6 +423,7 @@ impl Store {
              UPDATE sessions SET seen=0 WHERE seen>0;",
         )?;
         resources::mark_interrupted(&tx)?;
+        child_work::mark_interrupted(&tx)?;
         tx.commit()?;
         let mut store = Self {
             db,
@@ -630,7 +666,11 @@ impl Store {
             ],
         )?;
         let retired = verification_store::invalidate_decisions(&tx, &decision.ticket_id, revision)?;
-        let review = retired || (state == "delivered" && scope == "implement");
+        let review = retired || (state == "delivered" && scope == "implement") || state == "waiting_children";
+        child_work::retire_stale_queued(&tx, &decision.ticket_id)?;
+        if state == "waiting_children" {
+            mark_yield_uncertain(&tx, &decision.ticket_id)?;
+        }
         tx.execute(
             "UPDATE tickets SET decision_revision=?2, revision=revision+1,
              state=CASE WHEN ?3 THEN 'review' ELSE state END,
@@ -671,6 +711,7 @@ impl Store {
                 .unwrap_or_default(),
             continuation: latest_continuation(&self.db, &session.ticket_id)?,
             verification: verification_store::view(&self.db, &session.ticket_id)?,
+            children: completed_children(&self.db,&session.ticket_id,decision_revision)?,
         })
     }
 
@@ -746,6 +787,108 @@ impl Store {
         Ok(())
     }
 
+    pub fn enqueue_child(
+        &mut self, input: &ChildInput, worker: Option<&str>, launch: &Launch,
+    ) -> Result<(ChildView, bool)> {
+        let tx = self.db.transaction()?;
+        let (profile_id, pin, state) = primary_binding(&tx, &input.session, worker)?;
+        if !matches!(state.as_str(), "working" | "waiting_children") {
+            return Err(Failure::Conflict);
+        }
+        let parent = launch.pinned_profile(profile_id.as_deref(), pin.as_deref())?;
+        let profile = if let Some(id) = &input.project_id {
+            if worker.is_some() && !parent.is_some_and(|project| project.id == *id || project.child_profiles.contains(id)) {
+                return Err(Failure::Forbidden);
+            }
+            Some(launch.configured_profile(id).ok_or(Failure::Invalid)?)
+        } else {
+            None
+        };
+        let request = child_work::ChildRequest {
+            request_id: &input.request_id, objective: &input.objective, expected_decision_revision: input.decision_revision,
+            profile: profile.map(|project| child_work::ProfileSelection { id: &project.id, pin: &project.pin }),
+        };
+        let (child, duplicate) = child_work::enqueue(&tx, &input.session.ticket_id, &request)?;
+        if !duplicate {
+            tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1", [&input.session.ticket_id])?;
+        }
+        tx.commit()?;
+        Ok((child, duplicate))
+    }
+
+    pub fn child_result(&mut self, result: &ChildResult, worker: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let live: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE ticket_id=?1 AND id=?2 AND instance=?3 AND run=?4 AND seen>=?5)",
+            params![result.session.ticket_id,result.session.session_id,result.session.instance_id,worker,now()-LEASE_SECONDS],
+            |row| row.get(0),
+        )?;
+        if !live {
+            return Err(Failure::Conflict);
+        }
+        let unanswered: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND session_id=?2 AND pending=1)",
+            params![result.session.ticket_id,result.session.session_id], |row| row.get(0),
+        )?;
+        if unanswered { return Err(Failure::Conflict); }
+        let new_report: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ticket_children WHERE id=?1 AND run_token=?2 AND state='running')",
+            params![result.child_id, worker], |row| row.get(0),
+        )?;
+        child_work::report(&tx, &result.session.ticket_id, &result.child_id, worker, &result.summary)?;
+        if new_report {
+            tx.execute(
+                "UPDATE tickets SET revision=revision+1, waiting=CASE WHEN state='waiting_children' AND NOT EXISTS(
+                    SELECT 1 FROM ticket_children WHERE ticket_id=?1 AND state IN ('queued','running','unknown')
+                 ) THEN '等待子工作退场' ELSE waiting END WHERE id=?1",
+                [&result.session.ticket_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn yield_to_children(&mut self, input: &YieldInput, worker: &str, launch: &Launch) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let (_, _, state) = primary_binding(&tx, &input.session, Some(worker))?;
+        let ticket = &input.session.ticket_id;
+        if state == "waiting_children" {
+            let same: bool = tx.query_row(
+                "SELECT yielding_run=?2 AND decision_revision=?3 FROM tickets WHERE id=?1",
+                params![ticket,worker,input.decision_revision], |row| row.get(0),
+            )?;
+            return if same { Ok(()) } else { Err(Failure::Conflict) };
+        }
+        let ready: bool = tx.query_row(
+            "SELECT decision_revision=?2 AND EXISTS(
+                SELECT 1 FROM ticket_children WHERE ticket_id=?1 AND state IN ('queued','running','reported')
+             ) AND NOT EXISTS(
+                SELECT 1 FROM questions WHERE ticket_id=?1 AND session_id=?3 AND pending=1
+             ) FROM tickets WHERE id=?1",
+            params![ticket,input.decision_revision,input.session.session_id], |row| row.get(0),
+        )?;
+        if state != "working" || !ready {
+            return Err(Failure::Conflict);
+        }
+        {
+            let mut query = tx.prepare("SELECT scope,profile_id,profile_pin FROM ticket_children
+                WHERE ticket_id=?1 AND state IN ('queued','running','reported','completed') AND decision_revision=?2")?;
+            let mut children = query.query(params![ticket,input.decision_revision])?;
+            while let Some(row) = children.next()? {
+                let id: Option<String> = row.get(1)?;
+                let pin: Option<String> = row.get(2)?;
+                launch.pinned_profile(id.as_deref(), pin.as_deref())?;
+            }
+        }
+        tx.execute(
+            "UPDATE tickets SET state='waiting_children', yielding_run=?2,
+             waiting='等待子工作回报',revision=revision+1 WHERE id=?1",
+            params![ticket,worker],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn handoff_for_verification(
         &mut self,
         request: &Handoff,
@@ -796,7 +939,7 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND session_id=?2 AND pending=1)",
             params![request.ticket_id, request.session_id], |row| row.get(0),
         )?;
-        if pending_here {
+        if pending_here || child_work::has_unsettled_children(&tx, &request.ticket_id)? {
             return Err(Failure::Conflict);
         }
         verification_store::prepare(&tx, &request.ticket_id, worker, &request.basis)?;
@@ -818,7 +961,7 @@ impl Store {
     fn validate_worker(&self, ticket: &str, token: &str) -> Result<()> {
         let valid: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1
-                AND token=?2 AND role='worker' AND state='active')",
+                AND token=?2 AND role IN ('worker','child') AND state='active')",
             params![ticket, token],
             |row| row.get(0),
         )?;
@@ -900,12 +1043,16 @@ impl Store {
             params![ticket, binding.session_id, binding.cwd, binding.session_file, binding.instance_id,
                 binding.activation, worker, now()],
         )?;
-        if worker.is_some() {
-            tx.execute(
-                "UPDATE tickets SET state='working', waiting=NULL, execution='OMP Worker 已关联',
-                 revision=revision+1 WHERE id=?1",
-                [&ticket],
-            )?;
+        if let Some(worker) = worker {
+            let child: bool = tx.query_row("SELECT role='child' FROM runs WHERE token=?1", [worker], |row| row.get(0))?;
+            if child {
+                tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1", [&ticket])?;
+            } else {
+                tx.execute(
+                    "UPDATE tickets SET state='working', waiting=NULL, execution='OMP Worker 已关联',
+                     revision=revision+1 WHERE id=?1", [&ticket],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(ticket)
@@ -1098,6 +1245,15 @@ impl Store {
             }
             "deliver" => {
                 let summary = report.summary.as_deref().ok_or(Failure::Invalid)?;
+                if worker.is_some() && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM runs WHERE token=?1 AND role='child')",
+                    [worker], |row| row.get::<_,bool>(0),
+                )? {
+                    return Err(Failure::Forbidden);
+                }
+                if child_work::has_unsettled_children(&tx, &report.ticket_id)? {
+                    return Err(Failure::Conflict);
+                }
                 let needs_verification: bool = tx.query_row(
                     "SELECT scope='implement' FROM tickets WHERE id=?1",
                     [&report.ticket_id],
@@ -1187,14 +1343,14 @@ impl Store {
         Ok(reference.version + 1)
     }
 
-    pub fn stop(&self, ticket: &str) -> Result<()> {
-        let updated = self.db.execute(
+    pub fn stop(&mut self, ticket: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let updated = tx.execute(
             "UPDATE tickets SET state='stopped', execution='已收到停止指令', waiting=NULL, revision=revision+1
              WHERE id=?1 AND state NOT IN ('stopped','delivered')", [ticket],
         )?;
         if updated == 0 {
-            let state: String = self
-                .db
+            let state: String = tx
                 .query_row("SELECT state FROM tickets WHERE id=?1", [ticket], |row| {
                     row.get(0)
                 })
@@ -1204,6 +1360,11 @@ impl Store {
                 return Err(Failure::Conflict);
             }
         }
+        child_work::stop_queued(&tx, ticket)?;
+        mark_yield_uncertain(&tx, ticket)?;
+        tx.execute("UPDATE run_effect_claims SET state='uncertain' WHERE run_token IN (
+            SELECT run_token FROM ticket_children WHERE ticket_id=?1 AND state='completed')", [ticket])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1260,6 +1421,7 @@ impl Store {
                 decision_revision: row.get(11)?,
                 project_id: row.get(12)?,
                 resource_claims: resources::view(&self.db, &ticket)?,
+                children: child_work::view(&self.db, &ticket)?,
                 decisions: effective_decisions(&self.db, &ticket)?,
                 verification: verification_store::view(&self.db, &ticket)?,
                 id: ticket,
@@ -1286,8 +1448,10 @@ impl Store {
     pub fn reserve(&mut self, owned_console: bool, launch: &Launch) -> Result<Option<Run>> {
         self.reconcile_console_jobs()?;
         let tx = self.db.transaction()?;
+        advance_yielded(&tx)?;
         let limit = limits::view(&tx)?;
         if limit.occupied >= limit.limit {
+            tx.commit()?;
             return Ok(None);
         }
         let candidates = {
@@ -1344,7 +1508,8 @@ impl Store {
             }
             let scope = Scope::from_database(&scope);
             let effects = launch.resources(role, scope, project);
-            if resources::blocked(&tx, &effects)? {
+            let transferable = if role==Role::Worker { resources::transferable(&tx,&ticket)? } else { Vec::new() };
+            if resources::blocked_except(&tx, &effects, &transferable)? {
                 tx.execute(
                     "UPDATE tickets SET waiting='等待工作树或测试环境可用',revision=revision+1
                      WHERE id=?1 AND waiting IS NOT '等待工作树或测试环境可用'",
@@ -1361,13 +1526,15 @@ impl Store {
                 revision,
                 project.cloned(),
                 effects,
+                transferable,
             ));
             break;
         }
-        let Some((ticket_id, role, text, event, scope, decision_revision, project, effects)) = next
+        let Some((ticket_id, role, text, event, scope, decision_revision, project, effects, transferable)) = next
         else {
+            let child = reserve_child_run(&tx, launch, owned_console)?;
             tx.commit()?;
-            return Ok(None);
+            return Ok(child);
         };
         let token = id();
         let console_job = (owned_console && role == Role::Worker).then(id);
@@ -1375,6 +1542,7 @@ impl Store {
             "INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,?3,'active',?4)",
             params![token, ticket_id, role.name(), console_job],
         )?;
+        resources::transfer_yielded(&tx, &transferable, &token, &effects)?;
         if !resources::try_claim(&tx, &token, &effects)? {
             return Err(Failure::Conflict);
         }
@@ -1392,15 +1560,18 @@ impl Store {
             Role::Router => ("routing", "等 Router 判断"),
             Role::Worker => ("working", "等 OMP Worker 关联"),
             Role::Verifier => ("verifying", "独立验证进行中"),
+            Role::Child => unreachable!("child work uses separate state"),
         };
         let evidence = DecisionContext {
             decision_revision,
             decisions: effective_decisions(&tx, &ticket_id)?,
         };
         let continuation = latest_continuation(&tx, &ticket_id)?;
+        let children = completed_children(&tx, &ticket_id, decision_revision)?;
         tx.execute(
-            "UPDATE tickets SET state=?2, waiting=?3, revision=revision+1 WHERE id=?1",
-            params![ticket_id, state, waiting],
+            "UPDATE tickets SET state=?2, waiting=?3, revision=revision+1,
+             yielding_run=CASE WHEN ?4 THEN NULL ELSE yielding_run END WHERE id=?1",
+            params![ticket_id, state, waiting, role==Role::Worker],
         )?;
         tx.commit()?;
         let event: Inbox = serde_json::from_str(&event).expect("saved event");
@@ -1418,6 +1589,8 @@ impl Store {
             project,
             effects,
             continuation,
+            child_id: None,
+            children,
         }))
     }
 
@@ -1489,6 +1662,21 @@ impl Store {
         if matches!(result, Completion::NotStarted) {
             resources::release_confirmed(&tx, &run.token, &run.effects)?;
         }
+        if run.role == Role::Child {
+            let exit = match result {
+                Completion::Exited => child_work::ChildExit::Clean,
+                Completion::Unconfirmed => child_work::ChildExit::Unconfirmed,
+                _ => child_work::ChildExit::Unclean,
+            };
+            child_work::finish(&tx,&run.token,exit)?;
+            let completed: bool = tx.query_row(
+                "SELECT state='completed' FROM ticket_children WHERE run_token=?1",[&run.token],|row|row.get(0),
+            )?;
+            if !completed { resources::mark_uncertain(&tx,&run.token)?; }
+            tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1",[&run.ticket_id])?;
+            tx.commit()?;
+            return Ok(());
+        }
         if run.role == Role::Verifier && run_state == "done" {
             finish_verification(&tx, run, result)?;
             tx.commit()?;
@@ -1496,8 +1684,9 @@ impl Store {
         }
         if run.role == Role::Worker && matches!(result, Completion::Exited) {
             let handed_off: bool = tx.query_row(
-                "SELECT state IN ('verification_ready','waiting_deployment','review') AND EXISTS(
-                    SELECT 1 FROM ticket_verifications WHERE ticket_id=?1 AND implementation_run=?2)
+                "SELECT (state IN ('verification_ready','waiting_deployment','review') AND EXISTS(
+                    SELECT 1 FROM ticket_verifications WHERE ticket_id=?1 AND implementation_run=?2))
+                    OR (state IN ('waiting_children','review') AND yielding_run=?2)
                  FROM tickets WHERE id=?1",
                 params![run.ticket_id, run.token],
                 |row| row.get(0),
@@ -1550,9 +1739,115 @@ impl Store {
              WHERE id=?1 AND state NOT IN ('stopped','delivered')",
             params![run.ticket_id, state, waiting, reason, worker_scope],
         )?;
+        child_work::retire_stale_queued(&tx,&run.ticket_id)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> Result<Option<Run>> {
+    let mut cursor = 0;
+    loop {
+        let queued = child_work::candidates(db, cursor, 32)?;
+        if queued.is_empty() { return Ok(None); }
+        for child in queued {
+            cursor = child.cursor;
+            let (state, text, origin, parent_id, parent_pin): (String,String,String,Option<String>,Option<String>) = db.query_row(
+                "SELECT t.state,t.text,r.body,t.profile_id,t.profile_pin FROM tickets t JOIN receipts r ON t.id=r.ticket_id
+                 WHERE t.id=?1", [&child.ticket_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+            )?;
+            if !matches!(state.as_str(), "working" | "waiting_children") { continue; }
+            let project = match (
+                launch.pinned_profile(parent_id.as_deref(), parent_pin.as_deref()),
+                launch.pinned_profile(child.profile_id.as_deref(), child.profile_pin.as_deref()),
+            ) {
+                (Ok(_),Ok(project)) => project,
+                _ => {
+                    db.execute("UPDATE ticket_children SET state='stopped',result='原项目配置已变化，子工作未开始'
+                        WHERE id=?1 AND state='queued'", [&child.id])?;
+                    db.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1", [&child.ticket_id])?;
+                    continue;
+                }
+            };
+            let role = Role::Child;
+            let scope = Scope::from_database(&child.scope);
+            let effects = launch.resources(role,scope,project);
+            let transferable = resources::transferable(db,&child.ticket_id)?;
+            if resources::blocked_except(db,&effects,&transferable)? { continue; }
+            let token = id();
+            let console_job = owned_console.then(id);
+            db.execute(
+                "INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,'child','active',?3)",
+                params![token,child.ticket_id,console_job],
+            )?;
+            resources::transfer_yielded(db,&transferable,&token,&effects)?;
+            if !resources::try_claim(db,&token,&effects)? { return Err(Failure::Conflict); }
+            child_work::reserve(db,&child.id,&token)?;
+            db.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1",[&child.ticket_id])?;
+            let event: Inbox = serde_json::from_str(&origin).expect("saved event");
+            let evidence = DecisionContext {
+                decision_revision: child.decision_revision,
+                decisions: effective_decisions(db, &child.ticket_id)?,
+            };
+            let continuation = latest_continuation(db, &child.ticket_id)?;
+            return Ok(Some(Run {
+                token, ticket_id: child.ticket_id, role,
+                text: format!("Child objective: {}\nOriginal commission: {}", child.objective, text),
+                references: event.references, scope, console_job, evidence, verification:None,
+                previous_verification:None, project:project.cloned(), effects, continuation,
+                child_id: Some(child.id), children: Vec::new(),
+            }));
+        }
+    }
+}
+
+fn completed_children(db:&Connection,ticket:&str,revision:u64)->rusqlite::Result<Vec<ChildView>> {
+    Ok(child_work::view(db,ticket)?.into_iter()
+        .filter(|child| child.state=="completed" && child.decision_revision==revision).collect())
+}
+
+fn advance_yielded(db: &Connection) -> rusqlite::Result<()> {
+    let mut statement = db.prepare(
+        "SELECT t.id, EXISTS (SELECT 1 FROM ticket_children c WHERE c.ticket_id=t.id
+                 AND c.decision_revision=t.decision_revision AND c.state='completed') AND NOT EXISTS(
+                 SELECT 1 FROM ticket_children c WHERE c.ticket_id=t.id
+                 AND c.decision_revision=t.decision_revision AND c.state IN ('unknown','stopped'))
+         FROM tickets t JOIN runs r ON r.token=t.yielding_run AND r.state='done'
+         WHERE t.state='waiting_children' AND NOT EXISTS(
+            SELECT 1 FROM ticket_children c WHERE c.ticket_id=t.id AND c.state IN ('queued','running','reported'))",
+    )?;
+    let ready = statement.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,bool>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (ticket,healthy) in ready {
+        let (state,waiting) = if healthy { ("ready","子工作已退场，等待原委托接续") }
+            else { ("review","子工作结果待核对") };
+        db.execute("UPDATE tickets SET state=?2,waiting=?3,revision=revision+1 WHERE id=?1",
+            params![ticket,state,waiting])?;
+        if !healthy { mark_yield_uncertain(db,&ticket)?; }
+    }
+    Ok(())
+}
+
+fn primary_binding(db: &Connection, session: &SessionRef, worker: Option<&str>)
+    -> Result<(Option<String>, Option<String>, String)>
+{
+    let (run, primary, profile, pin, state): (Option<String>,bool,Option<String>,Option<String>,String) = db.query_row(
+        "SELECT s.run, COALESCE(r.role='worker' AND r.state='active', FALSE), t.profile_id,t.profile_pin,t.state
+         FROM sessions s JOIN tickets t ON t.id=s.ticket_id LEFT JOIN runs r ON r.token=s.run
+         WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.seen>=?4",
+        params![session.ticket_id, session.session_id, session.instance_id, now()-LEASE_SECONDS],
+        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+    ).optional()?.ok_or(Failure::Conflict)?;
+    if run.as_deref() != worker || (worker.is_some() && !primary) {
+        return Err(Failure::Forbidden);
+    }
+    Ok((profile,pin,state))
+}
+
+fn mark_yield_uncertain(db: &Connection,ticket:&str)->rusqlite::Result<()> {
+    db.execute("UPDATE run_effect_claims SET state='uncertain' WHERE run_token IN (
+        SELECT yielding_run FROM tickets WHERE id=?1)",[ticket])?;
+    Ok(())
 }
 
 fn latest_continuation(db: &Connection, ticket: &str) -> rusqlite::Result<Option<String>> {

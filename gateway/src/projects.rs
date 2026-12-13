@@ -17,6 +17,8 @@ pub struct ProjectConfig {
     verifier: Option<Vec<String>>,
     integration_claim: Option<String>,
     environment_claim: Option<String>,
+    #[serde(default)]
+    child_profiles: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -34,6 +36,7 @@ pub struct Project {
     pub development_worker: Vec<String>,
     pub verifier: Option<Vec<String>>,
     pub effects: ProjectEffects,
+    pub child_profiles: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +64,30 @@ impl Projects {
                 ));
             }
             profiles.insert(id, project);
+        }
+        let base_pins: BTreeMap<_, _> = profiles
+            .iter()
+            .map(|(id, project)| (id.clone(), project.pin.clone()))
+            .collect();
+        for project in profiles.values_mut() {
+            if project.child_profiles.is_empty() {
+                continue;
+            }
+            project.child_profiles.sort_unstable();
+            project.child_profiles.dedup();
+            // Only directly allowed worktrees can be delegated to. Resolve
+            // their base pins here so replacing a target invalidates old grants.
+            let allowed = project
+                .child_profiles
+                .iter()
+                .map(|id| {
+                    let base = base_pins.get(id).ok_or_else(|| {
+                        invalid("childProfiles must name configured project profiles")
+                    })?;
+                    Ok((id, base))
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            project.pin = pin((&project.pin, allowed))?;
         }
         Ok(Self { profiles })
     }
@@ -102,10 +129,7 @@ fn compile_project(id: String, config: ProjectConfig) -> io::Result<Project> {
     };
     // Hash the configured launch identity. File contents and toolchain versions
     // remain evidence checked by the implementation and verification stages.
-    let material =
-        serde_json::to_vec(&(&cwd, &config.development_worker, &config.verifier, &effects))
-            .map_err(io::Error::other)?;
-    let pin = format!("sha256-v1:{:x}", Sha256::digest(material));
+    let pin = pin((&cwd, &config.development_worker, &config.verifier, &effects))?;
     Ok(Project {
         id,
         pin,
@@ -113,7 +137,13 @@ fn compile_project(id: String, config: ProjectConfig) -> io::Result<Project> {
         development_worker: config.development_worker,
         verifier: config.verifier,
         effects,
+        child_profiles: config.child_profiles,
     })
+}
+
+fn pin(material: impl Serialize) -> io::Result<String> {
+    let bytes = serde_json::to_vec(&material).map_err(io::Error::other)?;
+    Ok(format!("sha256-v1:{:x}", Sha256::digest(bytes)))
 }
 
 fn canonical_directory(path: &Path) -> io::Result<PathBuf> {
@@ -172,6 +202,7 @@ mod tests {
             verifier: None,
             integration_claim: None,
             environment_claim: None,
+            child_profiles: Vec::new(),
         }
     }
 
@@ -214,6 +245,36 @@ mod tests {
         assert_ne!(first.pin, changed.pin);
         assert!(changed.effects.environment.is_some());
         assert_eq!(first.pin.len(), "sha256-v1:".len() + 64);
+    }
+
+    #[test]
+    fn only_direct_child_targets_are_pinned_with_parent_grants() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let child = profile(&root.join("src"));
+        let mut parent = profile(root);
+        parent.child_profiles = vec!["child".to_owned()];
+        let before = Projects::compile(BTreeMap::from([
+            ("parent".into(), parent.clone()),
+            ("child".into(), child.clone()),
+        ]))
+        .unwrap();
+        assert_eq!(
+            before.find("child").unwrap().pin,
+            compile_project("child".into(), child.clone()).unwrap().pin,
+        );
+        let mut retargeted = child;
+        retargeted
+            .development_worker
+            .push("--changed-fixture".into());
+        let after = Projects::compile(BTreeMap::from([
+            ("parent".into(), parent),
+            ("child".into(), retargeted),
+        ]))
+        .unwrap();
+        assert_ne!(
+            before.find("parent").unwrap().pin,
+            after.find("parent").unwrap().pin
+        );
     }
 
     #[test]

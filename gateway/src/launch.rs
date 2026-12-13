@@ -31,6 +31,7 @@ const WORKBENCH_ENV: &[&str] = &[
     "OMP_WORKBENCH_TICKET",
     "OMP_WORKBENCH_PROMPT",
     "OMP_WORKBENCH_SCOPE",
+    "OMP_WORKBENCH_CHILD_ID",
 ];
 
 enum Spawned {
@@ -183,6 +184,10 @@ impl Launch {
         }
     }
 
+    pub fn configured_profile(&self, id: &str) -> Option<&Project> {
+        self.projects.find(id)
+    }
+
     pub fn verifier_args<'a>(&'a self, project: Option<&'a Project>) -> Option<&'a [String]> {
         match project {
             Some(project) => project.verifier.as_deref(),
@@ -199,12 +204,13 @@ impl Launch {
 
     pub fn resources(&self, role: Role, scope: Scope, project: Option<&Project>) -> Vec<Resource> {
         match (role, scope, project) {
+            (Role::Child, Scope::Implement, Some(project)) => vec![project.effects.worktree.clone()],
             (Role::Worker, Scope::Implement, Some(project)) => {
                 std::iter::once(project.effects.worktree.clone())
                     .chain(project.effects.integration.clone())
                     .collect()
             }
-            (Role::Worker, Scope::Implement, None) => {
+            (Role::Worker | Role::Child, Scope::Implement, None) => {
                 self.default_worktree.clone().into_iter().collect()
             }
             (Role::Verifier, _, Some(project)) => {
@@ -304,7 +310,7 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
                             run.project.as_ref(),
                         ))
                         .map(Spawned::Router),
-                        Role::Worker => spawn_worker(&launch, &run, &url),
+                        Role::Worker | Role::Child => spawn_worker(&launch, &run, &url),
                         Role::Verifier => json_process(
                             &mut launch.command(
                                 launch
@@ -376,25 +382,35 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
     let request = json!({
         "text": run.text.chars().take(3500).collect::<String>(),
         "decisionRevision": run.evidence.decision_revision,
+        "completedChildCount": run.children.len(),
         "priorVerification": previous,
     });
     let prompt = format!(
         concat!(
             "You are the Worker for a local workbench ticket. {instructions} ",
             "For material choices, use native ask or explicitly register a discussion question. ",
+            "{role_note} ",
             "Use the scoped workbench context to recover the full request and explicit source messages. ",
             "If evidence is missing, request clarification. Source JSON:\n{request}\n",
         ),
         instructions = instructions,
+        role_note = if run.role == Role::Child {
+            "Own only this child objective and its configured worktree. Record its own result and exit. Whole-ticket delivery, integration targets and shared test environments belong to the coordinating run."
+        } else {
+            "Use private completed child results from the scoped context as inputs when coordinating this ticket."
+        },
         request = request,
     );
-    let settings = [
+    let mut settings = vec![
         ("OMP_WORKBENCH_URL", url),
         ("OMP_WORKBENCH_TICKET", run.ticket_id.as_str()),
         ("OMP_WORKBENCH_RUN", run.token.as_str()),
         ("OMP_WORKBENCH_SCOPE", run.scope.name()),
         ("OMP_WORKBENCH_PROMPT", prompt.as_str()),
     ];
+    if let Some(child_id) = &run.child_id {
+        settings.push(("OMP_WORKBENCH_CHILD_ID",child_id));
+    }
     #[cfg(windows)]
     if launch.new_console {
         return crate::console::ConsoleChild::spawn(
@@ -422,7 +438,7 @@ async fn wait_console(app: &App, run: &Run, child: &crate::console::ConsoleChild
     let mut stop_deadline = None;
     loop {
         match child.exited() {
-            Ok(true) => return Completion::Exited,
+            Ok(true) => return if child.clean_exit().unwrap_or(false) { Completion::Exited } else { Completion::Failed },
             Ok(false) => (),
             Err(_) => return Completion::Unconfirmed,
         }
@@ -476,7 +492,11 @@ async fn verify(app: &App, run: &Run, child: &mut Child) -> Completion {
 
 async fn wait_worker(app: &App, run: &Run, child: &mut Child) -> Completion {
     tokio::select! {
-        result = child.wait() => if result.is_ok() { Completion::Exited } else { Completion::Unconfirmed },
+        result = child.wait() => match result {
+            Ok(status) if status.success() => Completion::Exited,
+            Ok(_) => Completion::Failed,
+            Err(_) => Completion::Unconfirmed,
+        },
         () = wait_stop(app, run) => terminate(child).await,
     }
 }
