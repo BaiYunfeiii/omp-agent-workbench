@@ -2,7 +2,7 @@
 
 ## 个人看板的下一轮 MVP
 
-2026-12-13 · [用户访谈](poc/008-prd-to-test/discovery.md)与[后续讨论](poc/008-prd-to-test/discovery.md#补访--没有工作台哪些事照样能做)已确认主目标和关键边界。增量 1 已开始正式实现，[首轮本机联测](releases/increment-1.md)记录可运行范围与待验证项。**少花精力在终端之间查进度、传话和催下一步。先看哪件事等我回答，需要时再核对方向。**
+2026-12-13 · [用户访谈](poc/008-prd-to-test/discovery.md)与[后续讨论](poc/008-prd-to-test/discovery.md#补访--没有工作台哪些事照样能做)已确认主目标和关键边界。[本机联测](releases/increment-1.md)和[电子钱包独立验证](releases/increment-2.md)记录可运行范围与待验证项。**少花精力在终端之间查进度、传话和催下一步。先看哪件事等我回答，需要时再核对方向。**
 
 [三种方案比较与建议](poc/008-prd-to-test/README.md) · [情境演练](poc/008-prd-to-test/walkthrough.html) · [可复制的项目约定样例](poc/008-prd-to-test/project-policy.md) · [技术边界](architecture.md#d29-按委托推进工作) · [验收场景](verification.md#新版协作验收)
 

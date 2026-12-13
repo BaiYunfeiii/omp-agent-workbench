@@ -20,7 +20,8 @@ use crate::{
     launch::Launch,
     limits::ExecutionLimit,
     store::{
-        Binding, Failure, Inbox, Ingress, QuestionRef, Receipt, Report, SessionRef, Snapshot, Store,
+        Binding, DecisionContext, DecisionInput, Failure, Handoff, Inbox, Ingress, QuestionRef,
+        Receipt, Report, SessionRef, Snapshot, Store,
     },
 };
 
@@ -141,6 +142,9 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/session/bind", post(bind))
         .route("/v2/session/report", post(report))
         .route("/v2/session/questions", post(assigned))
+        .route("/v2/session/context", post(context))
+        .route("/v2/session/decisions", post(owner_decision))
+        .route("/v2/session/verification", post(verification_handoff))
         .route("/v2/questions/{id}/open", post(open))
         .route("/v2/questions/{id}/transfer", post(transfer))
         .route("/v2/tickets/{id}/stop", post(stop))
@@ -369,6 +373,51 @@ async fn assigned(
     let worker = app.worker(&headers)?;
     let questions = app.db().assigned(&session, worker)?;
     Ok(Json(json!({"questions":questions})).into_response())
+}
+
+async fn context(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(session): Json<SessionRef>,
+) -> Result<Json<DecisionContext>> {
+    let worker = app.worker(&headers)?;
+    Ok(Json(app.db().context(&session, worker)?))
+}
+
+async fn owner_decision(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(decision): Json<DecisionInput>,
+) -> Result<StatusCode> {
+    app.control(&headers)?;
+    if !key(&decision.ticket_id)
+        || !key(&decision.session_id)
+        || !key(&decision.instance_id)
+        || !key(&decision.subject)
+        || !key(&decision.node_id)
+        || !acceptable(&decision.quote, 30_000)
+    {
+        return Err(Failure::Invalid);
+    }
+    app.db().owner_decision(&decision)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn verification_handoff(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<Handoff>,
+) -> Result<StatusCode> {
+    let worker = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
+    if !app
+        .launch
+        .as_ref()
+        .is_some_and(Launch::supports_verification)
+    {
+        return Err(Failure::Conflict);
+    }
+    app.db().handoff_for_verification(&request, worker)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

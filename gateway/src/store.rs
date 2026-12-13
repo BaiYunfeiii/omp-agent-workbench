@@ -8,7 +8,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::limits::{self, ExecutionLimit};
+use crate::{
+    limits::{self, ExecutionLimit},
+    verification::{Assessment, VerificationBasis, VerificationReport},
+    verification_store::{self, VerificationView},
+};
 
 pub type Result<T> = std::result::Result<T, Failure>;
 
@@ -184,6 +188,9 @@ pub struct TicketView {
     tags_revision: i64,
     scope: Scope,
     paused: bool,
+    decision_revision: u64,
+    decisions: Vec<Decision>,
+    verification: Option<VerificationView>,
     execution: Option<String>,
     waiting: Option<String>,
     sessions: Vec<SessionView>,
@@ -216,6 +223,43 @@ pub struct SessionRef {
     pub instance_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionInput {
+    pub ticket_id: String,
+    pub session_id: String,
+    pub instance_id: String,
+    pub subject: String,
+    pub quote: String,
+    pub node_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision {
+    pub subject: String,
+    pub quote: String,
+    pub session_id: String,
+    pub node_id: String,
+    pub revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Handoff {
+    pub ticket_id: String,
+    pub session_id: String,
+    pub instance_id: String,
+    pub basis: VerificationBasis,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionContext {
+    pub decision_revision: u64,
+    pub decisions: Vec<Decision>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignedQuestion {
@@ -230,6 +274,7 @@ pub struct AssignedQuestion {
 pub enum Role {
     Router,
     Worker,
+    Verifier,
 }
 
 impl Role {
@@ -237,6 +282,7 @@ impl Role {
         match self {
             Self::Router => "router",
             Self::Worker => "worker",
+            Self::Verifier => "verifier",
         }
     }
 }
@@ -249,6 +295,9 @@ pub struct Run {
     pub references: Vec<String>,
     pub scope: Scope,
     pub console_job: Option<String>,
+    pub evidence: DecisionContext,
+    pub verification: Option<VerificationBasis>,
+    pub previous_verification: Option<VerificationView>,
 }
 
 pub struct Store {
@@ -432,6 +481,124 @@ impl Store {
         Ok(())
     }
 
+    pub fn owner_decision(&mut self, decision: &DecisionInput) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let (state, scope, current): (String, String, u64) = tx.query_row(
+            "SELECT t.state,t.scope,t.decision_revision FROM tickets t JOIN sessions s ON s.ticket_id=t.id
+             WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.run IS NULL AND s.seen>=?4",
+            params![decision.ticket_id, decision.session_id, decision.instance_id, now()-LEASE_SECONDS],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?.ok_or(Failure::Conflict)?;
+        if state == "stopped" {
+            return Err(Failure::Conflict);
+        }
+        let prior: Option<String> = tx.query_row(
+            "SELECT quote FROM ticket_decisions WHERE ticket_id=?1 AND session_id=?2 AND node_id=?3 AND subject=?4",
+            params![decision.ticket_id, decision.session_id, decision.node_id, decision.subject],
+            |row| row.get(0),
+        ).optional()?;
+        if let Some(prior) = prior {
+            return if prior == decision.quote {
+                Ok(())
+            } else {
+                Err(Failure::Conflict)
+            };
+        }
+        let revision = current + 1;
+        tx.execute(
+            "INSERT INTO ticket_decisions(ticket_id,revision,subject,quote,session_id,node_id)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                decision.ticket_id,
+                revision,
+                decision.subject,
+                decision.quote,
+                decision.session_id,
+                decision.node_id
+            ],
+        )?;
+        let retired = verification_store::invalidate_decisions(&tx, &decision.ticket_id, revision)?;
+        let review = retired || (state == "delivered" && scope == "implement");
+        tx.execute(
+            "UPDATE tickets SET decision_revision=?2, revision=revision+1,
+             state=CASE WHEN ?3 THEN 'review' ELSE state END,
+             waiting=CASE WHEN ?3 THEN '依据已变，等待重新交接验证' ELSE waiting END WHERE id=?1",
+            params![decision.ticket_id, revision, review],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn context(&self, session: &SessionRef, worker: Option<&str>) -> Result<DecisionContext> {
+        if let Some(token) = worker {
+            self.validate_worker(&session.ticket_id, token)?;
+        }
+        let (run, revision): (Option<String>, u64) = self.db.query_row(
+            "SELECT s.run,t.decision_revision FROM tickets t JOIN sessions s ON t.id=s.ticket_id
+             WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.seen>=?4",
+            params![session.ticket_id, session.session_id, session.instance_id, now()-LEASE_SECONDS],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or(Failure::Conflict)?;
+        if run.as_deref() != worker {
+            return Err(Failure::Forbidden);
+        }
+        Ok(DecisionContext {
+            decision_revision: revision,
+            decisions: effective_decisions(&self.db, &session.ticket_id)?,
+        })
+    }
+
+    pub fn handoff_for_verification(&mut self, request: &Handoff, worker: &str) -> Result<()> {
+        self.validate_worker(&request.ticket_id, worker)?;
+        let tx = self.db.transaction()?;
+        let (revision, state): (u64, String) = tx
+            .query_row(
+                "SELECT t.decision_revision,t.state FROM tickets t JOIN sessions s ON s.ticket_id=t.id
+             WHERE t.id=?1 AND s.id=?2 AND s.instance=?3 AND s.run=?4 AND s.seen>=?5
+             AND t.state IN ('working','verification_ready') AND t.scope='implement' AND t.worker_scope='implement'",
+                params![
+                    request.ticket_id,
+                    request.session_id,
+                    request.instance_id,
+                    worker,
+                    now() - LEASE_SECONDS
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Failure::Conflict)?;
+        if revision != request.basis.decision_revision {
+            return Err(Failure::Conflict);
+        }
+        if state == "verification_ready" {
+            return if verification_store::same_queued_handoff(
+                &tx,
+                &request.ticket_id,
+                worker,
+                &request.basis,
+            )? {
+                Ok(())
+            } else {
+                Err(Failure::Conflict)
+            };
+        }
+        let pending_here: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND session_id=?2 AND pending=1)",
+            params![request.ticket_id, request.session_id], |row| row.get(0),
+        )?;
+        if pending_here {
+            return Err(Failure::Conflict);
+        }
+        verification_store::prepare(&tx, &request.ticket_id, worker, &request.basis)?;
+        tx.execute(
+            "UPDATE tickets SET state='verification_ready', waiting='等待独立验证',
+             revision=revision+1 WHERE id=?1",
+            [&request.ticket_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn validate_worker(&self, ticket: &str, token: &str) -> Result<()> {
         let valid: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1
@@ -470,7 +637,7 @@ impl Store {
             })
             .optional()?
             .ok_or(Failure::Missing)?;
-        if state == "stopped" || state == "delivered" {
+        if state == "stopped" || (state == "delivered" && worker.is_some()) {
             return Err(Failure::Conflict);
         }
         let previous = tx
@@ -826,7 +993,7 @@ impl Store {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let mut tickets = self.db.prepare(
-            "SELECT id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused
+            "SELECT id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision
              FROM tickets ORDER BY rowid DESC",
         )?;
         let mut sessions = self
@@ -874,6 +1041,9 @@ impl Store {
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
             cards.push(TicketView {
+                decision_revision: row.get(11)?,
+                decisions: effective_decisions(&self.db, &ticket)?,
+                verification: verification_store::view(&self.db, &ticket)?,
                 id: ticket,
                 title: row.get(1)?,
                 text: row.get(2)?,
@@ -895,7 +1065,7 @@ impl Store {
         })
     }
 
-    pub fn reserve(&mut self, owned_console: bool) -> Result<Option<Run>> {
+    pub fn reserve(&mut self, owned_console: bool, can_verify: bool) -> Result<Option<Run>> {
         self.reconcile_console_jobs()?;
         let tx = self.db.transaction()?;
         let limit = limits::view(&tx)?;
@@ -905,10 +1075,14 @@ impl Store {
         let job = tx
             .query_row(
                 "SELECT t.id,t.state,t.text,r.body,
-                CASE WHEN t.state='ready' THEN COALESCE(t.worker_scope,t.scope) ELSE t.scope END
+                CASE WHEN t.state='ready' THEN COALESCE(t.worker_scope,t.scope) ELSE t.scope END,
+                t.decision_revision
              FROM tickets t JOIN receipts r ON r.ticket_id=t.id
-             WHERE t.state IN ('queued','ready') AND t.paused=0 ORDER BY t.rowid LIMIT 1",
-                [],
+             WHERE (t.state IN ('queued','ready') OR (?1 AND t.state='verification_ready'))
+                AND t.paused=0 AND NOT EXISTS (
+                    SELECT 1 FROM runs x WHERE x.ticket_id=t.id AND x.state IN ('active','unknown'))
+             ORDER BY t.rowid LIMIT 1",
+                [can_verify],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -916,17 +1090,18 @@ impl Store {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
+                        row.get::<_, u64>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((ticket_id, state, text, event, scope)) = job else {
+        let Some((ticket_id, state, text, event, scope, decision_revision)) = job else {
             return Ok(None);
         };
-        let role = if state == "queued" {
-            Role::Router
-        } else {
-            Role::Worker
+        let role = match state.as_str() {
+            "queued" => Role::Router,
+            "ready" => Role::Worker,
+            _ => Role::Verifier,
         };
         let token = id();
         let console_job = (owned_console && role == Role::Worker).then(id);
@@ -934,10 +1109,24 @@ impl Store {
             "INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,?3,'active',?4)",
             params![token, ticket_id, role.name(), console_job],
         )?;
-        let (state, waiting) = if role == Role::Router {
-            ("routing", "等 Router 判断")
+        let verification = if role == Role::Verifier {
+            Some(verification_store::assign(&tx, &ticket_id, &token)?)
         } else {
-            ("working", "等 OMP Worker 关联")
+            None
+        };
+        let previous_verification = if role == Role::Worker {
+            verification_store::view(&tx, &ticket_id)?
+        } else {
+            None
+        };
+        let (state, waiting) = match role {
+            Role::Router => ("routing", "等 Router 判断"),
+            Role::Worker => ("working", "等 OMP Worker 关联"),
+            Role::Verifier => ("verifying", "独立验证进行中"),
+        };
+        let evidence = DecisionContext {
+            decision_revision,
+            decisions: effective_decisions(&tx, &ticket_id)?,
         };
         tx.execute(
             "UPDATE tickets SET state=?2, waiting=?3, revision=revision+1 WHERE id=?1",
@@ -953,6 +1142,9 @@ impl Store {
             references: event.references,
             scope: Scope::from_database(&scope),
             console_job,
+            evidence,
+            verification,
+            previous_verification,
         }))
     }
 
@@ -1013,17 +1205,56 @@ impl Store {
         } else {
             "done"
         };
-        tx.execute(
+        let finished = tx.execute(
             "UPDATE runs SET state=?2 WHERE token=?1 AND state='active'",
             params![run.token, run_state],
         )?;
+        if finished != 1 {
+            return Err(Failure::Conflict);
+        }
         tx.execute("UPDATE sessions SET seen=-1 WHERE run=?1", [&run.token])?;
+        if run.role == Role::Verifier && run_state == "done" {
+            finish_verification(&tx, run, result)?;
+            tx.commit()?;
+            return Ok(());
+        }
+        if run.role == Role::Worker && matches!(result, Completion::Exited) {
+            let handed_off: bool = tx.query_row(
+                "SELECT state IN ('verification_ready','review') AND EXISTS(
+                    SELECT 1 FROM ticket_verifications WHERE ticket_id=?1 AND implementation_run=?2)
+                 FROM tickets WHERE id=?1",
+                params![run.ticket_id, run.token],
+                |row| row.get(0),
+            )?;
+            if handed_off {
+                tx.commit()?;
+                return Ok(());
+            }
+        }
+        if run.role == Role::Router
+            && matches!(result, Completion::Research(_) | Completion::Implement(_))
+        {
+            let decision_revision: u64 = tx.query_row(
+                "SELECT decision_revision FROM tickets WHERE id=?1",
+                [&run.ticket_id],
+                |row| row.get(0),
+            )?;
+            if decision_revision != run.evidence.decision_revision {
+                tx.execute(
+                    "UPDATE tickets SET state='queued', waiting='委托依据有更新，等 Router 复核', revision=revision+1
+                     WHERE id=?1 AND state='routing'", [&run.ticket_id],
+                )?;
+                tx.commit()?;
+                return Ok(());
+            }
+        }
         let (state, waiting) = match &result {
             Completion::Research(_) | Completion::Implement(_) => ("ready", "等 OMP Worker 名额"),
             Completion::Clarify(_) => ("clarify", "需核对委托范围"),
             Completion::Exited => ("unknown", "OMP Worker 已退出，需核对交付情况"),
             Completion::Failed => ("failed", "启动或执行失败，待核对"),
             Completion::Unconfirmed => ("unknown", "进程结局未确认，名额保留"),
+            Completion::Verification(_) => unreachable!("verified report belongs to verifier"),
         };
         let reason = match &result {
             Completion::Research(reason)
@@ -1047,6 +1278,69 @@ impl Store {
     }
 }
 
+fn effective_decisions(db: &Connection, ticket: &str) -> rusqlite::Result<Vec<Decision>> {
+    let mut query = db.prepare(
+        "SELECT d.subject,d.quote,d.session_id,d.node_id,d.revision FROM ticket_decisions d
+         WHERE d.ticket_id=?1 AND NOT EXISTS (
+            SELECT 1 FROM ticket_decisions x WHERE x.ticket_id=d.ticket_id
+            AND x.subject=d.subject AND x.revision>d.revision) ORDER BY d.revision",
+    )?;
+    query
+        .query_map([ticket], |row| {
+            Ok(Decision {
+                subject: row.get(0)?,
+                quote: row.get(1)?,
+                session_id: row.get(2)?,
+                node_id: row.get(3)?,
+                revision: row.get(4)?,
+            })
+        })?
+        .collect()
+}
+
+fn finish_verification(db: &Connection, run: &Run, result: Completion) -> Result<()> {
+    let unavailable = VerificationReport {
+        before: None,
+        after: None,
+        cases: Vec::new(),
+    };
+    let report = match &result {
+        Completion::Verification(report) => report,
+        _ => &unavailable,
+    };
+    let assessment = match verification_store::complete(db, &run.ticket_id, &run.token, report) {
+        Err(Failure::Invalid) => {
+            verification_store::complete(db, &run.ticket_id, &run.token, &unavailable)?
+        }
+        result => result?,
+    };
+    let pending: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND pending=1)",
+        [&run.ticket_id],
+        |row| row.get(0),
+    )?;
+    let (state, waiting) = match assessment {
+        Assessment::Verified if !pending => ("delivered", None),
+        Assessment::Verified => ("review", Some("独立验证已通过，仍有本人待答")),
+        Assessment::ActionableFailure
+            if verification_store::repeated_failure(db, &run.ticket_id)? =>
+        {
+            ("review", Some("同一缺陷重复出现，等待核对修复方向"))
+        }
+        Assessment::ActionableFailure => ("ready", Some("已定位缺陷，等待范围内修复并复测")),
+        Assessment::Stale(_) => ("review", Some("验证依据或版本已变化，当前结果待核对")),
+        Assessment::Incomplete(_) | Assessment::Rejected(_) => {
+            ("review", Some("独立验证证据不足，待核对"))
+        }
+    };
+    db.execute(
+        "UPDATE tickets SET state=?2, waiting=?3, revision=revision+1
+         WHERE id=?1 AND state NOT IN ('stopped','delivered')",
+        params![run.ticket_id, state, waiting],
+    )?;
+    Ok(())
+}
+
 fn session_summary<'a>(summaries: impl Iterator<Item = &'a str>) -> Option<String> {
     let mut summaries = summaries.peekable();
     let first = summaries.next()?;
@@ -1064,6 +1358,7 @@ fn session_summary<'a>(summaries: impl Iterator<Item = &'a str>) -> Option<Strin
 pub enum Completion {
     Research(String),
     Implement(String),
+    Verification(VerificationReport),
     Clarify(String),
     Exited,
     Failed,

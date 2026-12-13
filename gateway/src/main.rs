@@ -5,6 +5,8 @@ mod launch;
 mod limits;
 mod migrations;
 mod store;
+mod verification;
+mod verification_store;
 #[cfg(windows)]
 mod windows_job;
 

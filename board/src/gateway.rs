@@ -36,6 +36,79 @@ pub struct Ticket {
     pub execution: Option<String>,
     pub waiting: Option<String>,
     pub sessions: Vec<Session>,
+    pub verification: Option<Verification>,
+    #[serde(rename = "decisionRevision")]
+    pub decision_revision: Option<u64>,
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision {
+    pub subject: String,
+    pub quote: String,
+    pub session_id: String,
+    pub node_id: String,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Verification {
+    pub basis: VerificationBasis,
+    pub assigned: bool,
+    pub assessment: Option<VerificationAssessment>,
+    #[serde(default)]
+    pub failed_cases: Vec<FailedCase>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationBasis {
+    pub integration: String,
+    pub environment: String,
+    pub deployment: String,
+    pub assets: String,
+    pub suite: String,
+    pub decision_revision: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct FailedCase {
+    pub id: String,
+    pub details: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct VerificationAssessment {
+    pub status: VerificationStatus,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VerificationStatus {
+    Verified,
+    ActionableFailure,
+    Stale,
+    Incomplete,
+    Rejected,
+    #[serde(other)]
+    Unknown,
+}
+
+impl VerificationStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Verified => "独立测试通过",
+            Self::ActionableFailure => "已确认缺陷",
+            Self::Stale => "测试证据已失效",
+            Self::Incomplete => "测试证据不足",
+            Self::Rejected => "报告未获采纳",
+            Self::Unknown => "待核对测试报告",
+        }
+    }
 }
 
 impl Ticket {
@@ -48,7 +121,7 @@ impl Ticket {
             1
         } else if self.state == "clarify" || self.questions().next().is_some() {
             0
-        } else if self.state == "delivered" {
+        } else if self.is_delivered() {
             2
         } else {
             1
@@ -61,6 +134,69 @@ impl Ticket {
 
     pub fn can_stop(&self) -> bool {
         !matches!(self.state.as_str(), "delivered" | "stopped")
+    }
+
+    pub fn is_delivered(&self) -> bool {
+        if self.state != "delivered" {
+            return false;
+        }
+        match self.verification {
+            Some(_) => self.verification_status() == Some(VerificationStatus::Verified),
+            None => self.scope.as_deref() != Some("implement") || self.decision_revision.is_none(),
+        }
+    }
+
+    fn verification_basis_changed(&self, verification: &Verification) -> bool {
+        self.decision_revision
+            .is_some_and(|revision| revision != verification.basis.decision_revision)
+    }
+
+    pub fn verification_status(&self) -> Option<VerificationStatus> {
+        let verification = self.verification.as_ref()?;
+        if self.verification_basis_changed(verification) {
+            Some(VerificationStatus::Stale)
+        } else {
+            let status = verification.assessment.as_ref()?.status;
+            if !verification.assigned
+                && matches!(
+                    status,
+                    VerificationStatus::Verified | VerificationStatus::ActionableFailure
+                )
+            {
+                Some(VerificationStatus::Unknown)
+            } else {
+                Some(status)
+            }
+        }
+    }
+
+    pub fn verification_reason<'a>(&self, verification: &'a Verification) -> Option<&'a str> {
+        if self.verification_basis_changed(verification) {
+            return Some("本人决定已更新，请按新依据复测");
+        }
+        if !verification.assigned
+            && verification.assessment.as_ref().is_some_and(|assessment| {
+                matches!(
+                    assessment.status,
+                    VerificationStatus::Verified | VerificationStatus::ActionableFailure
+                )
+            })
+        {
+            return Some("未确认报告来自已分派的独立测试会话");
+        }
+        let reason = verification.assessment.as_ref()?.reason.as_deref()?;
+        Some(match reason {
+            "basisChanged" => "验证依据已更新，请按新依据复测",
+            "targetMismatch" => "实际测试版本与指定版本不一致",
+            "missingVersion" => "缺少实际测试版本",
+            "missingObservation" => "缺少测试前或测试后的版本观察",
+            "noCases" => "报告未包含已执行的用例",
+            "invalidCaseId" => "用例标识缺失或重复",
+            "inconclusiveCase" => "至少一个用例没有得到明确结果",
+            "unassignedReporter" => "报告来自未经分派的执行会话",
+            "noIndependentVerifier" => "缺少独立测试会话",
+            other => other,
+        })
     }
 
     pub fn execution_gate(&self) -> Option<bool> {
@@ -81,6 +217,21 @@ impl Ticket {
     }
 
     pub fn execution(&self) -> &str {
+        match self.state.as_str() {
+            "verification_ready" => return "等待独立测试",
+            "verifying" => return "独立测试中",
+            "review" => {
+                return self
+                    .verification_status()
+                    .map_or("测试结果待核对", VerificationStatus::label);
+            }
+            "delivered" if self.verification.is_some() || !self.is_delivered() => {
+                return self
+                    .verification_status()
+                    .map_or("等待独立验证", VerificationStatus::label);
+            }
+            _ => {}
+        }
         self.execution
             .as_deref()
             .filter(|text| !text.is_empty())
@@ -505,6 +656,9 @@ mod tests {
                     ..session
                 },
             ],
+            verification: None,
+            decision_revision: None,
+            decisions: vec![],
         };
         let open = |session: &str, question: &str, version| Action::Open {
             ticket: ticket.id.clone(),
@@ -561,6 +715,9 @@ mod tests {
             execution: None,
             waiting: None,
             sessions: vec![],
+            verification: None,
+            decision_revision: None,
+            decisions: vec![],
         };
         let pause = Action::SetExecutionGate {
             ticket: "ticket".into(),
@@ -597,5 +754,85 @@ mod tests {
             revision: 2,
         });
         assert!(lower.available(&snapshot));
+    }
+
+    #[test]
+    fn verification_evidence_cannot_present_a_stale_delivery() {
+        let mut ticket = Ticket {
+            id: "wallet".into(),
+            title: "钱包复测".into(),
+            text: "测试合成数据".into(),
+            state: "delivered".into(),
+            revision: 1,
+            tags: vec![],
+            tags_revision: None,
+            paused: None,
+            scope: Some("implement".into()),
+            execution: Some("已交付".into()),
+            waiting: None,
+            sessions: vec![],
+            decision_revision: Some(3),
+            decisions: vec![],
+            verification: Some(Verification {
+                basis: VerificationBasis {
+                    integration: "feature-0123".into(),
+                    environment: "local".into(),
+                    deployment: "service-2".into(),
+                    assets: "app-4".into(),
+                    suite: "AC-06".into(),
+                    decision_revision: 3,
+                },
+                assigned: true,
+                assessment: Some(VerificationAssessment {
+                    status: VerificationStatus::Verified,
+                    reason: None,
+                }),
+                failed_cases: vec![],
+            }),
+        };
+        assert_eq!(ticket.lane(), 2);
+        assert_eq!(ticket.execution(), "独立测试通过");
+        ticket.verification.as_mut().unwrap().assigned = false;
+        assert_eq!(ticket.lane(), 1);
+        assert_eq!(
+            ticket.verification_status(),
+            Some(VerificationStatus::Unknown)
+        );
+        ticket.verification.as_mut().unwrap().assigned = true;
+        ticket.decision_revision = Some(4);
+        assert_eq!(ticket.lane(), 1);
+        assert_eq!(ticket.execution(), "测试证据已失效");
+        ticket.state = "review".into();
+        assert_eq!(ticket.execution(), "测试证据已失效");
+        ticket.state = "delivered".into();
+        assert_eq!(
+            ticket.verification_reason(ticket.verification.as_ref().unwrap()),
+            Some("本人决定已更新，请按新依据复测")
+        );
+        ticket.decision_revision = Some(3);
+        for status in [
+            VerificationStatus::Stale,
+            VerificationStatus::Incomplete,
+            VerificationStatus::Rejected,
+            VerificationStatus::Unknown,
+            VerificationStatus::ActionableFailure,
+        ] {
+            ticket
+                .verification
+                .as_mut()
+                .unwrap()
+                .assessment
+                .as_mut()
+                .unwrap()
+                .status = status;
+            assert_eq!(ticket.lane(), 1);
+            assert_eq!(ticket.execution(), status.label());
+        }
+        ticket.verification.as_mut().unwrap().assessment = None;
+        assert_eq!(ticket.lane(), 1);
+        ticket.verification = None;
+        assert_eq!(ticket.lane(), 1);
+        ticket.decision_revision = None;
+        assert_eq!(ticket.lane(), 2);
     }
 }

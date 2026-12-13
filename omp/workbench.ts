@@ -4,6 +4,7 @@ import { activateConsole } from "./windows-console.ts";
 
 const markerType = "omp-workbench-question";
 const toolName = "workbench_report";
+const verifyToolName = "workbench_verify";
 
 type Kind = "discussion" | "ask" | "approval";
 type Outcome = "submitted" | "cancelled" | "timedOut" | "invalid" | "approved" | "denied";
@@ -21,6 +22,7 @@ type AssignedQuestion = { id: string; version: number; summary: string; kind: Ki
 
 export default function workbench(pi: ExtensionAPI) {
   const managed = process.env.OMP_WORKBENCH_RUN;
+  const implementation = Boolean(managed && process.env.OMP_WORKBENCH_SCOPE === "implement");
   const token = managed || process.env.OMP_WORKBENCH_TOKEN;
   const configuredUrl = process.env.OMP_WORKBENCH_URL;
   const ticket = process.env.OMP_WORKBENCH_TICKET;
@@ -31,6 +33,7 @@ export default function workbench(pi: ExtensionAPI) {
   let current: Binding | undefined;
   let mailbox: ReturnType<typeof Bun.serve> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let handedOff: Binding | undefined;
 
   function getOrigin() {
     if (!configuredUrl || !token) throw new Error("未配置本机工作台地址和凭据");
@@ -42,20 +45,23 @@ export default function workbench(pi: ExtensionAPI) {
     return origin;
   }
 
-  async function send(path: string, data: object) {
-    const response = await fetch(new URL(path, getOrigin()), {
+  async function send(path: string, data: object, retryTransport = false) {
+    const url = new URL(path, getOrigin());
+    const body = JSON.stringify(data);
+    const request = () => fetch(url, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(data),
+      body,
       redirect: "error",
       signal: AbortSignal.timeout(1500),
     });
+    const response = retryTransport ? await request().catch(() => request()) : await request();
     if (!response.ok) throw new Error(`工作台未接受请求（HTTP ${response.status}）`);
     return response;
   }
 
-  function post(route: string, data: object) {
-    return send(`/v2/session/${route}`, data);
+  function post(route: string, data: object, retryTransport = false) {
+    return send(`/v2/session/${route}`, data, retryTransport);
   }
 
   function identity(ctx: ExtensionContext) {
@@ -139,6 +145,10 @@ export default function workbench(pi: ExtensionAPI) {
     return result.questions;
   }
 
+  function sessionRef(binding: Binding) {
+    return { ticketId: binding.ticketId, sessionId: binding.sessionId, instanceId: binding.instanceId };
+  }
+
   async function bind(ctx: ExtensionContext, target: { ticketId?: string; title?: string; text?: string }) {
     if (!isMainTui(ctx)) throw new Error("请在原生 OMP 主会话中使用工作台");
     if (current) throw new Error("本会话已关联，请从工单详情查看");
@@ -153,7 +163,9 @@ export default function workbench(pi: ExtensionAPI) {
     }
     const binding = { ...identified, ticketId: linked.ticketId, context: ctx, questions: new Map() };
     current = binding;
-    pi.setActiveTools([...new Set([...pi.getActiveTools(), toolName])]);
+    const tools = [...pi.getActiveTools(), toolName];
+    if (implementation) tools.push(verifyToolName);
+    pi.setActiveTools([...new Set(tools)]);
     heartbeat = setInterval(() => {
       if (getBinding(ctx) === binding) void report(binding, "heartbeat").catch(() => {});
     }, 5000);
@@ -167,7 +179,7 @@ export default function workbench(pi: ExtensionAPI) {
     clearInterval(heartbeat);
     pending.clear();
     binding.questions.clear();
-    pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName));
+    pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName && name !== verifyToolName));
     await report(binding, "inactive").catch(() => {});
   }
 
@@ -236,14 +248,19 @@ export default function workbench(pi: ExtensionAPI) {
     label: "工作台进展",
     description: "仅在已关联会话中登记确需本人答复的讨论，或报告当前执行摘要。不会替本人答复或批准。",
     parameters: pi.zod.object({
-      kind: pi.zod.enum(["discussion", "running", "waiting", "deliver"]),
-      summary: pi.zod.string().min(1).max(2000),
+      kind: pi.zod.enum(["discussion", "running", "waiting", "deliver", "context"]),
+      summary: pi.zod.string().min(1).max(2000).optional(),
     }),
     defaultInactive: true,
     approval: "write",
     async execute(_id, { kind, summary }, _signal, _update, ctx) {
       const binding = getBinding(ctx);
       if (!binding) throw new Error("当前会话尚未关联工作台");
+      if (kind === "context") {
+        const evidence = await (await post("context", sessionRef(binding))).json();
+        return { content: [{ type: "text", text: JSON.stringify(evidence) }] };
+      }
+      if (!summary) throw new Error("请填写要登记的摘要");
       if (kind === "discussion") {
         const { question, reported } = addQuestion(binding, ctx, kind, summary);
         await reported;
@@ -251,6 +268,29 @@ export default function workbench(pi: ExtensionAPI) {
       }
       await report(binding, kind, { summary });
       return { content: [{ type: "text", text: "已同步工作台" }] };
+    },
+  });
+
+  pi.registerTool({
+    name: verifyToolName,
+    label: "交接独立验证",
+    description: "将已实施成果与实际集成、部署、资源、用例版本、当前本人决定版本一起交给独立验证。成功后当前执行应退场。",
+    parameters: pi.zod.object({
+      integration: pi.zod.string().min(1).max(512),
+      environment: pi.zod.string().min(1).max(512),
+      deployment: pi.zod.string().min(1).max(512),
+      assets: pi.zod.string().min(1).max(512),
+      suite: pi.zod.string().min(1).max(512),
+      decisionRevision: pi.zod.number().int().nonnegative(),
+    }),
+    defaultInactive: true,
+    approval: "write",
+    async execute(_id, basis, _signal, _update, ctx) {
+      const binding = getBinding(ctx);
+      if (!implementation || !binding) throw new Error("仅已授权的实施 Worker 可以交接独立验证");
+      await post("verification", { ...sessionRef(binding), basis }, true);
+      handedOff = binding;
+      return { content: [{ type: "text", text: "已交接独立验证。请结束本轮执行，Gateway 会在会话退场后接续。" }] };
     },
   });
 
@@ -291,6 +331,21 @@ export default function workbench(pi: ExtensionAPI) {
           return;
         }
         const binding = getBinding(ctx);
+        if (action === "decide" && parts.length === 1 && binding) {
+          if (managed) throw new Error("只能从本人的可信手开会话登记生效决定");
+          const source = ctx.sessionManager.getBranch().findLast(entry =>
+            entry.type === "message" && entry.message.role === "user");
+          if (!source || source.type !== "message" || source.message.role !== "user") {
+            throw new Error("当前分支没有可引用的本人原话");
+          }
+          const content = source.message.content;
+          const quote = typeof content === "string" ? content : content
+            .filter(part => part.type === "text").map(part => part.text).join("\n");
+          if (!quote.trim()) throw new Error("所选原话没有可登记的文本");
+          await post("decisions", { ...sessionRef(binding), subject: argument, nodeId: source.id, quote });
+          ctx.ui.notify(`已登记本人原话 · ${argument}`, "info");
+          return;
+        }
         if (action === "pending" && !argument && binding) {
           const pending = await Promise.all((await assigned(binding)).map(async item =>
             await hydrate(binding, item) ? `${item.id} ${item.version} ${item.summary}` : ""));
@@ -319,7 +374,7 @@ export default function workbench(pi: ExtensionAPI) {
           if (getBinding(ctx) === binding) pi.sendUserMessage(summary);
           return;
         }
-        ctx.ui.notify("用法 /workbench new <委托>、dispatch [hold] <research|implement> <委托>、link <工单>、question <讨论>、pending、resolve <问题 ID> <版本> <本人答复>", "info");
+        ctx.ui.notify("用法 /workbench new <委托>、dispatch [hold] <research|implement> <委托>、link <工单>、decide <主题>、question <讨论>、pending、resolve <问题 ID> <版本> <本人答复>", "info");
       } catch (error) {
         notifyError(ctx, error);
       }
@@ -339,6 +394,9 @@ export default function workbench(pi: ExtensionAPI) {
   });
   pi.on("session_switch", deactivate);
   pi.on("session_branch", deactivate);
+  pi.on("agent_end", (_event, ctx) => {
+    if (handedOff && getBinding(ctx) === handedOff) ctx.shutdown();
+  });
   pi.on("session_shutdown", async () => {
     await deactivate();
     await mailbox?.stop(true);

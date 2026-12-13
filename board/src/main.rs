@@ -4,7 +4,8 @@ mod gateway;
 mod tag_input;
 
 use gateway::{
-    Action, ActionResult, Client, ExecutionLimit, Problem, Question, Session, Snapshot, Ticket,
+    Action, ActionResult, Client, Decision, ExecutionLimit, Problem, Question, Session, Snapshot,
+    Ticket, Verification, VerificationStatus,
 };
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, time::Duration};
@@ -70,6 +71,115 @@ fn execution_text(ticket: &Ticket) -> String {
     } else {
         ticket.execution().to_owned()
     }
+}
+
+fn evidence_field(name: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(9.))
+        .child(text(name, 12., MUTED).w(px(66.)).flex_shrink_0())
+        .child(text(value, 13., INK).flex_1().min_w_0().whitespace_normal())
+}
+
+fn verification_details(ticket: &Ticket, verification: &Verification) -> Div {
+    let status = ticket.verification_status();
+    let (label, color) = match status {
+        Some(VerificationStatus::Verified) => (VerificationStatus::Verified.label(), TEAL),
+        Some(status) => (status.label(), AMBER),
+        None if verification.assigned => ("已分配独立测试会话", 0x2c58ab),
+        None => ("等待分配独立测试", MUTED),
+    };
+    let basis = &verification.basis;
+    let revision = ticket
+        .decision_revision
+        .filter(|current| *current != basis.decision_revision)
+        .map_or_else(
+            || format!("v{}", basis.decision_revision),
+            |current| {
+                format!(
+                    "测试依据 v{} · 当前决定 v{current}",
+                    basis.decision_revision
+                )
+            },
+        );
+    column()
+        .gap(px(5.))
+        .p(px(11.))
+        .rounded(px(8.))
+        .bg(rgb(0xf4f7f9))
+        .child(
+            row()
+                .gap(px(10.))
+                .flex_wrap()
+                .child(text("独立验证", 15., INK).font_weight(FontWeight::BOLD))
+                .child(text(label, 13., color)),
+        )
+        .when_some(ticket.verification_reason(verification), |panel, reason| {
+            panel.child(text(reason.to_owned(), 13., AMBER))
+        })
+        .children(
+            [
+                ("集成版本", basis.integration.clone()),
+                ("测试环境", basis.environment.clone()),
+                ("部署版本", basis.deployment.clone()),
+                ("前端资源", basis.assets.clone()),
+                ("测试套件", basis.suite.clone()),
+                ("决定版本", revision),
+            ]
+            .into_iter()
+            .map(|(name, value)| evidence_field(name, value)),
+        )
+        .when(
+            status == Some(VerificationStatus::ActionableFailure)
+                && !verification.failed_cases.is_empty(),
+            |panel| {
+                panel
+                    .child(
+                        text("已确认缺陷的用例", 13., AMBER)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .mt(px(3.)),
+                    )
+                    .children(verification.failed_cases.iter().map(|case| {
+                        column()
+                            .gap(px(3.))
+                            .child(
+                                text(case.id.clone(), 13., INK).font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .when_some(
+                                case.details.as_ref().filter(|detail| !detail.is_empty()),
+                                |row, detail| row.child(text(detail.clone(), 13., MUTED)),
+                            )
+                    }))
+            },
+        )
+}
+
+fn decisions_details(decisions: &[Decision]) -> Div {
+    column()
+        .gap(px(8.))
+        .p(px(11.))
+        .rounded(px(8.))
+        .bg(rgb(0xf4f7f9))
+        .child(text("本人明确决定", 15., INK).font_weight(FontWeight::BOLD))
+        .children(decisions.iter().map(|decision| {
+            column()
+                .gap(px(3.))
+                .child(
+                    text(
+                        format!("{} · v{}", decision.subject, decision.revision),
+                        13.,
+                        INK,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(text(decision.quote.clone(), 14., INK))
+                .child(text(
+                    format!("会话 {} · 节点 {}", decision.session_id, decision.node_id),
+                    12.,
+                    MUTED,
+                ))
+        }))
 }
 
 fn button(
@@ -636,8 +746,8 @@ impl Board {
                 .join("、")
         };
         let execution_color = match ticket.state.as_str() {
-            "delivered" => TEAL,
-            "clarify" | "failed" => AMBER,
+            "delivered" if ticket.is_delivered() => TEAL,
+            "clarify" | "failed" | "delivered" | "review" => AMBER,
             "stopped" => MUTED,
             _ if ticket.paused == Some(true) => PURPLE,
             _ => 0x2c58ab,
@@ -854,6 +964,10 @@ impl Board {
             .iter()
             .filter(|session| !session.questions.is_empty())
             .count();
+        let execution = execution_text(ticket);
+        let show_execution = ticket
+            .verification_status()
+            .is_none_or(|status| status.label() != execution);
         column()
             .gap(px(10.))
             .child(
@@ -866,7 +980,9 @@ impl Board {
             .when_some(self.tag_draft.as_ref(), |body, draft| {
                 body.child(self.tag_editor(ticket, draft, cx))
             })
-            .child(text(execution_text(ticket), 13., 0x2c58ab))
+            .when(show_execution, |body| {
+                body.child(text(execution, 13., 0x2c58ab))
+            })
             .when_some(
                 ticket.waiting.as_ref().filter(|text| !text.is_empty()),
                 |body, reason| body.child(text(format!("等待 · {reason}"), 13., PURPLE)),
@@ -899,6 +1015,12 @@ impl Board {
                             .filter(|session| !session.questions.is_empty())
                             .map(|session| self.session(ticket, session, cx)),
                     )
+            })
+            .when_some(ticket.verification.as_ref(), |body, verification| {
+                body.child(verification_details(ticket, verification))
+            })
+            .when(!ticket.decisions.is_empty(), |body| {
+                body.child(decisions_details(&ticket.decisions))
             })
             .when(ticket.sessions.len() > pending, |body| {
                 let heading = if pending == 0 {

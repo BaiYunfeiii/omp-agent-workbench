@@ -17,6 +17,7 @@ use tokio::{
 use crate::{
     api::App,
     store::{Completion, Role, Run, Scope, Target},
+    verification::VerificationReport,
 };
 
 const WORKBENCH_ENV: &[&str] = &[
@@ -32,6 +33,7 @@ const WORKBENCH_ENV: &[&str] = &[
 enum Spawned {
     Router(Child),
     Worker(Child),
+    Verifier(Child),
     #[cfg(windows)]
     Console(crate::console::ConsoleChild),
 }
@@ -43,6 +45,7 @@ pub struct Launch {
     router: Option<Vec<String>>,
     worker: Option<Vec<String>>,
     development_worker: Option<Vec<String>>,
+    verifier: Option<Vec<String>>,
     activation: Option<Vec<String>>,
     #[serde(default = "default_console")]
     new_console: bool,
@@ -101,6 +104,9 @@ impl Launch {
         if launch.development_worker.is_some() && !launch.dispatch_enabled() {
             return Err("developmentWorker requires an enabled Router and research Worker".into());
         }
+        if launch.verifier.is_some() && launch.development_worker.is_none() {
+            return Err("verifier requires a developmentWorker".into());
+        }
         if launch.owned_console_job && (!cfg!(windows) || !launch.new_console) {
             return Err("ownedConsoleJob requires a native Windows console".into());
         }
@@ -109,6 +115,7 @@ impl Launch {
             .iter()
             .chain(&launch.worker)
             .chain(&launch.development_worker)
+            .chain(&launch.verifier)
             .chain(&launch.activation)
         {
             let executable = args.first().ok_or("launch command is empty")?;
@@ -134,6 +141,10 @@ impl Launch {
 
     pub fn dispatch_enabled(&self) -> bool {
         self.router.is_some() && self.worker.is_some()
+    }
+
+    pub fn supports_verification(&self) -> bool {
+        self.verifier.is_some()
     }
 
     fn command(&self, args: &[String]) -> Command {
@@ -174,7 +185,11 @@ fn json_process(command: &mut Command) -> io::Result<Child> {
         .spawn()
 }
 
-async fn json_io<T: DeserializeOwned>(child: &mut Child, input: &impl Serialize) -> io::Result<T> {
+async fn json_io<T: DeserializeOwned>(
+    child: &mut Child,
+    input: &impl Serialize,
+    output_limit: usize,
+) -> io::Result<T> {
     let payload = serde_json::to_vec(input)?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(&payload).await?;
@@ -182,9 +197,12 @@ async fn json_io<T: DeserializeOwned>(child: &mut Child, input: &impl Serialize)
     }
     let mut output = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        stdout.take(32 * 1024 + 1).read_to_end(&mut output).await?;
+        stdout
+            .take(output_limit as u64 + 1)
+            .read_to_end(&mut output)
+            .await?;
     }
-    if output.len() > 32 * 1024 {
+    if output.len() > output_limit {
         return Err(io::Error::other("subprocess response exceeds limit"));
     }
     if !child.wait().await?.success() {
@@ -195,7 +213,7 @@ async fn json_io<T: DeserializeOwned>(child: &mut Child, input: &impl Serialize)
 
 async fn run_activation(command: &mut Command, target: &Target) -> io::Result<ActivationOutcome> {
     let mut child = json_process(command)?;
-    json_io(&mut child, target).await
+    json_io(&mut child, target, 32 * 1024).await
 }
 
 pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
@@ -204,19 +222,27 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
         cadence.tick().await;
         // Reserve and start under the same lock as an owner's pause, stop or limit change.
         // The reservation itself is committed before any process is created.
-        let next = app.db().reserve(launch.owned_console_job).map(|job| {
-            job.map(|run| {
-                let child = if run.role == Role::Router {
-                    json_process(
-                        &mut launch.command(launch.router.as_deref().expect("configured Router")),
-                    )
-                    .map(Spawned::Router)
-                } else {
-                    spawn_worker(&launch, &run, &url)
-                };
-                (run, child)
-            })
-        });
+        let next = app
+            .db()
+            .reserve(launch.owned_console_job, launch.supports_verification())
+            .map(|job| {
+                job.map(|run| {
+                    let child = match run.role {
+                        Role::Router => json_process(
+                            &mut launch
+                                .command(launch.router.as_deref().expect("configured Router")),
+                        )
+                        .map(Spawned::Router),
+                        Role::Worker => spawn_worker(&launch, &run, &url),
+                        Role::Verifier => json_process(
+                            &mut launch
+                                .command(launch.verifier.as_deref().expect("configured verifier")),
+                        )
+                        .map(Spawned::Verifier),
+                    };
+                    (run, child)
+                })
+            });
         match next {
             Ok(Some((run, child))) => {
                 tokio::spawn(execute(
@@ -235,6 +261,7 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
 async fn execute(app: Arc<App>, can_implement: bool, run: Run, child: io::Result<Spawned>) {
     let result = match child {
         Ok(Spawned::Router(mut child)) => route(&app, &run, &mut child, can_implement).await,
+        Ok(Spawned::Verifier(mut child)) => verify(&app, &run, &mut child).await,
         Ok(Spawned::Worker(mut child)) => wait_worker(&app, &run, &mut child).await,
         #[cfg(windows)]
         Ok(Spawned::Console(child)) => wait_console(&app, &run, &child).await,
@@ -267,10 +294,19 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
     let args = program
         .as_deref()
         .ok_or_else(|| io::Error::other("no Worker for the commissioned scope"))?;
-    let request = json!({ "text": run.text, "references": run.references });
+    let request = json!({
+        "text": run.text, "references": run.references, "ownerEvidence": run.evidence,
+        "priorVerification": run.previous_verification,
+    });
     let prompt = format!(
-        "You are the Worker for a local workbench ticket. {instructions} If a material choice \
-         needs the user, use native ask or explicitly register a discussion question. Source JSON:\n{request}\n",
+        concat!(
+            "You are the Worker for a local workbench ticket. {instructions} ",
+            "For material choices, use native ask or explicitly register a discussion question. ",
+            "Quote and cite the explicit source messages in ownerEvidence when applying decisions. ",
+            "If evidence is missing, request clarification. Source JSON:\n{request}\n",
+        ),
+        instructions = instructions,
+        request = request,
     );
     let settings = [
         ("OMP_WORKBENCH_URL", url),
@@ -324,10 +360,10 @@ async fn wait_console(app: &App, run: &Run, child: &crate::console::ConsoleChild
 async fn route(app: &App, run: &Run, child: &mut Child, can_implement: bool) -> Completion {
     let input = json!({
         "ticketId": run.ticket_id, "text": run.text, "scope": run.scope,
-        "references": run.references,
+        "references": run.references, "ownerEvidence": run.evidence,
     });
     let proposal = tokio::select! {
-        result = timeout(Duration::from_secs(90), json_io::<Proposal>(child, &input)) => result,
+        result = timeout(Duration::from_secs(90), json_io::<Proposal>(child, &input, 32 * 1024)) => result,
         () = wait_stop(app, run) => return terminate(child).await,
     };
     match proposal {
@@ -340,6 +376,20 @@ async fn route(app: &App, run: &Run, child: &mut Child, can_implement: bool) -> 
                 Action::Clarify => Completion::Clarify(proposal.reason),
             }
         }
+        _ => terminate(child).await,
+    }
+}
+
+async fn verify(app: &App, run: &Run, child: &mut Child) -> Completion {
+    let input = json!({
+        "ticketId": run.ticket_id, "basis": run.verification, "ownerEvidence": run.evidence,
+    });
+    let output = tokio::select! {
+        result = timeout(Duration::from_secs(90), json_io::<VerificationReport>(child, &input, 2 * 1024 * 1024)) => result,
+        () = wait_stop(app, run) => return terminate(child).await,
+    };
+    match output {
+        Ok(Ok(report)) => Completion::Verification(report),
         _ => terminate(child).await,
     }
 }

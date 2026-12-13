@@ -14,13 +14,20 @@ const boardArg = process.argv.find(argument => argument.startsWith("--board-fixt
 const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
 const restartManual = process.argv.includes("--restart-manual");
 const dispatchOwner = process.argv.includes("--dispatch-owner");
+const decisionOwner = process.argv.includes("--decision-owner");
+const verifyNative = process.argv.includes("--verify-native");
 const restartOwned = process.argv.includes("--restart-owned");
-assert.ok(!restartOwned || !(boardFixture || restartManual || dispatchOwner || process.argv.includes("--manual-only")));
+assert.ok(!restartOwned || !(boardFixture || restartManual || dispatchOwner || decisionOwner || verifyNative || process.argv.includes("--manual-only")));
 const extension = join(repo, "omp", "workbench.ts");
 const control = "fixture-control-token-2026-only";
 const source = "fixture-ingress-token-2026-only";
 const modelEvidence = [];
 const form = "<form><label>Fixture scope<input name='scope' type='text'></label></form>";
+const nativeBasis = {
+  integration: "wallet-native-feature-1", environment: "wallet-native-loopback",
+  deployment: "wallet-native-service-1", assets: "wallet-native-assets-1",
+  suite: "wallet-ac06-native-fixture", decisionRevision: 0,
+};
 let ownedMonitor;
 
 function publishFixture(name, value) {
@@ -81,14 +88,16 @@ await withTerminals(import.meta.path, root => {
         ...(restartOwned && clarify ? { previousOwnedExited: ownedMonitor?.exited() } : {}),
       });
       return completion({ content: JSON.stringify({
-        action: research ? "research" : "clarify",
+        action: verifyNative ? "implement" : research ? "research" : "clarify",
         reason: research ? "synthetic harness permits private research" : "synthetic harness requires clarification",
       }) }, "stop");
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
       modelEvidence.push({ worker: true });
       return completion({ tool_calls: [{ index: 0, id: "fixture-worker-ask", type: "function",
-        function: { name: "ask", arguments: JSON.stringify({ html: form }) } }] }, "tool_calls");
+        function: verifyNative
+          ? { name: "workbench_verify", arguments: JSON.stringify(nativeBasis) }
+          : { name: "ask", arguments: JSON.stringify({ html: form }) } }] }, "tool_calls");
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("fixture-native-answer")) {
       return completion({ tool_calls: [{ index: 0, id: "fixture-manual-ask", type: "function",
@@ -96,6 +105,9 @@ await withTerminals(import.meta.path, root => {
     }
     if (last.role === "tool" && JSON.stringify(last.content).includes("scope-choice")) {
       modelEvidence.push({ nativeAnswer: true });
+    }
+    if (decisionOwner && last.role === "user" && JSON.stringify(last.content).includes("原话夹具")) {
+      modelEvidence.push({ sourceMessage: true, hypothesis: JSON.stringify(last.content).includes("暂未决定") });
     }
     return completion({ content: "fixture private response" }, "stop");
   } });
@@ -112,13 +124,14 @@ await withTerminals(import.meta.path, root => {
   const routerEnv = { OMP_ROUTER_BUN: process.execPath, OMP_ROUTER_CLI: cli, OMP_ROUTER_MODEL: "fixture/unused" };
   const router = Bun.spawn([process.execPath, join(repo, "omp", "router.mjs")], { cwd, env: { ...process.env,
     ...routerEnv }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  router.stdin.write(JSON.stringify({ ticketId: "fixture-router-probe", scope: "research", text: "synthetic" }));
+  const probeScope = verifyNative ? "implement" : "research";
+  router.stdin.write(JSON.stringify({ ticketId: "fixture-router-probe", scope: probeScope, text: "synthetic" }));
   router.stdin.end();
   const [routerStatus, routerOutput, routerError] = await Promise.all([
     router.exited, new Response(router.stdout).text(), new Response(router.stderr).text(),
   ]);
   assert.equal(routerStatus, 0, `native Router diagnostic: ${routerError}`);
-  assert.equal(JSON.parse(routerOutput).action, "research");
+  assert.equal(JSON.parse(routerOutput).action, probeScope);
   modelEvidence.length = 0;
   const activation = [process.execPath];
   if (boardFixture) {
@@ -139,12 +152,31 @@ await withTerminals(import.meta.path, root => {
   }
   activation.push(join(repo, "omp", "activate.mjs"));
   const launch = join(root, "launch.json");
+  const verifier = join(root, "verify-native.mjs");
+  if (verifyNative) {
+    writeFileSync(join(cwd, "installed-version.json"), JSON.stringify(nativeBasis));
+    writeFileSync(verifier, `
+      if (process.env.OMP_WORKBENCH_RUN || process.env.OMP_WORKBENCH_TOKEN) throw Error("unscoped verification credential");
+      const { basis } = JSON.parse(await Bun.stdin.text());
+      const { decisionRevision, ...observed } = await Bun.file("installed-version.json").json();
+      if (basis.integration !== observed.integration) throw Error("unexpected integration");
+      console.log(JSON.stringify({ before: observed, after: observed, cases: [
+        { id: "AC-06", target: observed, verdict: "pass" }
+      ] }));
+    `);
+  }
   writeFileSync(launch, JSON.stringify({
     cwd, router: [process.execPath, join(repo, "omp", "router.mjs")],
     worker: [process.execPath, "--preload", join(root, "offline.ts"), cli, "--model", "fixture/unused",
       "--tools", "ask,workbench_report", "--no-lsp",
       ...(restartOwned ? ["--extension", join(root, "observe.ts")] : []), "--extension", extension],
     ...(restartOwned ? { ownedConsoleJob: true } : {}),
+    ...(verifyNative ? {
+      developmentWorker: [process.execPath, "--preload", join(root, "offline.ts"), cli,
+        "--model", "fixture/unused", "--tools", "workbench_verify", "--approval-mode", "yolo",
+        "--no-lsp", "--extension", extension],
+      verifier: [process.execPath, verifier],
+    } : {}),
     activation,
   }));
   const startGateway = (port = "0") => Bun.spawn([binary], { cwd, env: { ...process.env,
@@ -166,7 +198,21 @@ await withTerminals(import.meta.path, root => {
     };
     const snapshot = async () => (await receive("/v2/snapshot")).body;
     const env = { OMP_WORKBENCH_URL: address, OMP_WORKBENCH_TOKEN: control };
-    if (dispatchOwner) {
+    if (verifyNative) {
+      const accepted = await receive("/v2/owner/inbox", {
+        eventId: "wallet-native-handoff", kind: "request", text: "实现并验证电子钱包 AC-06", scope: "implement",
+      });
+      assert.equal(accepted.status, 202);
+      first = accepted.body.ticketId;
+      const delivered = await until(async () => (await snapshot()).tickets.find(item =>
+        item.id === first && item.verification?.assessment?.status === "verified" && item.state === "delivered"), snapshot, 260);
+      assert.equal(delivered.sessions.length, 1);
+      assert.ok(delivered.sessions[0].managed && !delivered.sessions[0].active);
+      assert.ok(modelEvidence.some(item => item.worker));
+      console.log("PASS native OMP hands off to an independent verifier and releases slot one before delivery");
+      return;
+    }
+    if (dispatchOwner || decisionOwner) {
       const tui = await open("project", undefined, env);
       assert.deepEqual((await snapshot()).tickets, []);
       const text = "电子钱包：核对双账户余额占用和资金单幂等";
@@ -178,6 +224,29 @@ await withTerminals(import.meta.path, root => {
       assert.deepEqual(held.sessions, []);
       await Bun.sleep(500);
       assert.deepEqual(modelEvidence, []);
+      if (decisionOwner) {
+        tui.write(`/workbench link ${held.id}`);
+        await until(async () => (await snapshot()).tickets.find(ticket =>
+          ticket.id === held.id && ticket.sessions.some(session => session.id === tui.initial.id)), snapshot);
+        const original = "原话夹具。" + "核对已登记的电子钱包原始需求。".repeat(14) +
+          "明确决定：处于冻结状态仍可入金，原有余额占用保持。" + "继续保留核对上下文。".repeat(14);
+        tui.write(original);
+        await until(() => modelEvidence.some(item => item.sourceMessage), () => tui.tail().slice(-1600));
+        tui.write("/workbench decide wallet-freeze");
+        const tagged = await until(async () => (await snapshot()).tickets.find(ticket =>
+          ticket.id === held.id && ticket.decisionRevision === 1), snapshot);
+        assert.deepEqual(tagged.decisions.map(item => [item.subject, item.quote, item.sessionId]), [
+          ["wallet-freeze", original, tui.initial.id],
+        ]);
+        assert.ok(tagged.decisions[0].nodeId && tagged.paused);
+        tui.write("原话夹具。只讨论另一条路径：是否试验将入金也冻结，暂未决定。");
+        await until(() => modelEvidence.some(item => item.hypothesis),
+          () => tui.tail().slice(-1600));
+        const unchanged = (await snapshot()).tickets.find(ticket => ticket.id === held.id);
+        assert.deepEqual(unchanged.decisions, tagged.decisions);
+        assert.ok(unchanged.paused);
+        console.log("PASS a native owner can pin exact long source text while unmarked discussion leaves it unchanged");
+      }
       await tui.close();
       console.log("PASS explicit native OMP commission records implementation scope and hold before any Router run");
       return;
