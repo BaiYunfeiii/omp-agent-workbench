@@ -6,7 +6,7 @@
 
 ## 从这里开始
 
-- [本机接单、定位与执行控制](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [MVP](docs/mvp.md) · [待办](docs/backlog.md) · [验收 N1–N10](docs/verification.md)
+- [本机接单与定位](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [并行与恢复](docs/releases/increment-3.md) · [MVP](docs/mvp.md) · [待办](docs/backlog.md) · [验收 N1–N10](docs/verification.md)
 - [产品设计图册](docs/poc/008-prd-to-test/design.html) · [产品 PDF](docs/poc/008-prd-to-test/design.pdf) · [访谈原意](docs/poc/008-prd-to-test/discovery.md)
 - [架构决定 D29–D34](docs/architecture.md) · [技术方案](docs/poc/009-gateway-architecture/README.md) · [技术图册](docs/poc/009-gateway-architecture/technical.html) · [技术 PDF](docs/poc/009-gateway-architecture/technical.pdf)
 - [最新并行卡片与详情](docs/poc/010-desktop-board/README.md#同一工单的并行会话) · [看板实验源码](experiments/desktop-board/README.md) · [隔离探针](experiments/gateway-fit/README.md)

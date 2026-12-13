@@ -61,6 +61,8 @@ def development(directory):
     # implementation process, not a version copied from its incoming job.
     (directory / "wallet-deployed-version").write_text(str(attempt), encoding="utf-8")
     proposal = {**identity, "basis": basis(attempt)}
+    if scenario.startswith("deployment-"):
+        proposal["waitForDeployment"] = True
     pending_refused = None
     if scenario == "repair" and attempt == 1:
         question = str(uuid4())
@@ -78,7 +80,7 @@ def development(directory):
     handoff = request(url, "/v2/session/verification", token, proposal)
     replay = request(url, "/v2/session/verification", token, proposal)
     changed = request(url, "/v2/session/verification", token, {
-        **identity, "basis": {**proposal["basis"], "assets": "fixture-changed-assets"},
+        **proposal, "basis": {**proposal["basis"], "assets": "fixture-changed-assets"},
     })
     record(directory, "handoff", {
         "attempt": attempt, "direct": direct.status, "invalid": invalid.status, "status": handoff.status,

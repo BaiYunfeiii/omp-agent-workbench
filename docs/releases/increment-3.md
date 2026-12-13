@@ -1,0 +1,33 @@
+# 增量 3 · 并行与恢复
+
+2026-12-13 · 采用本人选定的电子钱包隔离项目和本机独立监听器。恢复验收包括 Gateway 进程重启和原窗口找回。整机重启及通过 GPUI 一次点击把经典控制台切到活动桌面前台安排在 MVP 之后。
+
+## 项目、待验版本和资源
+
+默认启动配置可直接服务一个工作目录。需要支持多个目标或共享转测资源时，可以在启动 JSON 的 `projects` 下为相应目标设置受信任的 `cwd`、`developmentWorker`、`verifier`，和可选的 `integrationClaim`、`environmentClaim`。本人通过 `projectId` 指定已配置项目，或从原生 OMP 的实际目录委托。Gateway 固定已选目录和启动配置指纹。配置变化时只让对应事项待核对。标签和来源正文不授予新权限。
+
+实施占用实际工作树和已配置的集成目标。独立验证可占用已配置的共享环境。有效独立证据可以释放该次已完成的资源占用。未知结果的资源和进程容量分别处理。可信操作者核对实际效果后，可通过 `POST /v2/tickets/{id}/reconcile-effects` 提交当前工单 `revision` 及核对依据 `evidence`，释放已确认退场运行的未知占用。无冲突工单可以继续。
+
+实施交接可以选择 `waitForDeployment`。本机独立监听器接收 `kind: "deployment"`、工单 ID、集成、环境和部署版本。精确匹配当前待验依据时原卡进入候检。过期或停令后的结果只记录事实。暂停保留到本人恢复，同号重投返回原回执。对需要补充或核对的现有委托，可在可信手开 TUI 使用 `/workbench continue <补充>`。Gateway 校验原工单、原会话实例、工单版本和决定版本，保留原范围并重新交给 Router。在途未知效果仍须核对。
+
+## 复验
+
+~~~powershell
+python -B tests/project_policy_fixture.py
+python -B tests/project_profiles_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/deployment_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/mvp_resource_smoke.py --gateway gateway/target/debug/omp-workbench-gateway.exe
+~~~
+
+项目 A 在临时 Git 仓库用实际 worktree 和 cherry-pick 集成，模拟维护者把 feature 转测。A 等待时，项目 B 按本地验证约定完成独立验证。同项目另一写入等待确切资源释放。配置变化后原卡没有切换目标，B 可以继续。Git 远端和维护者均为本机夹具，真实平台接入后置。
+
+普通 OMP 与工作台的短窗对照使用相同的原生 ConPTY 及回环脚本模型。工作台组额外运行 Gateway、GPUI 和四张工单。Win32 私有桌面中反序跑了两轮，每个主要阶段采样 4 秒。下表是自有 Job 内的私有提交和按单逻辑核计的 CPU 占用中位数。
+
+| 阶段 | 普通 OMP MiB | 工作台 MiB | 普通 OMP CPU % | 工作台 CPU % |
+| --- | ---: | ---: | ---: | ---: |
+| 静置 | 932.7 | 1121.6 | 2.52 | 3.85 |
+| 流式输出 | 960.7 | 1132.5 | 8.68 | 9.84 |
+| 原生表单等待 | 975.1 | 1148.9 | 2.31 | 5.59 |
+| OMP 结束 | 0 | 152.6 | 0 | 0.97 |
+
+关看板且 OMP 退场后 Gateway 约 4.5 MiB，短窗未观测到 CPU 增量，仍可接件。两轮流式 CPU 波动明显。该对照覆盖当前工作机的 Debug 构建、手开 OMP 接入增量及看板短时负载。长期常驻、满负荷的多个受管 Worker、云模型和 GPU 需要独立核对。

@@ -1,6 +1,7 @@
 """Scope, control, listener and metadata regressions using an isolated Gateway."""
 
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,34 @@ from gateway_e2e import GatewayE2E, request
 
 ROOT = Path(__file__).resolve().parents[1]
 WALLET = "核对电子钱包 AC-06 双账户占用、多明细入金和出库重试"
+
+
+@contextmanager
+def local_listener(test, bun):
+    if not bun.is_file():
+        test.skipTest("isolated Bun runtime required for the local listener")
+    token = "listener-" + uuid4().hex
+    env = dict(os.environ)
+    env.pop("OMP_WORKBENCH_TOKEN", None)
+    env.pop("OMP_WORKBENCH_LISTENER_PORT", None)
+    env.update({
+        "OMP_WORKBENCH_URL": test.url,
+        "OMP_WORKBENCH_SOURCE_TOKEN": test.source,
+        "OMP_WORKBENCH_LISTENER_TOKEN": token,
+    })
+    log = test.directory / "listener.log"
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    with log.open("wb") as output, subprocess.Popen(
+        [str(bun), str(ROOT / "omp/listener.mjs")], stdout=output, stderr=output,
+        stdin=subprocess.DEVNULL, env=env, creationflags=flags,
+    ) as listener:
+        try:
+            pattern = re.compile(r"OMP_WORKBENCH_LISTENER_URL=(http://127\.0\.0\.1:\d+)")
+            address = test.wait_for("the independent listener", lambda: pattern.search(log.read_text(encoding="utf-8")))
+            yield address.group(1), token
+        finally:
+            listener.terminate()
+            listener.wait(timeout=5)
 
 
 class CommissionE2E(GatewayE2E):
@@ -80,6 +109,14 @@ class CommissionE2E(GatewayE2E):
             **identity, "operation": "deliver", "summary": "Implementation self-reports success",
         }).status, 409)
         self.stop(implementation_id)
+        stopped = self.wait_for("the stopped writer's uncertain resource", lambda:
+            (lambda item: item if any(claim["uncertain"] for claim in item["resourceClaims"]) else None)(
+                self.ticket(implementation_id)
+            ))
+        self.assertEqual(list(self.project.iterdir()), [])
+        self.ok(request(self.url, f"/v2/tickets/{implementation_id}/reconcile-effects", self.control, {
+            "revision": stopped["revision"], "evidence": "Isolated fixture worktree was checked and remained empty.",
+        }))
 
         time.sleep(0.4)
         self.assertEqual(len(self.observations("router")), 2)
@@ -109,42 +146,51 @@ class CommissionE2E(GatewayE2E):
         self.assertEqual(self.ticket(ticket_id)["tags"], change["tags"])
         self.assertEqual(self.ticket(ticket_id)["revision"], initial["revision"])
 
-    def test_independent_loopback_listener_authentication_and_replay(self):
-        if not self.bun.is_file():
-            self.skipTest("isolated Bun runtime required for the local listener")
-        self.start_gateway()
-        token = "listener-" + uuid4().hex
-        config = {
-            "OMP_WORKBENCH_URL": self.url,
-            "OMP_WORKBENCH_SOURCE_TOKEN": self.source,
-            "OMP_WORKBENCH_LISTENER_TOKEN": token,
+    def test_owner_continues_existing_clarification_with_current_decision(self):
+        self.set_policy("clarify")
+        self.start_gateway(launch=True)
+        ticket = self.ok(self.inbox("waiting-for-wallet-clarification", WALLET))["ticketId"]
+        self.wait_for("Router saved the clarification", lambda: self.ticket(ticket)["state"] == "clarify")
+        owner = self.bind(ticket_id=ticket)
+        path = "/v2/session/continue"
+        old = self.ticket(ticket)
+        request_body = {
+            **owner, "eventId": "current-wallet-clarification", "revision": old["revision"],
+            "decisionRevision": 0, "text": "按已确认的冻结口径继续原调研。",
         }
-        env = dict(os.environ)
-        env.pop("OMP_WORKBENCH_TOKEN", None)
-        env.pop("OMP_WORKBENCH_LISTENER_PORT", None)
-        env.update(config)
-        log = self.directory / "listener.log"
-        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        with log.open("wb") as output, subprocess.Popen(
-            [str(self.bun), str(ROOT / "omp/listener.mjs")], stdout=output, stderr=output,
-            stdin=subprocess.DEVNULL, env=env, creationflags=flags,
-        ) as listener:
-            try:
-                pattern = re.compile(r"OMP_WORKBENCH_LISTENER_URL=(http://127\.0\.0\.1:\d+)")
-                address = self.wait_for("the independent listener", lambda: pattern.search(log.read_text(encoding="utf-8")))
-                url = address.group(1)
-                data = {"eventId": "wallet-relayed", "kind": "request", "text": WALLET}
-                self.assertEqual(request(url, "/events", self.source, data).status, 401)
-                self.assertEqual(self.snapshot(), [])
-                accepted = request(url, "/events", token, data)
-                repeated = request(url, "/events", token, data)
-                self.assertEqual((accepted.status, repeated.status), (202, 200))
-                self.assertEqual(accepted.body, repeated.body)
-                self.assertEqual(request(url, "/events", token, {**data, "text": "Different material"}).status, 409)
-                self.assertEqual(self.ticket(accepted.body["ticketId"])["scope"], "research")
-            finally:
-                listener.terminate()
-                listener.wait(timeout=5)
+        self.assertEqual(request(self.url, path, self.source, request_body).status, 403)
+        quote = "本人确认：冻结仍允许厂商入金，现有余额占用保持。"
+        self.ok(request(self.url, "/v2/session/decisions", self.control, {
+            **owner, "subject": "wallet-freeze", "nodeId": "explicit-owner-node", "quote": quote,
+        }))
+        self.assertEqual(request(self.url, path, self.control, request_body).status, 409)
+        current = self.ticket(ticket)
+        approval = {**request_body, "revision": current["revision"], "decisionRevision": current["decisionRevision"]}
+        self.set_policy("research")
+        self.ok(request(self.url, path, self.control, approval))
+        self.ok(request(self.url, path, self.control, approval))
+        self.assertEqual(request(self.url, path, self.control, {**approval, "text": "unexpected"}).status, 409)
+        self.assertEqual(self.worker(ticket)["grant"], "research")
+        self.assertEqual(len(self.snapshot()), 1)
+        self.assertEqual(len(self.observations("router")), 2)
+        reviewed = self.observations("router")[-1]["envelope"]
+        self.assertEqual((reviewed["scope"], reviewed["continuation"]), ("research", approval["text"]))
+        decided, = reviewed["ownerEvidence"]["decisions"]
+        self.assertEqual((decided["quote"], decided["nodeId"]), (quote, "explicit-owner-node"))
+        self.stop(ticket)
+
+    def test_independent_loopback_listener_authentication_and_replay(self):
+        self.start_gateway()
+        with local_listener(self, self.bun) as (url, token):
+            data = {"eventId": "wallet-relayed", "kind": "request", "text": WALLET}
+            self.assertEqual(request(url, "/events", self.source, data).status, 401)
+            self.assertEqual(self.snapshot(), [])
+            accepted = request(url, "/events", token, data)
+            repeated = request(url, "/events", token, data)
+            self.assertEqual((accepted.status, repeated.status), (202, 200))
+            self.assertEqual(accepted.body, repeated.body)
+            self.assertEqual(request(url, "/events", token, {**data, "text": "Different material"}).status, 409)
+            self.assertEqual(self.ticket(accepted.body["ticketId"])["scope"], "research")
 
 
 if __name__ == "__main__":
@@ -158,5 +204,6 @@ if __name__ == "__main__":
         "test_owner_commission_and_hold_preserve_exact_scope",
         "test_label_compare_and_set_survives_replayed_listener_input",
         "test_independent_loopback_listener_authentication_and_replay",
+        "test_owner_continues_existing_clarification_with_current_decision",
     ))
     sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

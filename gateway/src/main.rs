@@ -1,9 +1,12 @@
 mod api;
 #[cfg(windows)]
 mod console;
+mod deployment_events;
 mod launch;
 mod limits;
 mod migrations;
+mod projects;
+mod resources;
 mod store;
 mod verification;
 mod verification_store;

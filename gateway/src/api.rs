@@ -17,11 +17,12 @@ use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 
 use crate::{
+    deployment_events::{DeploymentEvent, DeploymentReceipt},
     launch::Launch,
     limits::ExecutionLimit,
     store::{
-        Binding, DecisionContext, DecisionInput, Failure, Handoff, Inbox, Ingress, QuestionRef,
-        Receipt, Report, SessionRef, Snapshot, Store,
+        Binding, ContinuationInput, DecisionInput, Failure, Handoff, Inbox, Ingress, QuestionRef,
+        Receipt, Report, SessionContext, SessionRef, Snapshot, Store,
     },
 };
 
@@ -132,6 +133,8 @@ pub fn routes(app: Shared) -> Router {
     Router::new()
         .route("/v2/inbox", post(inbox))
         .route("/v2/receipts/{id}", get(receipt))
+        .route("/v2/context", post(deployment))
+        .route("/v2/context-receipts/{id}", get(deployment_receipt))
         .route("/v2/owner/inbox", post(owner_inbox))
         .route("/v2/owner/receipts/{id}", get(owner_receipt))
         .route("/v2/snapshot", get(snapshot))
@@ -144,12 +147,17 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/session/questions", post(assigned))
         .route("/v2/session/context", post(context))
         .route("/v2/session/decisions", post(owner_decision))
+        .route("/v2/session/continue", post(owner_continuation))
         .route("/v2/session/verification", post(verification_handoff))
         .route("/v2/questions/{id}/open", post(open))
         .route("/v2/questions/{id}/transfer", post(transfer))
         .route("/v2/tickets/{id}/stop", post(stop))
         .route("/v2/tickets/{id}/execution-gate", post(set_gate))
         .route("/v2/tickets/{id}/tags", post(set_tags))
+        .route(
+            "/v2/tickets/{id}/reconcile-effects",
+            post(reconcile_effects),
+        )
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(app)
 }
@@ -195,16 +203,58 @@ fn accept(app: &App, actor: Ingress, event: Inbox) -> Result<Response> {
         || event.references.len() > 20
         || event.references.iter().any(|s| !acceptable(s, 1024))
         || !valid_tags(&event.tags)
+        || event.project_id.as_ref().is_some_and(|id| !key(id))
+        || event
+            .cwd
+            .as_ref()
+            .is_some_and(|path| !acceptable(path, 4096) || !FsPath::new(path).is_absolute())
     {
         return Err(Failure::Invalid);
     }
-    let (receipt, duplicate) = app.db().accept(actor, event)?;
+    let selection = match actor {
+        Ingress::Listener => Ok(None),
+        Ingress::Owner => match &app.launch {
+            Some(launch) => {
+                launch.choose_profile(event.project_id.as_deref(), event.cwd.as_deref())
+            }
+            None if event.project_id.is_none() && event.cwd.is_none() => Ok(None),
+            None => Err(Failure::Invalid),
+        },
+    };
+    let (receipt, duplicate) = app.db().accept(actor, event, selection)?;
     let status = if duplicate {
         StatusCode::OK
     } else {
         StatusCode::ACCEPTED
     };
     Ok((status, Json(receipt)).into_response())
+}
+
+async fn deployment(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(event): Json<DeploymentEvent>,
+) -> Result<Response> {
+    app.source(&headers)?;
+    if !key(&event.event_id) || !key(&event.ticket_id) {
+        return Err(Failure::Invalid);
+    }
+    let (receipt, duplicate) = app.db().record_deployment(&event)?;
+    let status = if duplicate {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((status, Json(receipt)).into_response())
+}
+
+async fn deployment_receipt(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<DeploymentReceipt>> {
+    app.source(&headers)?;
+    Ok(Json(app.db().deployment_receipt(&id)?))
 }
 
 async fn receipt(
@@ -302,6 +352,28 @@ async fn set_tags(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reconciliation {
+    revision: i64,
+    evidence: String,
+}
+
+async fn reconcile_effects(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(change): Json<Reconciliation>,
+) -> Result<StatusCode> {
+    app.control(&headers)?;
+    if !acceptable(&change.evidence, 8192) {
+        return Err(Failure::Invalid);
+    }
+    app.db()
+        .reconcile_effects(&id, change.revision, &change.evidence)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn bind(
     State(app): State<Shared>,
     headers: HeaderMap,
@@ -379,9 +451,27 @@ async fn context(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(session): Json<SessionRef>,
-) -> Result<Json<DecisionContext>> {
+) -> Result<Json<SessionContext>> {
     let worker = app.worker(&headers)?;
     Ok(Json(app.db().context(&session, worker)?))
+}
+
+async fn owner_continuation(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<ContinuationInput>,
+) -> Result<StatusCode> {
+    app.control(&headers)?;
+    if !key(&input.event_id)
+        || !key(&input.ticket_id)
+        || !key(&input.session_id)
+        || !key(&input.instance_id)
+        || !acceptable(&input.text, 8192)
+    {
+        return Err(Failure::Invalid);
+    }
+    app.db().owner_continuation(&input)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn owner_decision(
@@ -409,14 +499,9 @@ async fn verification_handoff(
     Json(request): Json<Handoff>,
 ) -> Result<StatusCode> {
     let worker = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
-    if !app
-        .launch
-        .as_ref()
-        .is_some_and(Launch::supports_verification)
-    {
-        return Err(Failure::Conflict);
-    }
-    app.db().handoff_for_verification(&request, worker)?;
+    let launch = app.launch.as_ref().ok_or(Failure::Conflict)?;
+    app.db()
+        .handoff_for_verification(&request, worker, launch)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

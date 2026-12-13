@@ -31,14 +31,23 @@ const server = Bun.serve({
     if (supplied.length !== bearer.length || !timingSafeEqual(supplied, bearer)) {
       return new Response(null, { status: 401 });
     }
+    const body = await request.text();
+    let kind;
     try {
-      const accepted = await fetch(new URL("/v2/inbox", origin), {
+      kind = JSON.parse(body)?.kind;
+    } catch {
+      return Response.json({ error: "Expected a JSON event" }, { status: 422 });
+    }
+    const path = kind === "request" ? "/v2/inbox" : kind === "deployment" ? "/v2/context" : undefined;
+    if (!path) return Response.json({ error: "Unsupported event kind" }, { status: 422 });
+    try {
+      const accepted = await fetch(new URL(path, origin), {
         method: "POST",
         headers: {
           authorization: `Bearer ${sourceToken}`,
           "content-type": request.headers.get("content-type") ?? "application/json",
         },
-        body: await request.arrayBuffer(),
+        body,
         redirect: "error",
         signal: AbortSignal.timeout(3500),
       });

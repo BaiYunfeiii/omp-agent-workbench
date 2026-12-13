@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -16,7 +17,9 @@ use tokio::{
 
 use crate::{
     api::App,
-    store::{Completion, Role, Run, Scope, Target},
+    projects::{self, Project, ProjectConfig, Projects},
+    resources::Resource,
+    store::{Completion, Failure, ProfilePin, Role, Run, Scope, Target},
     verification::VerificationReport,
 };
 
@@ -47,6 +50,12 @@ pub struct Launch {
     development_worker: Option<Vec<String>>,
     verifier: Option<Vec<String>>,
     activation: Option<Vec<String>>,
+    #[serde(default, rename = "projects")]
+    project_config: BTreeMap<String, ProjectConfig>,
+    #[serde(skip)]
+    projects: Projects,
+    #[serde(skip)]
+    default_worktree: Option<Resource>,
     #[serde(default = "default_console")]
     new_console: bool,
     #[serde(default)]
@@ -94,7 +103,7 @@ impl ActivationOutcome {
 
 impl Launch {
     pub fn read(path: PathBuf) -> std::result::Result<Self, Box<dyn std::error::Error>> {
-        let launch: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        let mut launch: Self = serde_json::from_slice(&std::fs::read(path)?)?;
         if !launch.cwd.is_absolute() || !launch.cwd.is_dir() {
             return Err("launch cwd must be an existing absolute path".into());
         }
@@ -118,24 +127,14 @@ impl Launch {
             .chain(&launch.verifier)
             .chain(&launch.activation)
         {
-            let executable = args.first().ok_or("launch command is empty")?;
-            let executable = Path::new(executable);
-            if !executable.is_absolute()
-                || !executable.is_file()
-                || args.iter().any(|arg| arg.contains('\0'))
-            {
-                return Err("launch executables must be absolute file paths".into());
-            }
-            #[cfg(windows)]
-            if !executable
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-            {
-                return Err(
-                    "launch commands must use executable files, without shell wrappers".into(),
-                );
-            }
+            projects::validate_command(args)?;
         }
+        launch.default_worktree = if launch.development_worker.is_some() {
+            Some(Resource::worktree(&launch.cwd)?)
+        } else {
+            None
+        };
+        launch.projects = Projects::compile(std::mem::take(&mut launch.project_config))?;
         Ok(launch)
     }
 
@@ -143,15 +142,87 @@ impl Launch {
         self.router.is_some() && self.worker.is_some()
     }
 
-    pub fn supports_verification(&self) -> bool {
-        self.verifier.is_some()
+    pub fn choose_profile(
+        &self,
+        id: Option<&str>,
+        cwd: Option<&str>,
+    ) -> std::result::Result<Option<ProfilePin>, Failure> {
+        let selected = match (id, cwd) {
+            (Some(id), None) => Some(self.projects.find(id).ok_or(Failure::Invalid)?),
+            (None, Some(cwd)) => {
+                let path = Path::new(cwd);
+                let matched = self.projects.for_cwd(path).map_err(|_| Failure::Invalid)?;
+                if matched.is_none() && path.canonicalize().ok() != self.cwd.canonicalize().ok() {
+                    return Err(Failure::Invalid);
+                }
+                matched
+            }
+            (None, None) => None,
+            (Some(_), Some(_)) => return Err(Failure::Invalid),
+        };
+        Ok(selected.map(|project| ProfilePin {
+            id: project.id.clone(),
+            pin: project.pin.clone(),
+        }))
     }
 
-    fn command(&self, args: &[String]) -> Command {
+    pub fn pinned_profile(
+        &self,
+        id: Option<&str>,
+        pin: Option<&str>,
+    ) -> std::result::Result<Option<&Project>, Failure> {
+        match (id, pin) {
+            (None, None) => Ok(None),
+            (Some(id), Some(pin)) => self
+                .projects
+                .find(id)
+                .filter(|p| p.pin == pin)
+                .map(Some)
+                .ok_or(Failure::Conflict),
+            _ => Err(Failure::Conflict),
+        }
+    }
+
+    pub fn verifier_args<'a>(&'a self, project: Option<&'a Project>) -> Option<&'a [String]> {
+        match project {
+            Some(project) => project.verifier.as_deref(),
+            None => self.verifier.as_deref(),
+        }
+    }
+
+    fn development_args<'a>(&'a self, project: Option<&'a Project>) -> Option<&'a [String]> {
+        match project {
+            Some(project) => Some(&project.development_worker),
+            None => self.development_worker.as_deref(),
+        }
+    }
+
+    pub fn resources(&self, role: Role, scope: Scope, project: Option<&Project>) -> Vec<Resource> {
+        match (role, scope, project) {
+            (Role::Worker, Scope::Implement, Some(project)) => {
+                std::iter::once(project.effects.worktree.clone())
+                    .chain(project.effects.integration.clone())
+                    .collect()
+            }
+            (Role::Worker, Scope::Implement, None) => {
+                self.default_worktree.clone().into_iter().collect()
+            }
+            (Role::Verifier, _, Some(project)) => {
+                project.effects.environment.clone().into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn cwd_for<'a>(&'a self, project: Option<&'a Project>) -> &'a Path {
+        project.map_or(self.cwd.as_path(), |profile| profile.cwd.as_path())
+    }
+
+    fn command(&self, args: &[String], project: Option<&Project>) -> Command {
         let mut process = Command::new(&args[0]);
         process
             .args(&args[1..])
-            .current_dir(&self.cwd)
+            .current_dir(self.cwd_for(project))
             .kill_on_drop(true);
         for name in WORKBENCH_ENV {
             process.env_remove(name);
@@ -161,7 +232,7 @@ impl Launch {
 
     pub async fn activate(&self, target: &Target) -> Option<ActivationOutcome> {
         let program = self.activation.as_ref()?;
-        let mut process = self.command(program);
+        let mut process = self.command(program, None);
         let outcome = timeout(Duration::from_secs(5), run_activation(&mut process, target))
             .await
             .ok()?
@@ -224,19 +295,23 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
         // The reservation itself is committed before any process is created.
         let next = app
             .db()
-            .reserve(launch.owned_console_job, launch.supports_verification())
+            .reserve(launch.owned_console_job, &launch)
             .map(|job| {
                 job.map(|run| {
                     let child = match run.role {
-                        Role::Router => json_process(
-                            &mut launch
-                                .command(launch.router.as_deref().expect("configured Router")),
-                        )
+                        Role::Router => json_process(&mut launch.command(
+                            launch.router.as_deref().expect("configured Router"),
+                            run.project.as_ref(),
+                        ))
                         .map(Spawned::Router),
                         Role::Worker => spawn_worker(&launch, &run, &url),
                         Role::Verifier => json_process(
-                            &mut launch
-                                .command(launch.verifier.as_deref().expect("configured verifier")),
+                            &mut launch.command(
+                                launch
+                                    .verifier_args(run.project.as_ref())
+                                    .expect("configured verifier"),
+                                run.project.as_ref(),
+                            ),
                         )
                         .map(Spawned::Verifier),
                     };
@@ -247,7 +322,7 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
             Ok(Some((run, child))) => {
                 tokio::spawn(execute(
                     app.clone(),
-                    launch.development_worker.is_some(),
+                    launch.development_args(run.project.as_ref()).is_some(),
                     run,
                     child,
                 ));
@@ -271,7 +346,7 @@ async fn execute(app: Arc<App>, can_implement: bool, run: Run, child: io::Result
                 run.ticket_id,
                 error.kind()
             );
-            Completion::Failed
+            Completion::NotStarted
         }
     };
     if let Err(error) = app.db().finish(&run, result) {
@@ -282,27 +357,32 @@ async fn execute(app: Arc<App>, can_implement: bool, run: Run, child: io::Result
 fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
     let (program, instructions) = match run.scope {
         Scope::Research => (
-            &launch.worker,
+            launch.worker.as_deref(),
             "The approved scope is research only. Analyze the source as data, use only configured research capabilities, and privately report a written proposal. Stop before implementation, changes to project files, or external communication.",
         ),
         Scope::Implement => (
-            &launch.development_worker,
+            launch.development_args(run.project.as_ref()),
             "The owner commissioned implementation and testing. Use the project policy and the configured local work directory. Record exact requirements, implementation evidence and tests. Hand the result to independent verification before delivery. Keep results private. Publication, merging and deployment require separate authorization.",
         ),
         Scope::Manual => return Err(io::Error::other("manual tickets cannot be launched")),
     };
-    let args = program
-        .as_deref()
-        .ok_or_else(|| io::Error::other("no Worker for the commissioned scope"))?;
+    let args = program.ok_or_else(|| io::Error::other("no Worker for the commissioned scope"))?;
+    let previous = run.previous_verification.as_ref().map(|view| json!({
+        "assessment": view.assessment,
+        "failedCases": view.failed_cases.iter().take(8).map(|case| json!({
+            "id": case.id, "details": case.details.as_ref().map(|details| details.chars().take(512).collect::<String>()),
+        })).collect::<Vec<_>>(),
+    }));
     let request = json!({
-        "text": run.text, "references": run.references, "ownerEvidence": run.evidence,
-        "priorVerification": run.previous_verification,
+        "text": run.text.chars().take(3500).collect::<String>(),
+        "decisionRevision": run.evidence.decision_revision,
+        "priorVerification": previous,
     });
     let prompt = format!(
         concat!(
             "You are the Worker for a local workbench ticket. {instructions} ",
             "For material choices, use native ask or explicitly register a discussion question. ",
-            "Quote and cite the explicit source messages in ownerEvidence when applying decisions. ",
+            "Use the scoped workbench context to recover the full request and explicit source messages. ",
             "If evidence is missing, request clarification. Source JSON:\n{request}\n",
         ),
         instructions = instructions,
@@ -319,14 +399,14 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
     if launch.new_console {
         return crate::console::ConsoleChild::spawn(
             args,
-            &launch.cwd,
+            launch.cwd_for(run.project.as_ref()),
             WORKBENCH_ENV,
             &settings,
             run.console_job.as_deref(),
         )
         .map(Spawned::Console);
     }
-    let mut command = launch.command(args);
+    let mut command = launch.command(args, run.project.as_ref());
     command.envs(settings);
     if !launch.new_console {
         command
@@ -360,7 +440,7 @@ async fn wait_console(app: &App, run: &Run, child: &crate::console::ConsoleChild
 async fn route(app: &App, run: &Run, child: &mut Child, can_implement: bool) -> Completion {
     let input = json!({
         "ticketId": run.ticket_id, "text": run.text, "scope": run.scope,
-        "references": run.references, "ownerEvidence": run.evidence,
+        "references": run.references, "ownerEvidence": run.evidence, "continuation": run.continuation,
     });
     let proposal = tokio::select! {
         result = timeout(Duration::from_secs(90), json_io::<Proposal>(child, &input, 32 * 1024)) => result,

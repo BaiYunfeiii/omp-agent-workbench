@@ -20,6 +20,12 @@ type Binding = Identity & { context: ExtensionContext; questions: Map<string, Qu
 type Pending = { binding: Binding; question: Question; reported: Promise<void> };
 type AssignedQuestion = { id: string; version: number; summary: string; kind: Kind; nodeId?: string | null };
 
+class GatewayRejection extends Error {
+  constructor(readonly status: number) {
+    super(`工作台未接受请求（HTTP ${status}）`);
+  }
+}
+
 export default function workbench(pi: ExtensionAPI) {
   const managed = process.env.OMP_WORKBENCH_RUN;
   const implementation = Boolean(managed && process.env.OMP_WORKBENCH_SCOPE === "implement");
@@ -30,6 +36,7 @@ export default function workbench(pi: ExtensionAPI) {
   const activationKey = randomUUID();
   const pending = new Map<string, Pending>();
   const pendingDispatches = new Map<string, string>();
+  let pendingContinuation: { key: string; body: object } | undefined;
   let current: Binding | undefined;
   let mailbox: ReturnType<typeof Bun.serve> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -56,7 +63,7 @@ export default function workbench(pi: ExtensionAPI) {
       signal: AbortSignal.timeout(1500),
     });
     const response = retryTransport ? await request().catch(() => request()) : await request();
-    if (!response.ok) throw new Error(`工作台未接受请求（HTTP ${response.status}）`);
+    if (!response.ok) throw new GatewayRejection(response.status);
     return response;
   }
 
@@ -282,13 +289,15 @@ export default function workbench(pi: ExtensionAPI) {
       assets: pi.zod.string().min(1).max(512),
       suite: pi.zod.string().min(1).max(512),
       decisionRevision: pi.zod.number().int().nonnegative(),
+      waitForDeployment: pi.zod.boolean().optional(),
     }),
     defaultInactive: true,
     approval: "write",
-    async execute(_id, basis, _signal, _update, ctx) {
+    async execute(_id, request, _signal, _update, ctx) {
       const binding = getBinding(ctx);
       if (!implementation || !binding) throw new Error("仅已授权的实施 Worker 可以交接独立验证");
-      await post("verification", { ...sessionRef(binding), basis }, true);
+      const { waitForDeployment, ...basis } = request;
+      await post("verification", { ...sessionRef(binding), basis, waitForDeployment }, true);
       handedOff = binding;
       return { content: [{ type: "text", text: "已交接独立验证。请结束本轮执行，Gateway 会在会话退场后接续。" }] };
     },
@@ -308,7 +317,7 @@ export default function workbench(pi: ExtensionAPI) {
           const [, hold, scope, text] = parsed;
           const eventId = pendingDispatches.get(argument) ?? randomUUID();
           pendingDispatches.set(argument, eventId);
-          const response = await send("/v2/owner/inbox", { eventId, kind: "request", text, scope, paused: Boolean(hold) });
+          const response = await send("/v2/owner/inbox", { eventId, kind: "request", text, scope, paused: Boolean(hold), cwd: ctx.cwd });
           const receipt = await response.json();
           if (typeof receipt.ticketId !== "string" || typeof receipt.receiptId !== "string") {
             throw new Error("尚未确认工单回执，重试同一条命令可保留投递编号");
@@ -331,6 +340,26 @@ export default function workbench(pi: ExtensionAPI) {
           return;
         }
         const binding = getBinding(ctx);
+        if (action === "continue" && argument && binding) {
+          if (managed) throw new Error("使用本人的可信手开会话明确续办");
+          const key = `${binding.ticketId}:${binding.sessionId}:${argument}`;
+          if (pendingContinuation?.key !== key) {
+            const context = await (await post("context", sessionRef(binding))).json();
+            pendingContinuation = { key, body: {
+              ...sessionRef(binding), eventId: randomUUID(), text: argument,
+              revision: context.ticketRevision, decisionRevision: context.decisionRevision,
+            } };
+          }
+          try {
+            await post("continue", pendingContinuation.body, true);
+          } catch (error) {
+            if (error instanceof GatewayRejection && error.status < 500) pendingContinuation = undefined;
+            throw error;
+          }
+          pendingContinuation = undefined;
+          ctx.ui.notify("已续办原委托", "info");
+          return;
+        }
         if (action === "decide" && parts.length === 1 && binding) {
           if (managed) throw new Error("只能从本人的可信手开会话登记生效决定");
           const source = ctx.sessionManager.getBranch().findLast(entry =>
@@ -374,7 +403,7 @@ export default function workbench(pi: ExtensionAPI) {
           if (getBinding(ctx) === binding) pi.sendUserMessage(summary);
           return;
         }
-        ctx.ui.notify("用法 /workbench new <委托>、dispatch [hold] <research|implement> <委托>、link <工单>、decide <主题>、question <讨论>、pending、resolve <问题 ID> <版本> <本人答复>", "info");
+        ctx.ui.notify("用法 /workbench new <委托>、dispatch [hold] <research|implement> <委托>、link <工单>、decide <主题>、continue <补充>、question <讨论>、pending、resolve <问题 ID> <版本> <本人答复>", "info");
       } catch (error) {
         notifyError(ctx, error);
       }
@@ -386,7 +415,12 @@ export default function workbench(pi: ExtensionAPI) {
     try {
       const binding = await bind(ctx, { ticketId: ticket });
       const prompt = process.env.OMP_WORKBENCH_PROMPT;
-      if (prompt && getBinding(ctx) === binding) pi.sendUserMessage(prompt);
+      if (prompt && getBinding(ctx) === binding) {
+        const evidence = await post("context", sessionRef(binding)).then(response => response.json()).catch(() => undefined);
+        if (getBinding(ctx) === binding) {
+          pi.sendUserMessage(evidence ? `${prompt}\nScoped ticket context:\n${JSON.stringify(evidence)}` : prompt);
+        }
+      }
     } catch (error) {
       notifyError(ctx, error);
       ctx.shutdown();
