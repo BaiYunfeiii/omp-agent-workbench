@@ -81,6 +81,8 @@
 
 **实施与复核。** 首轮用 SQLite 单写入者、回环 HTTP 快照和看板轮询。Windows 受管 Worker 持有独立原生控制台。唤起经会话自身核验问题绑定，隐藏或无法确认的窗口提供手动回到原会话的提示。待查运行保留名额，避免自动重放。已实现接口与证据见[本机联测](releases/increment-1.md)，交付条件见[新版验收](verification.md#新版协作验收)。
 
+Gateway 重启后，原生会话在线状态须重新核实。仍存活的手开会话可以用原实例的心跳恢复，显式离线记录继续使旧心跳无效。看板在断连或收到不兼容快照时保留已有内容并禁用操作，重连后按当前会话和问题版本恢复定位。
+
 #### SQLite schema 迁移
 
 Gateway 启动时运行嵌入二进制的 Refinery 迁移。在 [gateway/migrations](../gateway/migrations/) 追加 `V2__描述.sql` 等版本化脚本，由启动器管理事务。已经使用的脚本需要保留原文件和内容，后续更正通过新脚本完成。Git 为这些 SQL 固定 LF，避免同一提交在不同系统下得到不同校验和。Refinery 在 `refinery_schema_history` 记录版本、名称、时间和校验和。[Refinery 文档](https://docs.rs/crate/refinery/0.10.0)

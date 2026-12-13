@@ -228,7 +228,7 @@ impl Store {
              WHERE state NOT IN ('stopped','delivered') AND id IN
                 (SELECT ticket_id FROM runs WHERE state='active');
              UPDATE runs SET state='unknown' WHERE state='active';
-             UPDATE sessions SET seen=0;",
+             UPDATE sessions SET seen=0 WHERE seen>0;",
         )?;
         tx.commit()?;
         Ok(Self {

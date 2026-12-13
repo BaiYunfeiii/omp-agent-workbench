@@ -105,6 +105,7 @@ struct Board {
     client: Option<Client>,
     snapshot: Option<Snapshot>,
     sync: SyncState,
+    connection_epoch: u64,
     last_sync: Option<String>,
     tags: Vec<String>,
     selected: Option<String>,
@@ -130,6 +131,7 @@ impl Board {
             client,
             snapshot: None,
             sync,
+            connection_epoch: 0,
             last_sync: None,
             tags: Vec::new(),
             selected: None,
@@ -180,6 +182,10 @@ impl Board {
                 }
             }
             Err(problem) => {
+                if !matches!(self.sync, SyncState::Unavailable(_)) {
+                    self.connection_epoch += 1;
+                    self.notice = None;
+                }
                 self.sync = SyncState::Unavailable(problem);
                 self.confirm_stop = false;
                 false
@@ -244,13 +250,28 @@ impl Board {
         self.confirm_stop = false;
         self.notice = None;
         self.pending = Some(action.clone());
+        let epoch = self.connection_epoch;
         let executor = cx.background_executor().clone();
         self.action_task = Some(cx.spawn(async move |board, cx| {
-            let ticket = action.ticket().to_owned();
-            let result = executor.spawn(async move { client.act(&action) }).await;
+            let request = action.clone();
+            let result = executor.spawn(async move { client.act(&request) }).await;
             let _ = board.update(cx, |board, cx| {
                 board.pending = None;
-                if board.selected.as_deref() == Some(&ticket) {
+                if epoch != board.connection_epoch {
+                    cx.notify();
+                    return;
+                }
+                if board.selected.as_deref() == Some(action.ticket()) {
+                    let target_changed = matches!(action, Action::Open { .. })
+                        && !board
+                            .tickets()
+                            .iter()
+                            .any(|ticket| action.available_for(ticket));
+                    let result = if target_changed && result.is_ok() {
+                        Err(Problem::Stale)
+                    } else {
+                        result
+                    };
                     board.notice = Some(match result {
                         Ok(ActionResult::Attached) => {
                             ("已定位原生会话，请在 OMP 中答复".into(), false)
@@ -499,6 +520,8 @@ impl Board {
             && action.available_for(ticket);
         let label = if self.pending.as_ref() == Some(&action) {
             "正在定位"
+        } else if !session.active {
+            "会话未连接"
         } else {
             "去原生会话"
         };

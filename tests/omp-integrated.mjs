@@ -11,6 +11,7 @@ const binary = gatewayArg
   : join(repo, "gateway", "target", "debug", "omp-workbench-gateway.exe");
 const boardArg = process.argv.find(argument => argument.startsWith("--board-fixture="));
 const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
+const restartManual = process.argv.includes("--restart-manual");
 const extension = join(repo, "omp", "workbench.ts");
 const control = "fixture-control-token-2026-only";
 const source = "fixture-ingress-token-2026-only";
@@ -130,23 +131,15 @@ await withTerminals(import.meta.path, root => {
       "--tools", "ask,workbench_report", "--no-lsp", "--extension", extension],
     activation,
   }));
-  const gateway = Bun.spawn([binary], { cwd, env: { ...process.env,
-    OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: "0",
+  const startGateway = (port = "0") => Bun.spawn([binary], { cwd, env: { ...process.env,
+    OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: port,
     OMP_WORKBENCH_LIMIT: "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
     ...routerEnv,
   }, stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+  let gateway = startGateway();
   let receive, first;
   try {
-    const reader = gateway.stdout.getReader();
-    const decoder = new TextDecoder();
-    let greeting = "";
-    while (!greeting.includes("\n")) {
-      const next = await reader.read();
-      if (next.done) throw new Error(`Gateway exited before listening: ${greeting}`);
-      greeting += decoder.decode(next.value, { stream: true });
-    }
-    const address = /OMP_WORKBENCH_URL=(http:\/\/127\.0\.0\.1:\d+)/.exec(greeting)?.[1];
-    assert.ok(address, greeting);
+    const address = await gatewayAddress(gateway);
     receive = async (path, body, token = control) => {
       const result = await fetch(`${address}${path}`, { method: body === undefined ? "GET" : "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -156,7 +149,7 @@ await withTerminals(import.meta.path, root => {
       return { status: result.status, body: value ? JSON.parse(value) : undefined };
     };
     const snapshot = async () => (await receive("/v2/snapshot")).body;
-    if (!boardFixture && !process.argv.includes("--manual-only")) {
+    if (!boardFixture && !restartManual && !process.argv.includes("--manual-only")) {
       const ingress = { eventId: "fixture-router-01", kind: "request", text: "调研合成订单取消期限", tags: ["合成"] };
       const accepted = await receive("/v2/inbox", ingress, source);
       assert.equal(accepted.status, 202);
@@ -229,6 +222,20 @@ await withTerminals(import.meta.path, root => {
     const question = questions.questions.find(item => item.summary === "合成问题一");
     const ref = { sessionId: a.initial.id, version: question.version };
     const openPath = `/v2/questions/${question.id}/open`;
+    if (restartManual) {
+      const before = (await snapshot()).tickets.find(item => item.id === manual.id);
+      gateway.kill();
+      await gateway.exited;
+      gateway = startGateway(new URL(address).port);
+      assert.equal(await gatewayAddress(gateway), address);
+      const recovered = await until(async () => {
+        const ticket = (await snapshot()).tickets.find(item => item.id === manual.id);
+        return ticket?.sessions.length === 2 && ticket.sessions.every(session => session.active) && ticket;
+      }, () => snapshot());
+      assert.deepEqual(recovered.sessions, before.sessions);
+      assert.equal((await snapshot()).tickets.length, 1);
+      console.log("PASS Gateway restart restores the same two native OMP TUI bindings through heartbeat");
+    }
     const beforeTransfer = await Promise.all([receive(openPath, ref), receive(openPath, ref)]);
     for (const result of beforeTransfer) {
       assert.equal(result.status, 200);
@@ -278,6 +285,26 @@ await withTerminals(import.meta.path, root => {
   if (boardFixture) writeFileSync(join(boardFixture, "failure.txt"), String(error));
   throw error;
 });
+
+async function gatewayAddress(gateway) {
+  const reader = gateway.stdout.getReader();
+  const timer = setTimeout(() => { void reader.cancel().catch(() => {}); }, 10_000);
+  const decoder = new TextDecoder();
+  let greeting = "";
+  try {
+    while (!greeting.includes("\n")) {
+      const next = await reader.read();
+      if (next.done) break;
+      greeting += decoder.decode(next.value, { stream: true });
+    }
+    const address = /OMP_WORKBENCH_URL=(http:\/\/127\.0\.0\.1:\d+)/.exec(greeting)?.[1];
+    assert.ok(address, `Gateway did not report its address: ${greeting}`);
+    return address;
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
+}
 
 async function until(check, context, attempts = 180) {
   for (let attempt = 0; attempt < attempts; attempt++) {

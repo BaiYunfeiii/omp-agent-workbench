@@ -127,18 +127,18 @@ class GatewayE2E(unittest.TestCase):
     def set_policy(self, action):
         (self.directory / "policy.txt").write_text(action, encoding="utf-8")
 
-    def start_gateway(self, launch=False, gateway=None):
-        self.spawn_gateway(launch, gateway)
+    def start_gateway(self, launch=False, gateway=None, *, port=0):
+        self.spawn_gateway(launch, gateway, port=port)
         self.url = self.wait_for("Gateway startup address", self.startup_address)
 
-    def spawn_gateway(self, launch=False, gateway=None):
+    def spawn_gateway(self, launch=False, gateway=None, *, port=0):
         self.startups += 1
         self.log = self.directory / f"gateway-{self.startups}.log"
         env = {key: value for key, value in os.environ.items() if key.upper() in {
             "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP",
         }}
         env.update({
-            "OMP_WORKBENCH_PORT": "0",
+            "OMP_WORKBENCH_PORT": str(port),
             "OMP_WORKBENCH_DB": str(self.db_path),
             "OMP_WORKBENCH_TOKEN": self.control,
             "OMP_WORKBENCH_SOURCE_TOKEN": self.source,
@@ -658,6 +658,26 @@ class GatewayE2E(unittest.TestCase):
         self.wait_for("out-of-scope Router proposal to be refused", lambda: self.ticket(invalid_id)["state"] == "failed")
         self.assertEqual(self.observations("router")[-1]["action"], "implement")
         self.assertEqual(len(self.observations("worker")), 1)
+
+    def test_gateway_restart_only_restores_live_manual_heartbeats(self):
+        self.start_gateway()
+        live = self.bind()
+        detached = self.bind(ticket_id=live["ticketId"])
+        self.ok(self.report(detached, "inactive"))
+        sessions = self.by_session(live["ticketId"])
+        self.assertTrue(sessions[live["sessionId"]]["active"])
+        self.assertFalse(sessions[detached["sessionId"]]["active"])
+
+        self.kill_gateway()
+        self.start_gateway()
+        sessions = self.by_session(live["ticketId"])
+        self.assertTrue(all(not session["active"] for session in sessions.values()))
+        self.ok(self.report(live, "heartbeat"))
+        stale = self.report(detached, "heartbeat")
+        self.assertEqual(stale.status, 409, stale.body)
+        sessions = self.by_session(live["ticketId"])
+        self.assertTrue(sessions[live["sessionId"]]["active"])
+        self.assertFalse(sessions[detached["sessionId"]]["active"])
 
     def test_gateway_restart_preserves_unknown_without_relaunch(self):
         self.set_policy("research")

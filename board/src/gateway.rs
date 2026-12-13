@@ -118,9 +118,10 @@ impl Action {
                 version,
                 ..
             } => {
-                ticket.state != "stopped"
+                ticket.can_stop()
                     && ticket.sessions.iter().any(|entry| {
-                        entry.id == *session
+                        entry.active
+                            && entry.id == *session
                             && entry.questions.iter().any(|candidate| {
                                 candidate.id == *question && candidate.version == *version
                             })
@@ -387,6 +388,18 @@ mod tests {
         assert_eq!(stopped.lane(), 1);
         assert_eq!(stopped.questions().count(), 2);
         assert!(!open("s1", "q1", 1).available_for(&stopped));
+        let mut disconnected = ticket.clone();
+        disconnected.sessions[0].active = false;
+        assert_eq!(disconnected.questions().count(), 2);
+        assert!(!open("s1", "q1", 1).available_for(&disconnected));
+        assert!(
+            Action::Stop {
+                ticket: disconnected.id.clone()
+            }
+            .available_for(&disconnected)
+        );
+        disconnected.sessions[0].active = true;
+        assert!(open("s1", "q1", 1).available_for(&disconnected));
         let clarify = Ticket {
             state: "clarify".into(),
             sessions: vec![],

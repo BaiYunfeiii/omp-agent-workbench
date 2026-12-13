@@ -110,7 +110,10 @@ export default function workbench(pi: ExtensionAPI) {
             (supplied.nodeId != null && supplied.nodeId !== question.nodeId) || !hasNode(binding.context, question)) {
           return Response.json({ status: "unavailable", reason: "当前分支已没有这个问题版本" });
         }
-        return Response.json(activateConsole());
+        const target = question;
+        return Response.json(await activateConsole(() =>
+          getBinding(binding.context) === binding && binding.questions.get(target.questionId) === target &&
+          hasNode(binding.context, target)));
       },
     });
     return `${mailbox.port}:${activationKey}`;

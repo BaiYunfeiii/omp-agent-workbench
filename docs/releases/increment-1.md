@@ -83,6 +83,7 @@ cargo test --locked --manifest-path board/Cargo.toml
 npm install --prefix .runtime --no-save --package-lock=false @oh-my-pi/pi-coding-agent@19.2.1 bun@1.4.4
 .runtime/node_modules/bun/bin/bun.exe tests/omp-native.mjs .runtime/node_modules
 .runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules
+.runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --restart-manual
 .runtime/node_modules/bun/bin/bun.exe tests/omp-approval-stop.mjs .runtime/node_modules
 ~~~
 
@@ -90,14 +91,17 @@ npm install --prefix .runtime --no-save --package-lock=false @oh-my-pi/pi-coding
 
 | 实测 | 结果 |
 | --- | --- |
-| Gateway 黑盒，11 项通过 | 并发重投只入一单，凭据相互隔离。A 执行与 B 等待分别保留。双击只发一次激活。旧会话和错节点无法处理交接后的问题。满额时继续收件、查询和叫停。强退 Gateway 后保留未答与未知名额。新增 Refinery 验证覆盖用上一版 Gateway 建库后保留回执和去重，新库重复启动、拒绝未知 schema 和错误迁移历史。Rust 单测确认升级失败时基线登记和 schema 修改一起回滚 |
-| 真实 GPUI + 真实 Gateway | Windows 私有桌面验证关窗收件、重开、同目录双会话详情、双击本机入口、界面叫停后旧题保留且入口禁用、断线保留快照并禁用操作。激活目标由合成适配器记录 |
+| Gateway 黑盒，12 项通过 | 并发重投只入一单，凭据相互隔离。A 执行与 B 等待分别保留。双击只发一次激活。旧会话和错节点无法处理交接后的问题。满额时继续收件、查询和叫停。强退 Gateway 后保留未答与未知名额。手开会话显式停用后，旧实例心跳在重启后仍返回 409。Refinery 验证覆盖实际旧版数据库接管、重复启动、拒绝未知 schema 和错误迁移历史。Rust 单测确认升级失败时基线登记和 schema 修改一起回滚 |
+| 真实 GPUI + 真实 Gateway | Windows 私有桌面验证关窗收件、重开、同目录双会话详情、双击本机入口与界面叫停。同一窗口断线后保留所选工单及待答，遇不兼容协议时禁用操作，夹具未收到控制请求。Gateway 在相同地址恢复后，等待会话验证在线才恢复定位。B 重新绑定后只启用 B 的入口，正确发送当前实例、问题和版本，重投未重新派工。激活目标由合成适配器记录 |
 | 真实 GPUI + 真实 Gateway + OMP ConPTY | 同目录 A 有两题，B 有一题。点击 B 后，原生 OMP 入口只收到 B 的准确问题、会话和版本，核对后提示手切窗口。三个问题都保留，两个原生会话仍可使用 |
 | 真实 Gateway + OMP | 同一合成原文在修改 Router 的隔离 AGENTS 前后得到调研与澄清两种处置。受管 Worker 在原生 TUI 提问，实际切到经典控制台前台，并在名额为 1 时被叫停。两个同目录手开 ConPTY 验证旧版本 409、B 接收交接并回答、A 原生提交表单后继续且另一讨论仍保留。手开 ConPTY 核验成功后提示手切 |
+| Gateway 重启 + 两个真实手开 TUI | 原生 TUI 保持运行。Gateway 在同一地址重启后，两会话通过原实例的心跳自动恢复在线，保留工单、问题及版本。之后直接在原窗口验证了交接、版本检查和原生作答 |
 | 原生能力对照 | 普通与受管 OMP 均加载合成 Skill，能查回相同的 Mnemopi 记忆，原生工具清单及写入审批拒绝一致。另验带默认值的原生表单超时不确认业务决定。两组均用同一隔离配置和脚本模型 |
 | 原生审批期间叫停 | 真实受管 OMP 的写入审批占用唯一名额，Gateway 仍可收件、重投去重和查询。叫停后，独立进程句柄确认后续 Router 发出模型请求时原 Worker 已退出。待批项保留在停止历史，合成写入未发生 |
 
-GPUI 实际点击已到达正确的原生 ConPTY 会话。经典控制台切到前台仍由 Gateway 接口单独验证，GPUI 到经典控制台前台的整链结果待工作机验证。当前叫停针对 Gateway 持有的进程，派生进程和已发起工具动作需核对现场。已有讨论与原生表单合并提醒待复验。
+GPUI 实际点击已到达正确的原生 ConPTY 会话。经典控制台切到前台仍由 Gateway 接口单独验证，GPUI 到经典控制台前台的整链结果待工作机验证。当前叫停针对 Gateway 持有的进程，派生进程和已发起工具动作需核对现场。已有讨论与原生表单合并提醒、断线期间完成的原生表单或审批状态同步待复验。
+
+经典控制台在恢复或置前请求后，会短时观察同一原生窗口是否已恢复并处于前台。返回成功前再次核对原待答所在分支。Windows 的跨线程前台切换可异步完成，隐藏 ConPTY 保留手切提示。[Windows 前台切换说明](https://devblogs.microsoft.com/oldnewthing/20161118-00/?p=94745) · [ConPTY 的 GetConsoleWindow 行为](https://learn.microsoft.com/en-us/windows/console/getconsolewindow)
 
 ## 本轮取舍
 

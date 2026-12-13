@@ -7,11 +7,14 @@ production activation helper with a loopback fixture model.
 """
 
 import argparse
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 import time
 from unittest.mock import patch
 from uuid import uuid4
@@ -19,7 +22,7 @@ from ctypes import wintypes
 
 from PIL import Image
 
-from gateway_e2e import GatewayE2E
+from gateway_e2e import GatewayE2E, request
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +36,7 @@ POST = desktop.api(
 CAPTURES = ROOT / ".runtime" / "board-window-evidence"
 TEAL = (8, 121, 105)
 AMBER = (145, 72, 10)
+DISABLED = (240, 242, 244)
 
 
 def click(hwnd, x, y, dpi):
@@ -167,20 +171,120 @@ def run_window_test(test, executable):
             close(job, hwnd)
 
 
-def run_offline_test(test, executable):
-    prepare_ticket(test)
+@contextmanager
+def incompatible_peer(port):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.command, self.path))
+            body = b'{"protocol":999,"tickets":[]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            requests.append((self.command, self.path))
+            self.send_response(409)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", port), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def wait_for_controls(hwnd, name, dpi, enabled, disabled):
+    path = CAPTURES / (name + ".png")
+
+    def check():
+        if desktop.screenshot(hwnd, path) == "saved":
+            live = filled_rows(path, 1030, dpi, TEAL)
+            muted = filled_rows(path, 1030, dpi, DISABLED)
+            if (len(live), len(muted)) == (enabled, disabled):
+                return live, muted
+        time.sleep(0.15)
+
+    result = desktop.wait_for(check, f"{name}: {enabled} enabled and {disabled} disabled controls")
+    print(f"Captured {name}", flush=True)
+    return result
+
+
+def run_reconnect_test(test, executable):
+    ticket, first, second = prepare_ticket(test)
+    previous = test.ticket(ticket)
+    original_router = test.observations("router")
+    assert len(original_router) == 1
+    original_sessions = test.by_session(ticket)
+    address = test.url
+    port = int(address.rsplit(":", 1)[1])
     env = board_env(test.url, test.control)
     with patch.dict(os.environ, env, clear=True), desktop.desktop() as (name, desk):
         with desktop.launch(name, [executable], test.directory, False) as (job, pid, _):
             hwnd = desktop.wait_for(lambda: desktop.first_window(desk, pid), "production GPUI window")
-            dpi = desktop.fit(hwnd, "gpui")["dpi"]
+            geometry = desktop.fit(hwnd, "gpui")
+            assert geometry["matched"], geometry
+            dpi = geometry["dpi"]
             time.sleep(2)
             click(hwnd, 120, 148, dpi)
-            time.sleep(0.5)
-            assert len(filled_rows(capture(hwnd, "connected"), 1030, dpi, TEAL)) == 3
+            wait_for_controls(hwnd, "connected", dpi, enabled=3, disabled=0)
             test.kill_gateway()
-            time.sleep(5)
-            assert not filled_rows(capture(hwnd, "offline"), 1030, dpi, TEAL)
+            wait_for_controls(hwnd, "offline", dpi, enabled=0, disabled=4)
+
+            # The incompatible peer poisons the snapshot with an empty board.
+            # Its request log observes control attempts even if the UI masks them.
+            with incompatible_peer(port) as requests:
+                desktop.wait_for(lambda: len(requests) >= 2, "incompatible snapshots")
+                _, disabled = wait_for_controls(hwnd, "incompatible", dpi, enabled=0, disabled=4)
+                with Image.open(CAPTURES / "offline.png") as offline, Image.open(CAPTURES / "incompatible.png") as incompatible:
+                    status_area = (offline.width // 2, 0, offline.width, round(56 * dpi / 96))
+                    assert offline.crop(status_area).tobytes() != incompatible.crop(status_area).tobytes()
+                click(hwnd, 1030, disabled[2], dpi)
+                click(hwnd, 1030, disabled[3], dpi)
+                click(hwnd, 1030, disabled[3], dpi)
+                number = len(requests)
+                desktop.wait_for(lambda: len(requests) > number, "another incompatible poll")
+                assert set(requests) == {("GET", "/v2/snapshot")}, requests
+
+            test.start_gateway(launch=True, port=port)
+            assert test.url == address
+            restored = test.by_session(ticket)
+            assert set(restored) == {first["sessionId"], second["sessionId"]}
+            for session_id, session in restored.items():
+                assert session["questions"] == original_sessions[session_id]["questions"]
+                assert not session["active"]
+            wait_for_controls(hwnd, "reconnected", dpi, enabled=0, disabled=3)
+            replay = test.inbox("board-delivery", previous["text"])
+            assert replay.status == 200 and replay.body["ticketId"] == ticket
+            assert len(test.snapshot()) == 1
+
+            rebound = {**second, "instanceId": str(uuid4())}
+            test.ok(request(test.url, "/v2/session/bind", test.control, {
+                **rebound, "cwd": str(test.project), "sessionFile": str(test.project / "B.jsonl"),
+                "activation": "synthetic window B rebound",
+            }))
+            enabled, _ = wait_for_controls(hwnd, "rebound-details", dpi, enabled=1, disabled=2)
+            click(hwnd, 1030, enabled[0], dpi)
+            activations = test.wait_for("activation after Gateway restart", lambda: test.observations("activate"))
+            assert len(activations) == 1, activations
+            target = activations[0]
+            question, = restored[second["sessionId"]]["questions"]
+            assert target["sessionId"] == rebound["sessionId"], target
+            assert target["instanceId"] == rebound["instanceId"], target
+            assert target["questionId"] == question["id"] and target["version"] == question["version"], target
+            assert target["activation"] == "synthetic window B rebound", target
+            assert test.observations("router") == original_router
+            assert not test.observations("worker")
+            expected_question_counts(test, ticket, first, second)
             close(job, hwnd)
 
 
@@ -276,7 +380,7 @@ def main():
     if args.native:
         run_native_test(args)
         return
-    for exercise in (run_window_test, run_offline_test):
+    for exercise in (run_window_test, run_reconnect_test):
         test = GatewayE2E()
         test.gateway = args.gateway.resolve()
         test.setUp()
@@ -284,7 +388,7 @@ def main():
             exercise(test, args.board.resolve())
         finally:
             test.doCleanups()
-    print("Board close/reopen, exact double-click, stop and offline rendering passed")
+    print("Board close/reopen, exact double-click, stop, incompatible protocol and in-place Gateway reconnect passed")
 
 
 if __name__ == "__main__":
