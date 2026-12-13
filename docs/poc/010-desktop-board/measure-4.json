@@ -1,0 +1,856 @@
+{
+  "windows_build": 26300,
+  "target_dip": [
+    1366,
+    768
+  ],
+  "sha256": {
+    "gpui": "065086e7d0b39a2fbd243399e5398147663111594605fb4b671b7806718306bd",
+    "react": "e713726c2ea603478dff2337a161ecb338718a38ba1a7ec86378b090385e8520"
+  },
+  "desktop": "isolated, never switched to input",
+  "chrome_profile": "fresh per run",
+  "cpu": "job kernel + user, 100% = one logical core",
+  "memory": "median of job process sums, shared pages can repeat in WS",
+  "gpu": {
+    "available": true,
+    "metric": "PDH GPU Engine, busiest engine interval mean across job PIDs"
+  },
+  "timing": "HWND visible and title sequence proxies, not presentation",
+  "runs": [
+    {
+      "round": 1,
+      "app": "gpui",
+      "visible_ms": 483.18,
+      "initial_client_px": [
+        2640,
+        1500
+      ],
+      "ready_ms": 498.98,
+      "geometry": {
+        "rect": "client",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1536
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.005,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 233.23,
+        "ws_sum_mib": 72.41,
+        "cpu_ms": 31.25,
+        "cpu_pct_one_core": 1.04,
+        "gpu": {
+          "busiest_engine_pct": 0.0345,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.006
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          9
+        ],
+        "seconds": 4.002,
+        "samples": 17,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 152.03,
+        "ws_sum_mib": 72.45,
+        "cpu_ms": 31.25,
+        "cpu_pct_one_core": 0.781,
+        "gpu": {
+          "busiest_engine_pct": 0.143,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 4.003
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.005,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 150.67,
+        "ws_sum_mib": 71.11,
+        "cpu_ms": 15.62,
+        "cpu_pct_one_core": 0.52,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.006
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 10.13,
+      "restore_visible_seq": 15,
+      "restore_ready_ms": 10.17,
+      "restore_ready_seq": 15
+    },
+    {
+      "round": 1,
+      "app": "react",
+      "visible_ms": 330.81,
+      "initial_client_px": [
+        2706,
+        1523
+      ],
+      "ready_ms": 935.28,
+      "geometry": {
+        "rect": "renderer",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1593
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.014,
+        "samples": 13,
+        "processes": [
+          7,
+          11
+        ],
+        "private_mib": 392.7,
+        "ws_sum_mib": 454.04,
+        "cpu_ms": 812.5,
+        "cpu_pct_one_core": 26.955,
+        "gpu": {
+          "busiest_engine_pct": 0.0207,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.016
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          9
+        ],
+        "seconds": 4.006,
+        "samples": 17,
+        "processes": [
+          10,
+          10
+        ],
+        "private_mib": 448.15,
+        "ws_sum_mib": 539.2,
+        "cpu_ms": 0.0,
+        "cpu_pct_one_core": 0.0,
+        "gpu": {
+          "busiest_engine_pct": 0.5202,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 4.007
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.0,
+        "samples": 13,
+        "processes": [
+          10,
+          10
+        ],
+        "private_mib": 416.37,
+        "ws_sum_mib": 539.84,
+        "cpu_ms": 46.88,
+        "cpu_pct_one_core": 1.562,
+        "gpu": {
+          "busiest_engine_pct": 0.1069,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.002
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 9.52,
+      "restore_visible_seq": 9,
+      "restore_ready_ms": 212.59,
+      "restore_ready_seq": 16
+    },
+    {
+      "round": 2,
+      "app": "react",
+      "visible_ms": 1283.89,
+      "initial_client_px": [
+        2706,
+        1523
+      ],
+      "ready_ms": 2224.45,
+      "geometry": {
+        "rect": "renderer",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1593
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.013,
+        "samples": 13,
+        "processes": [
+          7,
+          10
+        ],
+        "private_mib": 438.22,
+        "ws_sum_mib": 532.61,
+        "cpu_ms": 1125.0,
+        "cpu_pct_one_core": 37.333,
+        "gpu": {
+          "busiest_engine_pct": 0.1354,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.015
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          9
+        ],
+        "seconds": 4.003,
+        "samples": 17,
+        "processes": [
+          10,
+          10
+        ],
+        "private_mib": 445.46,
+        "ws_sum_mib": 540.72,
+        "cpu_ms": 281.25,
+        "cpu_pct_one_core": 7.025,
+        "gpu": {
+          "busiest_engine_pct": 0.4938,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 4.005
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.009,
+        "samples": 13,
+        "processes": [
+          10,
+          10
+        ],
+        "private_mib": 391.84,
+        "ws_sum_mib": 540.52,
+        "cpu_ms": 109.38,
+        "cpu_pct_one_core": 3.635,
+        "gpu": {
+          "busiest_engine_pct": 0.0963,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.011
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 10.58,
+      "restore_visible_seq": 9,
+      "restore_ready_ms": 212.66,
+      "restore_ready_seq": 16
+    },
+    {
+      "round": 2,
+      "app": "gpui",
+      "visible_ms": 515.41,
+      "initial_client_px": [
+        2640,
+        1500
+      ],
+      "ready_ms": 531.33,
+      "geometry": {
+        "rect": "client",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1536
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.01,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 234.09,
+        "ws_sum_mib": 72.65,
+        "cpu_ms": 15.62,
+        "cpu_pct_one_core": 0.519,
+        "gpu": {
+          "busiest_engine_pct": 0.0295,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.012
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          8
+        ],
+        "seconds": 4.006,
+        "samples": 17,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 153.45,
+        "ws_sum_mib": 72.67,
+        "cpu_ms": 93.75,
+        "cpu_pct_one_core": 2.34,
+        "gpu": {
+          "busiest_engine_pct": 0.1863,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 4.008
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.015,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 152.09,
+        "ws_sum_mib": 71.34,
+        "cpu_ms": 31.25,
+        "cpu_pct_one_core": 1.036,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.016
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 10.87,
+      "restore_visible_seq": 15,
+      "restore_ready_ms": 10.95,
+      "restore_ready_seq": 15
+    },
+    {
+      "round": 3,
+      "app": "gpui",
+      "visible_ms": 541.24,
+      "initial_client_px": [
+        2640,
+        1500
+      ],
+      "ready_ms": 556.42,
+      "geometry": {
+        "rect": "client",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1536
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.013,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 233.86,
+        "ws_sum_mib": 72.42,
+        "cpu_ms": 0.0,
+        "cpu_pct_one_core": 0.0,
+        "gpu": {
+          "busiest_engine_pct": 0.0326,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.014
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          9
+        ],
+        "seconds": 4.007,
+        "samples": 17,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 151.72,
+        "ws_sum_mib": 72.43,
+        "cpu_ms": 62.5,
+        "cpu_pct_one_core": 1.56,
+        "gpu": {
+          "busiest_engine_pct": 0.1434,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 4.008
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.007,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 150.36,
+        "ws_sum_mib": 71.09,
+        "cpu_ms": 46.88,
+        "cpu_pct_one_core": 1.559,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.009
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 10.77,
+      "restore_visible_seq": 15,
+      "restore_ready_ms": 10.81,
+      "restore_ready_seq": 15
+    },
+    {
+      "round": 3,
+      "app": "react",
+      "visible_ms": 420.56,
+      "initial_client_px": [
+        2706,
+        1523
+      ],
+      "ready_ms": 1096.65,
+      "geometry": {
+        "rect": "renderer",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1593
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.006,
+        "samples": 13,
+        "processes": [
+          7,
+          10
+        ],
+        "private_mib": 436.04,
+        "ws_sum_mib": 529.36,
+        "cpu_ms": 843.75,
+        "cpu_pct_one_core": 28.066,
+        "gpu": {
+          "busiest_engine_pct": 0.0572,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.008
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          9
+        ],
+        "seconds": 4.009,
+        "samples": 17,
+        "processes": [
+          10,
+          10
+        ],
+        "private_mib": 459.77,
+        "ws_sum_mib": 539.18,
+        "cpu_ms": 187.5,
+        "cpu_pct_one_core": 4.677,
+        "gpu": {
+          "busiest_engine_pct": 0.4847,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 4.01
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.01,
+        "samples": 13,
+        "processes": [
+          10,
+          10
+        ],
+        "private_mib": 416.06,
+        "ws_sum_mib": 540.01,
+        "cpu_ms": 78.12,
+        "cpu_pct_one_core": 2.595,
+        "gpu": {
+          "busiest_engine_pct": 0.0752,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.011
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 10.38,
+      "restore_visible_seq": 9,
+      "restore_ready_ms": 230.07,
+      "restore_ready_seq": 16
+    },
+    {
+      "round": 4,
+      "app": "react",
+      "visible_ms": 293.49,
+      "initial_client_px": [
+        2706,
+        1523
+      ],
+      "ready_ms": 649.37,
+      "geometry": {
+        "rect": "renderer",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1593
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.003,
+        "samples": 13,
+        "processes": [
+          7,
+          10
+        ],
+        "private_mib": 327.35,
+        "ws_sum_mib": 428.41,
+        "cpu_ms": 937.5,
+        "cpu_pct_one_core": 31.222,
+        "gpu": {
+          "busiest_engine_pct": 0.0362,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.004
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          9
+        ],
+        "seconds": 4.012,
+        "samples": 17,
+        "processes": [
+          10,
+          11
+        ],
+        "private_mib": 404.25,
+        "ws_sum_mib": 541.12,
+        "cpu_ms": 109.38,
+        "cpu_pct_one_core": 2.726,
+        "gpu": {
+          "busiest_engine_pct": 0.4933,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 4.013
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.007,
+        "samples": 13,
+        "processes": [
+          10,
+          10
+        ],
+        "private_mib": 399.08,
+        "ws_sum_mib": 544.11,
+        "cpu_ms": 31.25,
+        "cpu_pct_one_core": 1.039,
+        "gpu": {
+          "busiest_engine_pct": 0.0954,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 3.009
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 9.64,
+      "restore_visible_seq": 9,
+      "restore_ready_ms": 226.81,
+      "restore_ready_seq": 16,
+      "screenshot": "saved"
+    },
+    {
+      "round": 4,
+      "app": "gpui",
+      "visible_ms": 499.6,
+      "initial_client_px": [
+        2640,
+        1500
+      ],
+      "ready_ms": 515.58,
+      "geometry": {
+        "rect": "client",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1536
+        ],
+        "matched": true
+      },
+      "initial_marker": "OMPBENCH 0 W1366 H768 D2",
+      "idle": {
+        "seq": [
+          0,
+          0
+        ],
+        "seconds": 3.009,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 234.39,
+        "ws_sum_mib": 72.4,
+        "cpu_ms": 0.0,
+        "cpu_pct_one_core": 0.0,
+        "gpu": {
+          "busiest_engine_pct": 0.0323,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.01
+        }
+      },
+      "active": {
+        "seq": [
+          1,
+          9
+        ],
+        "seconds": 4.004,
+        "samples": 17,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 152.14,
+        "ws_sum_mib": 71.08,
+        "cpu_ms": 78.12,
+        "cpu_pct_one_core": 1.951,
+        "gpu": {
+          "busiest_engine_pct": 0.1529,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 4.006
+        }
+      },
+      "active_marker": "OMPBENCH 9 W1366 H768 D2",
+      "minimized": {
+        "seq": [
+          9,
+          9
+        ],
+        "seconds": 3.008,
+        "samples": 13,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 152.14,
+        "ws_sum_mib": 71.1,
+        "cpu_ms": 62.5,
+        "cpu_pct_one_core": 2.078,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 3.009
+        }
+      },
+      "restore_target_seq": 15,
+      "restore_visible_ms": 9.82,
+      "restore_visible_seq": 9,
+      "restore_ready_ms": 25.91,
+      "restore_ready_seq": 15,
+      "screenshot": "saved"
+    }
+  ]
+}

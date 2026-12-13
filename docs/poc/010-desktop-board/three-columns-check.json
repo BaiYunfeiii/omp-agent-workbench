@@ -1,0 +1,823 @@
+{
+  "geometry": {
+    "rect": "client",
+    "dpi": 192,
+    "target_px": [
+      2732,
+      1536
+    ],
+    "measured_px": [
+      2732,
+      1536
+    ],
+    "measured_dip": [
+      1366.0,
+      768.0
+    ],
+    "client_px": [
+      2732,
+      1536
+    ],
+    "matched": true
+  },
+  "steps": [
+    {
+      "action": "initial",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "parallel detail",
+      "click_dip": [
+        130,
+        200
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "inspect P3",
+      "click_dip": [
+        1020,
+        506
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 P3 0 0 5 5 5 P3"
+    },
+    {
+      "action": "return without answering P3",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 T03 P1+P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "inspect P4",
+      "click_dip": [
+        1020,
+        582
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 P4 0 0 5 5 5 P4"
+    },
+    {
+      "action": "return without answering P4",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 T03 P1+P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "inspect P2",
+      "click_dip": [
+        1006,
+        392
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 P2 0 0 5 5 5 P2"
+    },
+    {
+      "action": "return without answering P2",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 T03 P1+P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "enter P1",
+      "click_dip": [
+        1006,
+        316
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 P1 0 0 5 5 5 P1"
+    },
+    {
+      "action": "reply only to P1",
+      "click_dip": [
+        920,
+        538
+      ],
+      "title": "OMPCHECK 0 20 T03 P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "return to board, P2 pending",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "advance after partial reply",
+      "click_dip": [
+        1086,
+        28
+      ],
+      "title": "OMPCHECK 1 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "P2 remains through advance",
+      "click_dip": [
+        130,
+        200
+      ],
+      "title": "OMPCHECK 1 20 T03 P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "P2 is now first",
+      "click_dip": [
+        1006,
+        316
+      ],
+      "title": "OMPCHECK 1 20 T03 P2 P2 0 0 5 5 5 P2"
+    },
+    {
+      "action": "second reply moves card into progress",
+      "click_dip": [
+        920,
+        538
+      ],
+      "title": "OMPCHECK 1 20 T03 - - 0 0 4 5 5 -"
+    },
+    {
+      "action": "four cards needing attention",
+      "click_dip": null,
+      "title": "OMPCHECK 1 20 - - - 0 0 4 5 5 -"
+    },
+    {
+      "action": "open T03 from progress",
+      "click_dip": [
+        610,
+        200
+      ],
+      "title": "OMPCHECK 1 20 T03 - - 0 0 4 5 5 -"
+    },
+    {
+      "action": "close T03 in progress",
+      "click_dip": null,
+      "title": "OMPCHECK 1 20 - - - 0 0 4 5 5 -"
+    },
+    {
+      "action": "reset both replies",
+      "click_dip": [
+        1302,
+        28
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "reopen parallel",
+      "click_dip": [
+        130,
+        200
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "P2 first",
+      "click_dip": [
+        1006,
+        392
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 P2 0 0 5 5 5 P2"
+    },
+    {
+      "action": "P1 still needs a reply",
+      "click_dip": [
+        920,
+        538
+      ],
+      "title": "OMPCHECK 0 20 T03 P1 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "P1 second",
+      "click_dip": [
+        1006,
+        316
+      ],
+      "title": "OMPCHECK 0 20 T03 P1 P1 0 0 5 5 5 P1"
+    },
+    {
+      "action": "reverse order, no outstanding reply",
+      "click_dip": [
+        920,
+        538
+      ],
+      "title": "OMPCHECK 0 20 T03 - - 0 0 4 5 5 -"
+    },
+    {
+      "action": "reverse order back to board",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 4 5 5 -"
+    },
+    {
+      "action": "reset before tag checks",
+      "click_dip": [
+        1302,
+        28
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "ID-001",
+      "click_dip": [
+        76,
+        385
+      ],
+      "title": "OMPCHECK 0 3 - - - 0 0 1 0 1 -"
+    },
+    {
+      "action": "ID-001 + orders",
+      "click_dip": [
+        128,
+        259
+      ],
+      "title": "OMPCHECK 0 1 - - - 0 0 1 0 0 -"
+    },
+    {
+      "action": "open filtered T01",
+      "click_dip": [
+        130,
+        200
+      ],
+      "title": "OMPCHECK 0 1 T01 A - 0 0 1 0 0 A"
+    },
+    {
+      "action": "C prepared, A still owns Q2",
+      "click_dip": [
+        430,
+        529
+      ],
+      "title": "OMPCHECK 0 1 T01 A - 0 0 1 0 0 C"
+    },
+    {
+      "action": "B trial is readable",
+      "click_dip": [
+        431,
+        467
+      ],
+      "title": "OMPCHECK 0 1 T01 A - 0 0 1 0 0 B"
+    },
+    {
+      "action": "preview filtered A from B",
+      "click_dip": [
+        1018,
+        281
+      ],
+      "title": "OMPCHECK 0 1 T01 A A 0 0 1 0 0 A"
+    },
+    {
+      "action": "Escape returns to filtered details",
+      "click_dip": null,
+      "title": "OMPCHECK 0 1 T01 A - 0 0 1 0 0 A"
+    },
+    {
+      "action": "Escape preserves both filters",
+      "click_dip": null,
+      "title": "OMPCHECK 0 1 - - - 0 0 1 0 0 -"
+    },
+    {
+      "action": "clear",
+      "click_dip": [
+        145,
+        110
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "select ID-001 again",
+      "click_dip": [
+        76,
+        385
+      ],
+      "title": "OMPCHECK 0 3 - - - 0 0 1 0 1 -"
+    },
+    {
+      "action": "Escape clears filters",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open a single session",
+      "click_dip": [
+        130,
+        438
+      ],
+      "title": "OMPCHECK 0 20 T02 R - 0 0 5 5 5 R"
+    },
+    {
+      "action": "preview single R",
+      "click_dip": [
+        929,
+        303
+      ],
+      "title": "OMPCHECK 0 20 T02 R R 0 0 5 5 5 R"
+    },
+    {
+      "action": "single return to detail",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 T02 R - 0 0 5 5 5 R"
+    },
+    {
+      "action": "single close",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T11 waiting on MR",
+      "click_dip": [
+        600,
+        200
+      ],
+      "title": "OMPCHECK 0 20 T11 W - 0 0 5 5 5 W"
+    },
+    {
+      "action": "close T11",
+      "click_dip": [
+        150,
+        380
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "jump to end using middle scrollbar",
+      "click_dip": [
+        892,
+        726
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open last middle card",
+      "click_dip": [
+        600,
+        660
+      ],
+      "title": "OMPCHECK 0 20 T15 H - 0 0 5 5 5 H"
+    },
+    {
+      "action": "close last middle card",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "return to top",
+      "click_dip": [
+        1302,
+        28
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T11 again after reset",
+      "click_dip": [
+        600,
+        200
+      ],
+      "title": "OMPCHECK 0 20 T11 W - 0 0 5 5 5 W"
+    },
+    {
+      "action": "return from T11",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T01 before handover",
+      "click_dip": [
+        130,
+        326
+      ],
+      "title": "OMPCHECK 0 20 T01 A - 0 0 5 5 5 A"
+    },
+    {
+      "action": "read B before handover",
+      "click_dip": [
+        431,
+        467
+      ],
+      "title": "OMPCHECK 0 20 T01 A - 0 0 5 5 5 B"
+    },
+    {
+      "action": "handover in detail selects C",
+      "click_dip": [
+        1024,
+        349
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 C"
+    },
+    {
+      "action": "review A after handover",
+      "click_dip": [
+        431,
+        405
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 A"
+    },
+    {
+      "action": "review fork after handover",
+      "click_dip": [
+        431,
+        467
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 B"
+    },
+    {
+      "action": "preview still opens C from B",
+      "click_dip": [
+        1018,
+        281
+      ],
+      "title": "OMPCHECK 1 20 T01 C C 0 0 5 5 5 C"
+    },
+    {
+      "action": "return to current C",
+      "click_dip": null,
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 C"
+    },
+    {
+      "action": "close T01 using button",
+      "click_dip": [
+        1037,
+        161
+      ],
+      "title": "OMPCHECK 1 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T01 after transfer",
+      "click_dip": [
+        130,
+        326
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 C"
+    },
+    {
+      "action": "preview C",
+      "click_dip": [
+        1018,
+        281
+      ],
+      "title": "OMPCHECK 1 20 T01 C C 0 0 5 5 5 C"
+    },
+    {
+      "action": "back to details",
+      "click_dip": [
+        150,
+        380
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 C"
+    },
+    {
+      "action": "close details",
+      "click_dip": [
+        150,
+        380
+      ],
+      "title": "OMPCHECK 1 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "decision received",
+      "click_dip": [
+        1086,
+        28
+      ],
+      "title": "OMPCHECK 2 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "MR needs coordination",
+      "click_dip": [
+        1086,
+        28
+      ],
+      "title": "OMPCHECK 3 20 - - - 0 0 6 4 5 -"
+    },
+    {
+      "action": "open T11 on the left",
+      "click_dip": [
+        130,
+        438
+      ],
+      "title": "OMPCHECK 3 20 T11 W - 0 0 6 4 5 W"
+    },
+    {
+      "action": "close escalation",
+      "click_dip": [
+        150,
+        380
+      ],
+      "title": "OMPCHECK 3 20 - - - 0 0 6 4 5 -"
+    },
+    {
+      "action": "coordination withdrawn",
+      "click_dip": [
+        1086,
+        28
+      ],
+      "title": "OMPCHECK 4 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T11 back in progress",
+      "click_dip": [
+        600,
+        314
+      ],
+      "title": "OMPCHECK 4 20 T11 W - 0 0 5 5 5 W"
+    },
+    {
+      "action": "close updated T11",
+      "click_dip": [
+        150,
+        380
+      ],
+      "title": "OMPCHECK 4 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "MR merged, waiting on deployment",
+      "click_dip": [
+        1086,
+        28
+      ],
+      "title": "OMPCHECK 5 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "deployment verified, wait cleared",
+      "click_dip": [
+        1086,
+        28
+      ],
+      "title": "OMPCHECK 6 20 - - - 0 0 5 4 5 -"
+    },
+    {
+      "action": "verification uses D",
+      "click_dip": [
+        600,
+        200
+      ],
+      "title": "OMPCHECK 6 20 T01 D - 0 0 5 4 5 D"
+    },
+    {
+      "action": "read prior C",
+      "click_dip": [
+        431,
+        529
+      ],
+      "title": "OMPCHECK 6 20 T01 D - 0 0 5 4 5 C"
+    },
+    {
+      "action": "current record is still D",
+      "click_dip": [
+        1018,
+        281
+      ],
+      "title": "OMPCHECK 6 20 T01 D D 0 0 5 4 5 D"
+    },
+    {
+      "action": "return to the current test record",
+      "click_dip": null,
+      "title": "OMPCHECK 6 20 T01 D - 0 0 5 4 5 D"
+    },
+    {
+      "action": "review B from D",
+      "click_dip": [
+        431,
+        467
+      ],
+      "title": "OMPCHECK 6 20 T01 D - 0 0 5 4 5 B"
+    },
+    {
+      "action": "return to D",
+      "click_dip": [
+        431,
+        591
+      ],
+      "title": "OMPCHECK 6 20 T01 D - 0 0 5 4 5 D"
+    },
+    {
+      "action": "close T01 after verification starts",
+      "click_dip": null,
+      "title": "OMPCHECK 6 20 - - - 0 0 5 4 5 -"
+    },
+    {
+      "action": "reset",
+      "click_dip": [
+        1302,
+        28
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "play",
+      "click_dip": [
+        1198,
+        28
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 1 5 5 5 -"
+    },
+    {
+      "action": "open T01 before transfer",
+      "click_dip": [
+        130,
+        326
+      ],
+      "title": "OMPCHECK 0 20 T01 A - 0 1 5 5 5 A"
+    },
+    {
+      "action": "preview A",
+      "click_dip": [
+        1018,
+        281
+      ],
+      "title": "OMPCHECK 0 20 T01 A A 0 1 5 5 5 A"
+    },
+    {
+      "action": "A stale after transfer to C",
+      "click_dip": null,
+      "title": "OMPCHECK 1 20 T01 C A 1 1 5 5 5 C"
+    },
+    {
+      "action": "dismiss stale preview",
+      "click_dip": [
+        150,
+        380
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 1 5 5 5 C"
+    },
+    {
+      "action": "dismiss updated details",
+      "click_dip": [
+        150,
+        380
+      ],
+      "title": "OMPCHECK 1 20 - - - 0 1 5 5 5 -"
+    },
+    {
+      "action": "reset before resizing",
+      "click_dip": [
+        1302,
+        28
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "parallel at minimum size",
+      "click_dip": [
+        130,
+        200
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "P2 at minimum size",
+      "click_dip": [
+        813,
+        278
+      ],
+      "title": "OMPCHECK 0 20 T03 P1+P2 P2 0 0 5 5 5 P2"
+    },
+    {
+      "action": "small simulated reply",
+      "click_dip": [
+        727,
+        424
+      ],
+      "title": "OMPCHECK 0 20 T03 P1 - 0 0 5 5 5 -"
+    },
+    {
+      "action": "close parallel at minimum size",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T01 at minimum size",
+      "click_dip": [
+        130,
+        326
+      ],
+      "title": "OMPCHECK 0 20 T01 A - 0 0 5 5 5 A"
+    },
+    {
+      "action": "small handover",
+      "click_dip": [
+        831,
+        235
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 C"
+    },
+    {
+      "action": "small fork",
+      "click_dip": [
+        238,
+        353
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 B"
+    },
+    {
+      "action": "small current C from B",
+      "click_dip": [
+        825,
+        167
+      ],
+      "title": "OMPCHECK 1 20 T01 C C 0 0 5 5 5 C"
+    },
+    {
+      "action": "small return to C",
+      "click_dip": null,
+      "title": "OMPCHECK 1 20 T01 C - 0 0 5 5 5 C"
+    },
+    {
+      "action": "small close",
+      "click_dip": null,
+      "title": "OMPCHECK 1 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "reset after small detail",
+      "click_dip": [
+        916,
+        28
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T15 after middle scroll",
+      "click_dip": [
+        460,
+        441
+      ],
+      "title": "OMPCHECK 0 20 T15 H - 0 0 5 5 5 H"
+    },
+    {
+      "action": "close T15",
+      "click_dip": [
+        38,
+        270
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "right column still starts at T16",
+      "click_dip": [
+        780,
+        200
+      ],
+      "title": "OMPCHECK 0 20 T16 J - 0 0 5 5 5 J"
+    },
+    {
+      "action": "Escape closes T16",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "open T20 after right scroll",
+      "click_dip": [
+        780,
+        441
+      ],
+      "title": "OMPCHECK 0 20 T20 E - 0 0 5 5 5 E"
+    },
+    {
+      "action": "Escape closes T20",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    },
+    {
+      "action": "middle column still ends at T15",
+      "click_dip": [
+        460,
+        441
+      ],
+      "title": "OMPCHECK 0 20 T15 H - 0 0 5 5 5 H"
+    },
+    {
+      "action": "Escape closes T15",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0 5 5 5 -"
+    }
+  ],
+  "screenshots": {
+    "native-initial.png": "saved",
+    "native-parallel.png": "saved",
+    "native-parallel-preview.png": "saved",
+    "native-parallel-one.png": "saved",
+    "native-parallel-card-one.png": "saved",
+    "native-parallel-running.png": "saved",
+    "native-parallel-board-running.png": "saved",
+    "native-before-transfer.png": "saved",
+    "native-single.png": "saved",
+    "native-handover.png": "saved",
+    "native-fork.png": "saved",
+    "native-escalated.png": "saved",
+    "native-testing.png": "saved",
+    "native-stale.png": "saved",
+    "native-small.png": "saved",
+    "native-parallel-small.png": "saved",
+    "native-small-detail.png": "saved"
+  },
+  "closed": true,
+  "small_geometry": {
+    "rect": "client",
+    "dpi": 192,
+    "target_px": [
+      1960,
+      1080
+    ],
+    "measured_px": [
+      1960,
+      1080
+    ],
+    "measured_dip": [
+      980.0,
+      540.0
+    ],
+    "client_px": [
+      1960,
+      1080
+    ],
+    "matched": true
+  }
+}

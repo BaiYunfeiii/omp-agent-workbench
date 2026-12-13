@@ -1,0 +1,222 @@
+{
+  "windows_build": 26300,
+  "target_dip": [
+    1366,
+    768
+  ],
+  "sha256": {
+    "gpui": "065086e7d0b39a2fbd243399e5398147663111594605fb4b671b7806718306bd",
+    "react": "e713726c2ea603478dff2337a161ecb338718a38ba1a7ec86378b090385e8520"
+  },
+  "desktop": "isolated, never switched to input",
+  "chrome_profile": "fresh per run",
+  "cpu": "job kernel + user, 100% = one logical core",
+  "memory": "median of job process sums, shared pages can repeat in WS",
+  "gpu": {
+    "available": true,
+    "metric": "PDH GPU Engine, busiest engine interval mean across job PIDs"
+  },
+  "timing": "HWND visible and title sequence proxies, not presentation",
+  "runs": [
+    {
+      "round": 1,
+      "app": "gpui",
+      "visible_ms": 516.78,
+      "initial_client_px": [
+        2640,
+        1500
+      ],
+      "title_ms": 516.84,
+      "geometry": {
+        "rect": "client",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1536
+        ],
+        "matched": true
+      },
+      "settle_seconds": 60,
+      "idle": {
+        "seconds": 30.015,
+        "samples": 117,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 149.85,
+        "ws_sum_mib": 70.0,
+        "cpu_ms": 46.88,
+        "cpu_pct_one_core": 0.156,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 30.016
+        }
+      }
+    },
+    {
+      "round": 1,
+      "app": "react",
+      "visible_ms": 454.56,
+      "initial_client_px": [
+        2706,
+        1523
+      ],
+      "title_ms": 954.15,
+      "geometry": {
+        "rect": "renderer",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1593
+        ],
+        "matched": true
+      },
+      "settle_seconds": 60,
+      "idle": {
+        "seconds": 30.008,
+        "samples": 117,
+        "processes": [
+          7,
+          7
+        ],
+        "private_mib": 329.08,
+        "ws_sum_mib": 420.27,
+        "cpu_ms": 0.0,
+        "cpu_pct_one_core": 0.0,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 30.009
+        }
+      }
+    },
+    {
+      "round": 2,
+      "app": "react",
+      "visible_ms": 302.03,
+      "initial_client_px": [
+        2706,
+        1523
+      ],
+      "title_ms": 578.76,
+      "geometry": {
+        "rect": "renderer",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1593
+        ],
+        "matched": true
+      },
+      "settle_seconds": 60,
+      "idle": {
+        "seconds": 30.002,
+        "samples": 117,
+        "processes": [
+          7,
+          7
+        ],
+        "private_mib": 307.23,
+        "ws_sum_mib": 419.55,
+        "cpu_ms": 15.62,
+        "cpu_pct_one_core": 0.052,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 2,
+          "engines": 35,
+          "seconds": 30.004
+        }
+      }
+    },
+    {
+      "round": 2,
+      "app": "gpui",
+      "visible_ms": 520.84,
+      "initial_client_px": [
+        2640,
+        1500
+      ],
+      "title_ms": 520.87,
+      "geometry": {
+        "rect": "client",
+        "dpi": 192,
+        "target_px": [
+          2732,
+          1536
+        ],
+        "measured_px": [
+          2732,
+          1536
+        ],
+        "measured_dip": [
+          1366.0,
+          768.0
+        ],
+        "client_px": [
+          2732,
+          1536
+        ],
+        "matched": true
+      },
+      "settle_seconds": 60,
+      "idle": {
+        "seconds": 30.01,
+        "samples": 118,
+        "processes": [
+          1,
+          1
+        ],
+        "private_mib": 151.46,
+        "ws_sum_mib": 69.96,
+        "cpu_ms": 62.5,
+        "cpu_pct_one_core": 0.208,
+        "gpu": {
+          "busiest_engine_pct": 0.0,
+          "processes": 1,
+          "engines": 35,
+          "seconds": 30.011
+        }
+      }
+    }
+  ]
+}

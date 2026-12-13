@@ -1,0 +1,195 @@
+{
+  "geometry": {
+    "rect": "client",
+    "dpi": 192,
+    "target_px": [
+      2732,
+      1536
+    ],
+    "measured_px": [
+      2732,
+      1536
+    ],
+    "measured_dip": [
+      1366.0,
+      768.0
+    ],
+    "client_px": [
+      2732,
+      1536
+    ],
+    "matched": true
+  },
+  "steps": [
+    {
+      "action": "initial",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0"
+    },
+    {
+      "action": "ID-001",
+      "click_dip": [
+        63,
+        266
+      ],
+      "title": "OMPCHECK 0 3 - - - 0 0"
+    },
+    {
+      "action": "ID-001 + orders",
+      "click_dip": [
+        114,
+        266
+      ],
+      "title": "OMPCHECK 0 1 - - - 0 0"
+    },
+    {
+      "action": "clear",
+      "click_dip": [
+        145,
+        119
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0"
+    },
+    {
+      "action": "next",
+      "click_dip": [
+        1152,
+        27
+      ],
+      "title": "OMPCHECK 1 20 - - - 0 0"
+    },
+    {
+      "action": "open T01 after transfer",
+      "click_dip": [
+        130,
+        211
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0"
+    },
+    {
+      "action": "preview C",
+      "click_dip": [
+        883,
+        522
+      ],
+      "title": "OMPCHECK 1 20 T01 C C 0 0"
+    },
+    {
+      "action": "back to details",
+      "click_dip": [
+        380,
+        380
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 0"
+    },
+    {
+      "action": "close details",
+      "click_dip": [
+        380,
+        380
+      ],
+      "title": "OMPCHECK 1 20 - - - 0 0"
+    },
+    {
+      "action": "reset",
+      "click_dip": [
+        1315,
+        27
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0"
+    },
+    {
+      "action": "play",
+      "click_dip": [
+        1237,
+        27
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 1"
+    },
+    {
+      "action": "open T01 before transfer",
+      "click_dip": [
+        130,
+        211
+      ],
+      "title": "OMPCHECK 0 20 T01 A - 0 1"
+    },
+    {
+      "action": "preview A",
+      "click_dip": [
+        883,
+        532
+      ],
+      "title": "OMPCHECK 0 20 T01 A A 0 1"
+    },
+    {
+      "action": "A stale after transfer to C",
+      "click_dip": null,
+      "title": "OMPCHECK 1 20 T01 C A 1 1"
+    },
+    {
+      "action": "dismiss stale preview",
+      "click_dip": [
+        380,
+        380
+      ],
+      "title": "OMPCHECK 1 20 T01 C - 0 1"
+    },
+    {
+      "action": "dismiss updated details",
+      "click_dip": [
+        380,
+        380
+      ],
+      "title": "OMPCHECK 1 20 - - - 0 1"
+    },
+    {
+      "action": "reset before resizing",
+      "click_dip": [
+        1315,
+        27
+      ],
+      "title": "OMPCHECK 0 20 - - - 0 0"
+    },
+    {
+      "action": "open T20 after scroll",
+      "click_dip": [
+        830,
+        448
+      ],
+      "title": "OMPCHECK 0 20 T20 E - 0 0"
+    },
+    {
+      "action": "Escape closes T20",
+      "click_dip": null,
+      "title": "OMPCHECK 0 20 - - - 0 0"
+    }
+  ],
+  "screenshots": {
+    "native-initial.png": "saved",
+    "native-stale.png": "saved",
+    "native-small.png": "saved"
+  },
+  "closed": true,
+  "small_geometry": {
+    "rect": "client",
+    "dpi": 192,
+    "target_px": [
+      1960,
+      1080
+    ],
+    "measured_px": [
+      1960,
+      1080
+    ],
+    "measured_dip": [
+      980.0,
+      540.0
+    ],
+    "client_px": [
+      1960,
+      1080
+    ],
+    "matched": true
+  }
+}

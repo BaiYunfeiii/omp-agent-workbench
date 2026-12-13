@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 492" width="1000" height="492" role="img" aria-labelledby="t desc">
+<title id="t">OMP 工作台常驻服务的三种实现</title>
+<desc id="desc">预热后工作集的中位数，Rust 7.59 MiB，Bun 29.36 MiB，Bun smol 29.57 MiB。三者启动和收件耗时接近，图中实点为中位数，线为六次测值范围。</desc>
+<style>text{font:15px "Microsoft YaHei","Noto Sans SC",sans-serif;fill:#183342}.heading{font-weight:700;font-size:23px}.sub{font-size:14px;fill:#506672}.metric{font-weight:700;font-size:17px}.n{font:600 16px Consolas,monospace}.tick{font:13px Consolas,monospace;fill:#546b77}</style>
+<rect width="1000" height="492" fill="#fbfcfd" rx="12"/>
+<text x="30" y="40" class="heading">Gateway 常驻服务对照</text>
+<text x="967" text-anchor="end" y="39" class="sub">实点为中位数　·　横线为六轮范围　·　各图从 0 开始</text>
+<path d="M30 62H970M500 82V425M30 246H970M30 439H970" fill="none" stroke="#d5dfe3"/>
+<g transform="translate(30 94)"><text y="0" class="metric">预热后工作集　MiB</text>
+<path d="M110 16v91" stroke="#d9e2e8"/><text x="110" y="130" text-anchor="middle" class="tick">0</text>
+<path d="M173.75 16v91" stroke="#d9e2e8"/><text x="173.75" y="130" text-anchor="middle" class="tick">10</text>
+<path d="M237.5 16v91" stroke="#d9e2e8"/><text x="237.5" y="130" text-anchor="middle" class="tick">20</text>
+<path d="M301.25 16v91" stroke="#d9e2e8"/><text x="301.25" y="130" text-anchor="middle" class="tick">30</text>
+<path d="M365 16v91" stroke="#d9e2e8"/><text x="365" y="130" text-anchor="middle" class="tick">40</text>
+<text y="33">Rust</text><g stroke="#00705d" stroke-width="2"><path d="M158.14 28H158.93 M158.14 24v8 M158.93 24v8"/><circle cx="158.4" cy="28" r="5" fill="#00705d"/></g><text x="437" y="34" text-anchor="end" class="n">7.59</text>
+<text y="66">Bun</text><g stroke="#2751b6" stroke-width="2"><path d="M295.05 61H298.71 M295.05 57v8 M298.71 57v8"/><circle cx="297.18" cy="61" r="5" fill="#2751b6"/></g><text x="437" y="67" text-anchor="end" class="n">29.36</text>
+<text y="99">Bun --smol</text><g stroke="#985609" stroke-width="2"><path d="M296.82 94H300.1 M296.82 90v8 M300.1 90v8"/><circle cx="298.5" cy="94" r="5" fill="#985609"/></g><text x="437" y="100" text-anchor="end" class="n">29.57</text>
+</g>
+<g transform="translate(530 94)"><text y="0" class="metric">预热后私有提交量　MiB</text>
+<path d="M110 16v91" stroke="#d9e2e8"/><text x="110" y="130" text-anchor="middle" class="tick">0</text>
+<path d="M173.75 16v91" stroke="#d9e2e8"/><text x="173.75" y="130" text-anchor="middle" class="tick">50</text>
+<path d="M237.5 16v91" stroke="#d9e2e8"/><text x="237.5" y="130" text-anchor="middle" class="tick">100</text>
+<path d="M301.25 16v91" stroke="#d9e2e8"/><text x="301.25" y="130" text-anchor="middle" class="tick">150</text>
+<path d="M365 16v91" stroke="#d9e2e8"/><text x="365" y="130" text-anchor="middle" class="tick">200</text>
+<text y="33">Rust</text><g stroke="#00705d" stroke-width="2"><path d="M111.74 28H111.9 M111.74 24v8 M111.9 24v8"/><circle cx="111.8" cy="28" r="5" fill="#00705d"/></g><text x="437" y="34" text-anchor="end" class="n">1.41</text>
+<text y="66">Bun</text><g stroke="#2751b6" stroke-width="2"><path d="M281.97 61H307.98 M281.97 57v8 M307.98 57v8"/><circle cx="291.55" cy="61" r="5" fill="#2751b6"/></g><text x="437" y="67" text-anchor="end" class="n">142.39</text>
+<text y="99">Bun --smol</text><g stroke="#985609" stroke-width="2"><path d="M292.8 94H316.53 M292.8 90v8 M316.53 90v8"/><circle cx="310.5" cy="94" r="5" fill="#985609"/></g><text x="437" y="100" text-anchor="end" class="n">157.25</text>
+</g>
+<g transform="translate(30 281)"><text y="0" class="metric">启动到读完首份列表　ms</text>
+<path d="M110 16v91" stroke="#d9e2e8"/><text x="110" y="130" text-anchor="middle" class="tick">0</text>
+<path d="M173.75 16v91" stroke="#d9e2e8"/><text x="173.75" y="130" text-anchor="middle" class="tick">40</text>
+<path d="M237.5 16v91" stroke="#d9e2e8"/><text x="237.5" y="130" text-anchor="middle" class="tick">80</text>
+<path d="M301.25 16v91" stroke="#d9e2e8"/><text x="301.25" y="130" text-anchor="middle" class="tick">120</text>
+<path d="M365 16v91" stroke="#d9e2e8"/><text x="365" y="130" text-anchor="middle" class="tick">160</text>
+<text y="33">Rust</text><g stroke="#00705d" stroke-width="2"><path d="M264.54 28H320.59 M264.54 24v8 M320.59 24v8"/><circle cx="302.81" cy="28" r="5" fill="#00705d"/></g><text x="437" y="34" text-anchor="end" class="n">121.0</text>
+<text y="66">Bun</text><g stroke="#2751b6" stroke-width="2"><path d="M297.32 61H315.55 M297.32 57v8 M315.55 57v8"/><circle cx="303.93" cy="61" r="5" fill="#2751b6"/></g><text x="437" y="67" text-anchor="end" class="n">121.7</text>
+<text y="99">Bun --smol</text><g stroke="#985609" stroke-width="2"><path d="M290.76 94H338.92 M290.76 90v8 M338.92 90v8"/><circle cx="306.89" cy="94" r="5" fill="#985609"/></g><text x="437" y="100" text-anchor="end" class="n">123.5</text>
+</g>
+<g transform="translate(530 281)"><text y="0" class="metric">提交一张新工单　p95 · ms</text>
+<path d="M110 16v91" stroke="#d9e2e8"/><text x="110" y="130" text-anchor="middle" class="tick">0</text>
+<path d="M173.75 16v91" stroke="#d9e2e8"/><text x="173.75" y="130" text-anchor="middle" class="tick">15</text>
+<path d="M237.5 16v91" stroke="#d9e2e8"/><text x="237.5" y="130" text-anchor="middle" class="tick">30</text>
+<path d="M301.25 16v91" stroke="#d9e2e8"/><text x="301.25" y="130" text-anchor="middle" class="tick">45</text>
+<path d="M365 16v91" stroke="#d9e2e8"/><text x="365" y="130" text-anchor="middle" class="tick">60</text>
+<text y="33">Rust</text><g stroke="#00705d" stroke-width="2"><path d="M227.35 28H309.81 M227.35 24v8 M309.81 24v8"/><circle cx="302.67" cy="28" r="5" fill="#00705d"/></g><text x="437" y="34" text-anchor="end" class="n">45.33</text>
+<text y="66">Bun</text><g stroke="#2751b6" stroke-width="2"><path d="M283.61 61H312.05 M283.61 57v8 M312.05 57v8"/><circle cx="301.89" cy="61" r="5" fill="#2751b6"/></g><text x="437" y="67" text-anchor="end" class="n">45.15</text>
+<text y="99">Bun --smol</text><g stroke="#985609" stroke-width="2"><path d="M279.12 94H305.69 M279.12 90v8 M305.69 90v8"/><circle cx="297.6" cy="94" r="5" fill="#985609"/></g><text x="437" y="100" text-anchor="end" class="n">44.14</text>
+</g>
+<text x="30" y="471" class="sub">Windows x64　/　单客户端，SQLite WAL + FULL　/　仅本机服务进程，不含浏览器、OMP 或终端宿主</text>
+</svg>

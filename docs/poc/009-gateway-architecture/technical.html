@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;connect-src 'none';base-uri 'none';form-action 'none'">
+<title>OMP Agent Gateway · 技术方案 D32</title>
+<style>
+:root{--paper:#fff;--ink:#142e3b;--muted:#4e6472;--light:#f3f6f7;--line:#d5dfe2;--blue:#224fba;--ice:#edf3ff;--teal:#006951;--mint:#e0f4ee;--ochre:#905009;--wheat:#fff0d7;--purple:#654098;--lilac:#f2eafe;--mono:"Cascadia Mono",Consolas,monospace;--cn:"Microsoft YaHei","Noto Sans SC","PingFang SC",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#e7edee;color:var(--ink);font:15px/1.6 var(--cn);text-rendering:optimizeLegibility}
+h1,h2,h3,p,ul,ol,figure{margin:0}
+h1,h2,h3,strong,b{font-weight:700}
+a{color:inherit;text-decoration:none}
+button,input{font:inherit;color:inherit}
+button{background:transparent;border:0;padding:0;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #2881ed;outline-offset:3px}
+button:hover,a:hover{color:var(--blue)}
+button:disabled{cursor:default}
+::selection{background:#cce6ff}
+main{max-width:1200px;margin:0 auto;padding:18px 20px 32px}
+nav{position:sticky;top:0;z-index:6;background:#112f3c;color:#dbe9ea;box-shadow:0 4px 16px #08293d0c}
+nav>div,.bar,.row,footer,.tabset,.keyline,.rulehead,.metric{display:flex;align-items:center}
+nav>div{max-width:1192px;min-height:54px;margin:auto;padding:5px 20px;gap:10px}
+nav strong{margin-right:auto;font:700 16px var(--mono);color:#b5f3e5;white-space:nowrap;letter-spacing:.03em}
+nav a,nav button{font-size:14px;padding:6px 10px;border-radius:5px;white-space:nowrap}
+nav a.active,nav a:hover,nav button:hover{background:#284a57;color:white}
+nav button{color:#d2fff3;border:1px solid #6a8990;margin-left:auto}
+.sheet{--accent:var(--blue);display:flex;flex-direction:column;min-height:785px;padding:32px 46px 25px;background:var(--paper);box-shadow:0 5px 24px #1a394610;margin:0 auto 22px;scroll-margin-top:68px;position:relative}
+.sheet:nth-child(odd){--accent:var(--teal)}
+.bar,footer{gap:14px;justify-content:space-between}
+.bar{border-bottom:1px solid var(--line);padding-bottom:14px;margin-bottom:21px;font-size:13px;font-weight:700}
+.brand{display:inline-flex;align-items:center;gap:10px;letter-spacing:.01em}
+.logo{height:21px;width:25px;background:linear-gradient(90deg,var(--ink) 0 24%,transparent 24% 37%,var(--teal) 37% 62%,transparent 62% 75%,var(--blue) 75%);clip-path:polygon(0% 15%,30% 15%,30% 0,68% 0,68% 32%,100% 32%,100% 100%,0 100%)}
+.bar .part{margin-right:auto;color:var(--muted);font-weight:400}
+.pageid,.mono,.eyebrow,.casecode,.stepno{font:600 13px/1.4 var(--mono);letter-spacing:.04em}
+.pageid{color:var(--accent)}
+.eyebrow{font-size:13px;color:var(--teal);letter-spacing:.11em}
+h1{font-size:clamp(42px,4.8vw,59px);line-height:1.22;letter-spacing:-.045em}
+h2{font-size:32px;line-height:1.33;letter-spacing:-.025em}
+h3{font-size:17px;line-height:1.5}
+.lead{font-size:16px;color:var(--muted);margin-top:7px;max-width:980px}
+.row,.keyline,.tabset{gap:8px;flex-wrap:wrap}
+.row{justify-content:space-between}
+.body{display:flex;flex-direction:column;gap:20px;margin:21px 0;flex:1}
+footer{border-top:1px solid var(--line);padding-top:12px;margin-top:auto;font-size:12px;color:var(--muted)}
+footer a{font-weight:700;color:var(--accent)}
+.note,.quiet,small{color:var(--muted);font-size:13px}
+strong.em,.em{color:var(--teal)}.cobalt{color:var(--blue)}.amber{color:var(--ochre)}
+.stat{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650;letter-spacing:.01em;white-space:nowrap}
+.stat::before{content:"";display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%}
+.stat.is{color:var(--teal)}
+.stat.try{color:var(--blue)}
+.stat.try::before{border-radius:1px}
+.stat.open{color:var(--ochre)}
+.stat.open::before{background:transparent;border:1.6px solid currentColor;transform:rotate(45deg);border-radius:1px;width:7px;height:7px}
+.tabset{gap:4px;border:1px solid var(--line);border-radius:7px;padding:3px;width:max-content;max-width:100%;background:white}
+.tabset button,.go{font-size:14px;padding:6px 13px;border-radius:4px;font-weight:600}
+.tabset [aria-pressed=true],.go{background:var(--ink);color:white}
+.tabset button:hover:not([aria-pressed=true]){background:var(--ice)}
+.go:hover{background:var(--blue);color:white}
+.caption{font-size:13px;color:var(--muted);margin-top:8px}
+.pair,.thirds,.quarters{display:grid;gap:22px;align-items:start}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+.thirds{grid-template-columns:repeat(3,minmax(0,1fr))}
+.quarters{grid-template-columns:repeat(4,minmax(0,1fr))}
+.split{display:grid;grid-template-columns:1.25fr 1fr;gap:26px;align-items:center}
+.callout{padding:13px 17px;border-left:3px solid var(--teal);background:var(--mint);color:#134c42}
+.callout.blue{background:var(--ice);border-color:var(--blue);color:#193f7c}
+.callout.warm{background:var(--wheat);border-color:#ab610c;color:#704105}
+.callout b{margin-right:.5em}
+.flat{border-top:2px solid var(--ink);padding-top:10px}
+.flat h3{margin-bottom:5px}
+.flat p{color:var(--muted);font-size:14px}
+svg{display:block;width:100%;height:auto;font-family:var(--cn)}
+.gridpaper{background:radial-gradient(#cfdbdf .8px,transparent 1px) 0 0/15px 15px,#f7fafb}
+.charttext{fill:var(--ink);font-size:15px;font-weight:650}
+.chartsub{fill:var(--muted);font-size:13px}
+.printonly,.mobile{display:none}
+[hidden]{display:none!important}
+h1{font-size:37px}
+.body{margin:19px 0;gap:17px;justify-content:space-between}
+.sheet{min-height:783px}
+.blueprint{border-block:1px solid #d2dfe2;padding:10px 8px}
+svg text{fill:var(--ink);font-size:14px}
+svg .bold{font-weight:700;font-size:16px}
+svg .sub{fill:var(--muted);font-size:13px}
+svg .inv{fill:white}
+svg .path{stroke:#476c7b;stroke-width:1.6;fill:none}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
+th,td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--light);font-weight:700}
+td:first-child{font-weight:650}
+code{font:600 14px/1.5 var(--mono);color:var(--blue)}
+th:first-child,td:first-child{width:19%}
+.col3 td:nth-child(2){width:40%}
+pre{background:#132e3c;color:#ecfafa;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:17px 20px;font:14px/1.65 var(--mono);border-radius:6px}
+pre b{font-weight:500;color:#91edd6}
+.flow{display:flex;align-items:stretch;gap:23px}
+.flow>div{padding:11px 12px;background:var(--light);flex:1;position:relative;border-top:2px solid #8fa4ae}
+.flow>div:not(:last-child)::after{content:'→';position:absolute;right:-20px;top:33%;font-weight:600;color:var(--muted)}
+.flow b,.flow small{display:block}
+.flow .key{background:var(--mint);border-color:var(--teal)}
+.flow .pause{background:var(--wheat);border-color:var(--ochre)}
+.flow small{margin-top:5px}
+.cols{display:grid;grid-template-columns:1fr 1.5fr;align-items:start;gap:24px}
+.rows{display:grid;gap:12px}
+.pill{font:600 13px var(--mono);color:var(--teal)}
+.tocmini{display:flex;flex-wrap:wrap;gap:12px 22px;justify-content:space-between;border-top:1px solid var(--line);padding-top:11px;font-size:14px}
+.tocmini a{font-weight:600}
+.tocmini span{margin-right:6px}
+.shell{background:#143344;color:white;padding:20px;border-radius:7px}
+.shell .eyebrow{color:#90e3d1}
+.shell .log{display:grid;gap:10px;margin-top:15px;font-size:14px}
+.shell .log span{font:14px var(--mono);color:#a1bfcb;display:inline-block;min-width:4.8em}
+.shell p{border-top:1px solid #54717d;margin-top:13px;padding-top:12px}
+.casegrid{display:grid;grid-template-columns:1fr 1.17fr;gap:24px;align-items:stretch}
+.cases{display:grid;gap:6px}
+.cases button{text-align:left;display:grid;gap:3px;padding:9px 14px;border-left:3px solid #d1d9dd;background:var(--light);font-size:14px}
+.cases [aria-pressed=true]{background:var(--ice);border-color:var(--blue);color:var(--blue)}
+.counter{font:700 34px/1.1 var(--mono);display:block;color:var(--teal);margin-bottom:7px}
+.refs{font-size:13px;color:var(--muted)}
+.refs a{border-bottom:1px solid #89a2ae}
+@media screen and (max-width:1050px){
+ .sheet{padding:24px 27px;min-height:0}
+ nav>div{gap:4px}
+ nav a{font-size:13px;padding:7px}
+}
+@media screen and (max-width:850px){
+ .desktop{display:none!important}.mobile{display:grid;gap:12px}
+ .mobile>div{padding:12px;background:var(--light)}
+ .mobile b{color:var(--teal);display:block}
+ nav strong{display:none}
+ nav button{padding:5px 8px;font-size:13px}
+ .flow{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+ .flow>div:not(:last-child)::after{display:none}
+ .quarters{grid-template-columns:1fr 1fr}
+ .tabset{width:auto}
+}
+@media screen and (max-width:650px){
+ nav{position:relative}
+ nav>div{display:grid;grid-template-columns:repeat(3,1fr);text-align:center}
+ nav button{grid-column:1/-1;margin:0}
+ main{padding:10px}
+ .sheet{scroll-margin-top:5px;padding:17px 14px}
+ .bar .part{display:none}
+ .bar{gap:4px;font-size:12px}
+ h1,h2{font-size:24px}.lead{font-size:14px}
+ .pair,.thirds,.quarters,.cols,.flow,.casegrid{grid-template-columns:1fr;gap:14px}
+ .flow{gap:6px}.body{gap:16px}
+ table,tbody,tr,td{display:block}
+ table tr{border-bottom:1px solid var(--line);padding:8px 0}
+ table thead{display:none}
+ table td,.col3 td:nth-child(2),td:first-child{border:0;width:100%;padding:3px 0}
+ table td:first-child{font-weight:700;color:var(--teal)}
+ .shell{padding:13px}
+ .shell .log span{display:block}
+ .tocmini{justify-content:start}
+ footer{align-items:start}footer a{white-space:nowrap}
+ .tabset button{padding:10px}
+ pre{font-size:13px}
+}
+@page{size:A4 landscape;margin:0}
+@media print{
+ html,body{margin:0;padding:0;background:white;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ main{padding:0;width:100%;max-width:none;margin:0}
+ nav,.screen,.mobile,.tabset{display:none!important}
+ .printonly{display:block}
+ .sheet{height:209.5mm;min-height:0;margin:0;break-after:page;box-shadow:none;padding:30px 44px 23px;break-inside:avoid}
+ .sheet:last-of-type{break-after:auto}
+ .body{margin:17px 0;gap:12px}
+ .bar{margin-bottom:18px}
+ #p2 pre{line-height:1.5;padding:11px 18px;font-family:"Cascadia Mono",Consolas,var(--cn)}
+ #p2 .callout{padding:10px 14px}
+ #p2 .body{gap:10px}
+}
+</style></head>
+<body>
+<nav aria-label="技术图册目录"><div><strong>OMP / D32</strong>
+<a href="#p1">总图</a><a href="#p2">派工时序</a><a href="#p3">数据关系</a><a href="#p4">会话定位</a><a href="#p5">中断恢复</a><a href="#p6">实验与交付</a><button id="print">打印 / PDF</button></div></nav>
+<main>
+<section class="sheet" id="p1" aria-labelledby="head1">
+<header class="bar"><span class="brand"><span class="logo" aria-hidden="true"></span> OMP Agent Gateway　·　D32</span><span class="part">/　运行拓扑</span><span class="pageid">01　/　06</span></header>
+
+<div class="body"><div class="row"><h1 id="head1">OMP 工作台技术方案</h1><span class="stat is">技术栈已确定</span></div><p class="lead">Rust Gateway 常驻本机，Rust + GPUI 窗口独立开关。关闭看板后继续收件、派工和跟踪，回答问题仍回到原生 OMP。</p>
+<div class="blueprint gridpaper desktop"><svg viewBox="0 0 1020 295" role="img" aria-label="Rust + GPUI 看板从本机 Rust Gateway 读取卡片，监听器和原生 TUI 可交办，SQLite 保留记录。独立宿主持有原生 OMP Worker，本机终端可接回。"><defs><marker id="arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="#446675" stroke-width="1.6"/></marker></defs><path d="M173 52H210V84H238" class="path" marker-end="url(#arr1)" /><path d="M173 149H238" class="path" marker-end="url(#arr1)" /><path d="M173 244H207V174H238" class="path" marker-end="url(#arr1)" /><path d="M242 160H190V198H87V207" class="path" marker-end="url(#arr1)" stroke-dasharray="5 4"/><path d="M358 183V211" class="path" marker-end="url(#arr1)" /><path d="M477 87H514V50H545" class="path" marker-end="url(#arr1)" /><path d="M477 151H545" class="path" marker-end="url(#arr1)" /><path d="M740 151H806" class="path" marker-end="url(#arr1)" /><path d="M642 209V193" class="path" marker-end="url(#arr1)" /><path d="M911 219V199" class="path" marker-end="url(#arr1)" /><path d="M644 9V5H358V51" class="path" marker-end="url(#arr1)" stroke-dasharray="5 4"/><path d="M807 181H790V205H510V179H477" class="path" marker-end="url(#arr1)" stroke-dasharray="5 4"/><g transform="translate(7 16)" text-anchor="middle"><rect rx="6" width="160" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="80" y="28">外部监听器</text><text class="sub" x="80" y="54">消息 · Pipeline</text></g><g transform="translate(7 114)" text-anchor="middle"><rect rx="6" width="160" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="80" y="28">本人原生 TUI</text><text class="sub" x="80" y="54">显式交办 · 停止</text></g><g transform="translate(7 212)" text-anchor="middle"><rect rx="6" width="160" height="71" fill="#e0f4ee" stroke="#4f9382"/><text class="bold" x="80" y="28">Rust + GPUI</text><text class="sub" x="80" y="54">摘要订阅 · 去会话</text></g><g transform="translate(245 58)" text-anchor="middle"><rect rx="6" width="225" height="119" fill="#153747" stroke="#153747"/><text class="bold inv" x="112.5" y="28">Rust Gateway</text><text class="inv" x="112.5" y="54">本机 HTTP · 调度</text><text class="inv" x="112.5" y="78">收件、工单、恢复</text><text class="inv" x="112.5" y="102">变更通知与接入校验</text></g><g transform="translate(245 218)" text-anchor="middle"><rect rx="6" width="225" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="112.5" y="28">SQLite</text><text class="sub" x="112.5" y="54">工单、回执和执行记录</text></g><g transform="translate(552 15)" text-anchor="middle"><rect rx="6" width="182" height="71" fill="#edf3ff" stroke="#7195d0"/><text class="bold" x="91" y="28">OMP Router</text><text class="sub" x="91" y="54">按个人 Harness 提议分派</text></g><g transform="translate(552 116)" text-anchor="middle"><rect rx="6" width="182" height="71" fill="#edf3ff" stroke="#7195d0"/><text class="bold" x="91" y="28">独立 PTY 宿主</text><text class="sub" x="91" y="54">原生交互 · 单输入者</text></g><g transform="translate(552 214)" text-anchor="middle"><rect rx="6" width="182" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="91" y="28">本机控制台</text><text class="sub" x="91" y="54">回到同一个终端</text></g><g transform="translate(813 74)" text-anchor="middle"><rect rx="6" width="198" height="119" fill="#e0f4ee" stroke="#4f9382"/><text class="bold" x="99" y="28">OMP Worker</text><text class="sub" x="99" y="54">对 Ticket 负责</text><text class="sub" x="99" y="78">原生工具与 subagent</text><text class="sub" x="99" y="102">审批和问题回原会话</text></g><g transform="translate(813 224)" text-anchor="middle"><rect rx="6" width="198" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="99" y="28">个人与项目 Harness</text><text class="sub" x="99" y="54">规则、技能、记忆</text></g><text x="205" y="40" text-anchor="middle" class="sub">HTTP</text>
+<text x="492" y="23" text-anchor="middle" class="sub">分派建议</text>
+<text x="416" y="207" class="sub">短事务</text></svg></div>
+<div class="mobile"><div><b>收件</b>外部监听器和本人原生 TUI → Rust Gateway → SQLite</div><div><b>独立看板</b>Rust + GPUI 读取摘要和变化序号，关闭窗口后后台继续。</div><div><b>运行</b>按需唤起 Router。后台 Worker 从启动起由独立 PTY 持有，本机终端接回原会话。</div></div>
+<div class="thirds">
+<div class="flat"><h3>Rust Gateway · 工单与调度</h3><p>建议用 Axum、Tokio 与 rusqlite。只有 Gateway 写工单库。阻塞式数据库操作与接收请求分开，窗口不持有任务。</p></div>
+<div class="flat"><h3>GPUI · 只更新变化的卡片</h3><p>按需读取详情。最小化时合并可替换摘要，停令和待答由后台保存。恢复先核对序号，发现缺口就取新快照。</p></div>
+<div class="flat"><h3>OMP · 保留原生能力</h3><p>薄扩展对接原生会话。后台优先试独立 PTY；本人手动打开的会话只在明确选入后关联。技能、记忆与审批留给 OMP。</p></div></div>
+<div class="tocmini"><a href="#p2"><span class="pill">02</span>派工时序 ↗</a><a href="#p3"><span class="pill">03</span>数据关系 ↗</a><a href="#p4"><span class="pill">04</span>回到会话 ↗</a><a href="#p5"><span class="pill">05</span>中断恢复 ↗</a><a href="#p6"><span class="pill">06</span>实验与交付 ↗</a></div>
+</div>
+<footer><span>2026.12.13　·　依据 PoC 009、010　/　Windows · OMP 19.2.1　/　选型已定，真实联测待完成</span><a href="#p2">派工时序　↗</a></footer></section>
+<section class="sheet" id="p2" aria-labelledby="head2">
+<header class="bar"><span class="brand"><span class="logo" aria-hidden="true"></span> OMP Agent Gateway　·　D32</span><span class="part">/　派工时序</span><span class="pageid">02　/　06</span></header>
+<div class="row"><h2 id="head2">收到请求后，先留下一条可查的记录</h2><span class="stat try">技术提案</span></div><p class="lead">以 ID-001 为例。原话只有“调研取消时限，先给我方案”。首次明确交办自动留卡，处置建议不能扩大这个范围。</p>
+<div class="body">
+<figure class="blueprint desktop"><svg viewBox="0 0 1020 291" role="img" aria-label="可信适配器投递，本地事务保存卡片与事件，回执先于模型。Router 提案后退场，Worker 获得唯一名额。"><defs><marker id="a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="#466776" stroke-width="1.7"/></marker></defs><rect fill="#eaf1ff" x="13" y="1" width="132" height="33" rx="4"/><text x="79" y="23" text-anchor="middle" class="bold ">监听器</text><path d="M79 34V287" stroke="#9eb2bb" stroke-dasharray="4 4"/><rect fill="#173643" x="235" y="1" width="132" height="33" rx="4"/><text x="301" y="23" text-anchor="middle" class="bold inv">Gateway</text><path d="M301 34V287" stroke="#9eb2bb" stroke-dasharray="4 4"/><rect fill="#e3f3ef" x="444" y="1" width="132" height="33" rx="4"/><text x="510" y="23" text-anchor="middle" class="bold ">SQLite</text><path d="M510 34V287" stroke="#9eb2bb" stroke-dasharray="4 4"/><rect fill="#eaf1ff" x="668" y="1" width="132" height="33" rx="4"/><text x="734" y="23" text-anchor="middle" class="bold ">Router</text><path d="M734 34V287" stroke="#9eb2bb" stroke-dasharray="4 4"/><rect fill="#eaf1ff" x="883" y="1" width="132" height="33" rx="4"/><text x="949" y="23" text-anchor="middle" class="bold ">Worker</text><path d="M949 34V287" stroke="#9eb2bb" stroke-dasharray="4 4"/><path d="M82 61H297" class="path"  marker-end="url(#a2)"/><rect x="89" y="38" width="202" height="20" fill="white"/><text x="190" y="54" text-anchor="middle">1 · POST /v2/inbox</text><path d="M304 92H506" class="path"  marker-end="url(#a2)"/><rect x="311" y="69" width="189" height="20" fill="white"/><text x="405.5" y="85" text-anchor="middle">2 · 回执、工单、排队</text><path d="M298 123H83" class="path" stroke-dasharray="5 4" marker-end="url(#a2)"/><rect x="103" y="100" width="174" height="20" fill="white"/><text x="190" y="116" text-anchor="middle">3 · 202 已保存</text><path d="M304 154H730" class="path"  marker-end="url(#a2)"/><rect x="438" y="131" width="159" height="20" fill="white"/><text x="517.5" y="147" text-anchor="middle">4 · 派发路由动作</text><path d="M731 185H305" class="path" stroke-dasharray="5 4" marker-end="url(#a2)"/><rect x="423" y="162" width="189" height="20" fill="white"/><text x="517.5" y="178" text-anchor="middle">5 · 只交方案，附依据</text><path d="M304 216H506" class="path"  marker-end="url(#a2)"/><rect x="333.5" y="193" width="144" height="20" fill="white"/><text x="405.5" y="209" text-anchor="middle">6 · 写入下一步</text><path d="M304 247H945" class="path"  marker-end="url(#a2)"/><rect x="403" y="224" width="444" height="20" fill="white"/><text x="625" y="240" text-anchor="middle">7 · Router 释放名额后，绑定并激活 Worker</text><path d="M946 278H305" class="path" stroke-dasharray="5 4" marker-end="url(#a2)"/><rect x="508" y="255" width="234" height="20" fill="white"/><text x="625" y="271" text-anchor="middle">8 · 报告待审方案或具体问题</text></svg></figure>
+<div class="mobile"><div><b>1　接收</b>监听器 → Gateway → SQLite。回执、工单、初始动作在同一事务中落盘。</div><div><b>2　分派</b>返回 202，Router 领取动作、提交建议、确认退出。</div><div><b>3　执行</b>Worker 绑定真实会话后接手，问题与结果回原卡。</div></div>
+<div class="cols">
+<pre><b>POST /v2/inbox</b>   ·   草案
+eventId    evt-741
+kind       request
+text       调研取消时限，先给我方案。
+
+<b>202 Accepted</b>    r17 / t83 / rev1</pre>
+<div class="rows">
+<h3>重复投递，只认同一个事件</h3>
+<p>按可信来源、空间、操作者与事件号查回执。同号同内容返回原引用，异内容返回 409。超时后保留原号重试。</p>
+<p>202 表示投递已保存。若尚未确定归属，先关联回执，提示本人回 Router 会话澄清。明确新办时同时建卡，执行者绑定后才标为已开始。</p></div>
+</div>
+<div class="callout blue"><b>只有一个名额也能推进</b>模型调用在事务之外。Router 先提交下一动作，再退场让位。收件、查状态和记录叫停无需模型名额。</div>
+</div>
+<footer><span>N1 / N2 / N9　·　新入口独立试验，原版 /inbox 保持不变。</span><a href="#p3">数据与不变量　↗</a></footer></section>
+<section class="sheet" id="p3" aria-labelledby="head3">
+<header class="bar"><span class="brand"><span class="logo" aria-hidden="true"></span> OMP Agent Gateway　·　D32</span><span class="part">/　数据关系</span><span class="pageid">03　/　06</span></header>
+<div class="row"><h2 id="head3">把工单、执行尝试和会话分开</h2><span class="stat try">技术提案</span></div><p class="lead">一张工单允许多个独立会话并行。建议 Agent 按 Harness 决定分工与汇合，Gateway 核验启动、跟踪进度、管理全局名额。</p>
+<div class="body">
+<div class="blueprint gridpaper desktop"><svg viewBox="0 0 1020 285" role="img" aria-label="回执先关联澄清或工单。工单关联决定、标签、多个执行尝试和会话。待答与执行需校验当前版本。"><defs><marker id="a3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="#446675" stroke-width="1.6"/></marker></defs><path d="M198 51H244V118H278" class="path" marker-end="url(#a3)" /><path d="M100 94V182" class="path" marker-end="url(#a3)" stroke-dasharray="5 4"/><path d="M489 118H532V51H569" class="path" marker-end="url(#a3)" /><path d="M489 157H532V225H569" class="path" marker-end="url(#a3)" /><path d="M766 51H821" class="path" marker-end="url(#a3)" /><path d="M766 225H821" class="path" marker-end="url(#a3)" /><path d="M664 93V182" class="path" marker-end="url(#a3)" stroke-dasharray="5 4"/><path d="M384 81V88" class="path" marker-end="url(#a3)" /><path d="M384 201V190" class="path" marker-end="url(#a3)" /><g transform="translate(9 16)" text-anchor="middle"><rect rx="6" width="183" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="91.5" y="28">投递回执 r17</text><text class="sub" x="91.5" y="54">来源范围 + 事件号</text></g><g transform="translate(9 190)" text-anchor="middle"><rect rx="6" width="183" height="71" fill="#fff0d7" stroke="#d1a05a"/><text class="bold" x="91.5" y="28">澄清问题</text><text class="sub" x="91.5" y="54">未归属时指向回执</text></g><g transform="translate(285 90)" text-anchor="middle"><rect rx="6" width="198" height="95" fill="#153747" stroke="#153747"/><text class="bold inv" x="99" y="28">工单 t83</text><text class="inv" x="99" y="54">委托范围 · rev4</text><text class="inv" x="99" y="78">停点 · 结论 · 下一步</text></g><g transform="translate(291 8)" text-anchor="middle"><rect rx="6" width="186" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="93" y="28">标签关联</text><text class="sub" x="93" y="54">#ID-001　#订单</text></g><g transform="translate(291 207)" text-anchor="middle"><rect rx="6" width="186" height="71" fill="#fff" stroke="#97afb8"/><text class="bold" x="93" y="28">有效决定</text><text class="sub" x="93" y="54">原话、取代关系、范围</text></g><g transform="translate(576 15)" text-anchor="middle"><rect rx="6" width="182" height="71" fill="#edf3ff" stroke="#7195d0"/><text class="bold" x="91" y="28">执行尝试</text><text class="sub" x="91" y="54">路由或执行 · 第 2 代</text></g><g transform="translate(576 190)" text-anchor="middle"><rect rx="6" width="182" height="71" fill="#edf3ff" stroke="#7195d0"/><text class="bold" x="91" y="28">会话引用</text><text class="sub" x="91" y="54">配置、目录、ID、节点</text></g><g transform="translate(828 15)" text-anchor="middle"><rect rx="6" width="180" height="71" fill="#e0f4ee" stroke="#4f9382"/><text class="bold" x="90" y="28">外部动作</text><text class="sub" x="90" y="54">目标、依据、是否已证实</text></g><g transform="translate(828 190)" text-anchor="middle"><rect rx="6" width="180" height="71" fill="#fff0d7" stroke="#d1a05a"/><text class="bold" x="90" y="28">当前待答</text><text class="sub" x="90" y="54">问题版本、接手者</text></g><text class="sub" x="109" y="143">归属待定</text><text class="sub" x="678" y="145">绑定分支</text><text class="sub" x="770" y="107">未知时先核对</text><text class="sub" x="733" y="279">交接需显式转交</text></svg></div>
+<div class="mobile"><div><b>回执与工单</b>未归属时问题挂回执，明确委托后保留原始引用。</div><div><b>工单与证据</b>工单关联多次执行、会话节点、标签与有效决定。待答另存问题版本和接手者。</div></div>
+<div class="thirds">
+<div class="flat"><h3>委托版本 <code>revision</code></h3><p>明确改口、更新目标或停令改变执行依据。进展、改标签和查看详情都不使工作失效。</p></div>
+<div class="flat"><h3>运行代次 <code>generation</code></h3><p>每次领取分配新凭据。旧运行的退出消息不能释放新占用，迟到报告不能启动下游。</p></div>
+<div class="flat"><h3>问题版本 <code>version</code></h3><p>同单可有多项待答。转交只更新对应问题的版本和接手者，其他问题保留。</p></div>
+</div>
+<div class="callout"><b>一张卡，三种进展</b>A 等你确认时限，B 在另一个工作树实现，C 等 CI。只把 A 的问题交给 D 时，B 继续工作，C 保留等待。整单按委托目标验收。</div>
+</div>
+<footer><span>D34　·　同单允许并行。原生审批留在原会话，手动关联不自动纳入调度。</span><a href="#p4">定位待答会话　↗</a></footer></section>
+<section class="sheet" id="p4" aria-labelledby="head4">
+<header class="bar"><span class="brand"><span class="logo" aria-hidden="true"></span> OMP Agent Gateway　·　D32</span><span class="part">/　会话定位</span><span class="pageid">04　/　06</span></header>
+<div class="row"><h2 id="head4">点击“去会话”，先验证哪条绑定仍有效</h2><span class="stat try">设计示例</span></div><p class="lead">已确认首版只回原生 TUI 作答。GPUI 提交问题 ID、版本和请求号。Gateway 核对会话身份、分支节点和执行代次。</p>
+<div class="body">
+<div class="flow">
+<div><b>待答卡片</b><small>t83 · Q2 / v3</small></div><div><b>重新读取</b><small>问题仍有效吗？</small></div><div><b>核对归属</b><small>目标与运行代次</small></div><div class="key"><b>定位原生入口</b><small>优先复用活终端</small></div><div class="pause"><b>回复时再核对</b><small>只打开不放行</small></div>
+</div>
+<div class="casegrid">
+<div class="cases" id="returns" role="group" aria-label="待答问题的四种情况">
+<button aria-pressed="true"><b>A 在等回答，B 更新得更晚</b><small>接回实际提问的 A。较新的试验分支不能替代它。</small></button>
+<button aria-pressed="false"><b>会话仍活着，文件还没写出</b><small>可验证原宿主时允许接回，标明退出后暂不可恢复。</small></button>
+<button aria-pressed="false"><b>旧进程确认退出，文件可读</b><small>等待新名额。恢复后逐项复核，身份不符就停。</small></button>
+<button aria-pressed="false"><b>正在回答，问题已经转交</b><small>保留旧输入，提示新的待答入口。旧答复不放行。</small></button>
+</div>
+<div class="shell" id="target" aria-live="polite"></div>
+</div>
+<div class="pair">
+<div class="flat"><h3>原生审批仍由 OMP 处理</h3><p>活会话保留原生审批并占名额。若原进程丢失，不恢复旧批准，不代答。业务问题允许在有明确记录时转交，原生工具审批不能照搬。</p></div>
+<div class="flat"><h3>不能定位时说明原因</h3><p>手开的窗口若只有进程线索，显示回原窗口的指引。文件丢失或占用不明，保留问题并提示核对。不能凭 PID 或“空闲”就启动第二个写者。</p></div>
+</div>
+</div>
+<footer><span>N8　·　模拟数据。点击只查看绑定判断，不打开真实终端。Windows 窗口聚焦和恢复审批尚待验证。</span><a href="#p5">看故障处理　↗</a></footer></section>
+<section class="sheet" id="p5" aria-labelledby="head5">
+<header class="bar"><span class="brand"><span class="logo" aria-hidden="true"></span> OMP Agent Gateway　·　D32</span><span class="part">/　中断与恢复</span><span class="pageid">05　/　06</span></header>
+<div class="row"><h2 id="head5">写入发生了，回执却没回来</h2><span class="stat try">设计示例</span></div><p class="lead">示例中已授权创建通往 test 的 MR。工作台在收到结果前重启。先核对远端项目与分支，避免重复创建。</p>
+<div class="body">
+<div class="flow">
+<div><b>① 登记意图</b><small>目标分支、集成版本</small></div><div class="pause"><b>② 标记结果未知</b><small>提交后才能调用</small></div><div><b>③ 请求外部平台</b><small>可能已经建好 MR</small></div><div class="pause"><b>④ 回执中断</b><small>先保留待核对</small></div><div class="key"><b>⑤ 查可验证事实</b><small>再决定下一动作</small></div>
+</div>
+<div class="row"><h3>远端现场会怎样改变判断？</h3>
+<div class="tabset" id="outcomes" role="group" aria-label="切换外部核对结果"><button aria-pressed="true">找到匹配</button><button aria-pressed="false">确认未发生</button><button aria-pressed="false">无法判断</button></div>
+<small class="printonly">下面以找到匹配为例</small>
+</div>
+<div class="callout blue" id="verdict" aria-live="polite"></div>
+<table class="col3"><thead><tr><th>重启后看到什么</th><th>先做什么</th><th>放行条件</th></tr></thead><tbody>
+<tr><td>宿主可能仍活着</td><td>保留名额，核对运行代次和宿主身份。</td><td>确认退出才释放。超时只能触发核对。</td></tr>
+<tr><td>已有匹配 MR</td><td>记录远端引用，核实源分支和集成内容。</td><td>等待有权人员合并及实际部署，重新验版本。</td></tr>
+<tr><td>目标明确未写入</td><td>先核对工单版本、授权与停令。</td><td>前提仍有效且可安全重试，才发起新尝试。</td></tr>
+<tr><td>结果始终不明</td><td>保留缺口和已有证据，必要时请本人判断。</td><td>没有可靠依据，不盲目重发。</td></tr>
+<tr><td>旧报告迟到</td><td>只存历史，核查已发生的影响。</td><td>不得据此恢复已叫停工作或覆盖新决定。</td></tr>
+</tbody></table>
+<div class="callout warm"><b>能力边界</b>先记录停令，再尽力中断。在途写入可能已经生效。这里只跟踪能登记的动作，无法保证撤回任意原生命令或让外部操作永远只执行一次。</div>
+</div>
+<footer><span>N5 / N6 / N7 / N8　·　能创建 MR 不代表可以合并、部署或发布。</span><a href="#p6">验证与交付　↗</a></footer></section>
+<section class="sheet" id="p6" aria-labelledby="head6">
+<header class="bar"><span class="brand"><span class="logo" aria-hidden="true"></span> OMP Agent Gateway　·　D32</span><span class="part">/　证据与交付</span><span class="pageid">06　/　06</span></header>
+<div class="row"><h2 id="head6">哪些已经试过，哪些还要在工作机上验证？</h2><span class="stat open">待验证</span></div><p class="lead">服务、看板与会话分别做过隔离试验。下列内存读数来自不同负载，不能相加推算整机开销。</p>
+<div class="body">
+<div class="thirds">
+<div class="flat"><span class="counter">7.6 MiB</span><h3>Rust 服务 · 预热工作集</h3><p>精简 HTTP 和 SQLite 路径共测六轮，Bun 默认约 29.4 MiB。未包含 GUI、OMP 与终端，也未验证完整调度。</p></div>
+<div class="flat"><span class="counter">151 MiB</span><h3>GPUI · 静置私有提交量</h3><p>20 卡独立窗口，预热 60 秒后取样。全新配置的独立 Chrome 约 318 MiB，静置 CPU 更低。数据仅代表本机样本。</p></div>
+<div class="flat"><span class="counter">2 / 2</span><h3>原生 OMP · 有文件时恢复</h3><p>回环一轮落盘后，两次按完整 ID 恢复均通过。仅写标记时文件未留存。仍需验证从 GPUI 接回实际待答终端。</p></div>
+</div>
+<table class="col3"><thead><tr><th>试做顺序</th><th>必须证明的行为</th><th>失败时怎么处理</th></tr></thead><tbody>
+<tr><td>01　原生接手</td><td>Rust 收件、GPUI 提醒、回原 TUI。上限 1 时审批不妨碍收件和叫停。</td><td>接错会话或原生权限、记忆不等价时，暂停相关自动化。</td></tr>
+<tr><td>02　可信验收</td><td>识别旧 PRD 与明确改口。覆盖本地验证、共享环境换版、返修复测。</td><td>依据缺失时只报告已验证范围，不给出整单通过。</td></tr>
+<tr><td>03　多任务恢复</td><td>同单并行、双待答和局部交接。跨卡调低名额，重启后不漏项、不重派。</td><td>若占用不明，先核对，再逐项恢复。保留原版入口。</td></tr>
+</tbody></table>
+<div class="callout"><b>性能验证</b>相同目录、模型与任务，交替测手开 OMP 和工作台。比较首个有效输出、进入原会话耗时、CPU、私有提交量和退出后残留。单会话内的 subagent 并行由 OMP 控制，整机总量待测。</div>
+<div class="refs">依据　/　D29–D34　·　Rust 服务对照　·　PoC 009 会话实验　·　PoC 010 独立看板
+<p class="screen"><a href="README.md">技术方案正文</a>　<a href="../010-desktop-board/README.md">独立看板实测</a>　<a href="../008-prd-to-test/design.html">产品设计图册</a>　<a href="../../verification.md#新版协作验收">N1–N10 验收</a></p></div>
+</div>
+<footer><span>待讨论　·　Router 是否常驻、如何计入 OMP 内部子任务仍待验证。</span><a href="#p1">回到总图　↗</a></footer></section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const cases=[
+ ['接回 A 的活终端','t83 / Q2 / v3','A · 第 2 代，身份相符','B 的时间更新，归属不符','复用原进程，不再占一个名额。重复打开只应有一个输入者。'],
+ ['当前可接入，退出后暂不可恢复','t83 / Q2 / v3','原宿主、代次和内存节点相符','没有可读回的会话文件','保留业务问题和最后可信记录。若进程退出，先核对缺口，不能声称能恢复原对话。'],
+ ['核对后按原身份恢复','t83 / Q2 / v3','旧写者退出，文件可读','核对完整 ID、配置、目录、文件、节点','若没有名额，显示当前占用者和原因。恢复出的会话若换了 ID，保留问题并停止投递。'],
+ ['原入口已失效','t83 / Q2 / v4','问题转给会话 C，版本 +1','旧答复不能解决新问题','提示回到 C 的当前问题。旧输入只供参考，不触发后续动作。']
+];
+const checks=[
+ ['已有 MR !42','核对远端项目、源分支、目标和对应改动后，记录同一个 MR。等待维护者合并及部署，避免再建一个。'],
+ ['确认未产生远端写入','先核对最新版本、范围和停令。仍有权限且条件允许时，再按原操作身份安全重试。'],
+ ['结果待核对','保留现有证据，暂停依赖结果的动作。缺少权限或关键判断时再请本人介入，其他独立事项照常推进。']
+];
+function choose(id,i) {
+ const buttons=$(id).querySelectorAll('button');
+ buttons.forEach((b,k)=>b.setAttribute('aria-pressed',String(k===i)));
+ if(id==='returns'){
+  const [title,key,name,state,action]=cases[i];
+  $('target').innerHTML='<span class="eyebrow">OPEN　/　'+key+'</span><h3 style="margin-top:12px">'+title+'</h3><div class="log"><div><span>OWNER</span>'+name+'</div><div><span>CHECK</span>'+state+'</div></div><p>'+action+'</p>';
+ }else $('verdict').innerHTML='<b>'+checks[i][0]+'</b>'+checks[i][1];
+}
+const groups=['returns','outcomes'];
+groups.forEach(id=>{$(id).querySelectorAll('button').forEach((b,k)=>b.onclick=()=>choose(id,k));choose(id,0)});
+let selections;
+window.addEventListener('beforeprint',()=>{selections=groups.map(id=>[...$(id).querySelectorAll('button')].findIndex(b=>b.getAttribute('aria-pressed')==='true'));groups.forEach(id=>choose(id,0))});
+window.addEventListener('afterprint',()=>{if(selections)groups.forEach((id,i)=>choose(id,selections[i]))});
+$('print').onclick=()=>window.print();
+const sections=[...document.querySelectorAll('.sheet')];
+const nav=[...document.querySelectorAll('nav a')];
+function mark(){
+ const i=Math.max(0,sections.findLastIndex(s=>s.getBoundingClientRect().top<innerHeight*.36));
+ nav.forEach((n,j)=>{n.classList.toggle('active',j===i);if(j===i)n.setAttribute('aria-current','location');else n.removeAttribute('aria-current')});
+}
+window.addEventListener('scroll',mark,{passive:true});
+window.addEventListener('resize',mark);
+
+mark();
+</script>
+</body></html>
