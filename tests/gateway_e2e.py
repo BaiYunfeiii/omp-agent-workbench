@@ -111,6 +111,7 @@ def run_fixture(mode, directory):
 class GatewayE2E(unittest.TestCase):
     gateway = None
     legacy_gateway = None
+    notifications = "off"
 
     def setUp(self):
         workspace = tempfile.TemporaryDirectory(prefix="omp-workbench-e2e-")
@@ -153,6 +154,7 @@ class GatewayE2E(unittest.TestCase):
         env.update({
             "OMP_WORKBENCH_PORT": str(port),
             "OMP_WORKBENCH_DB": str(self.db_path),
+            "OMP_WORKBENCH_NOTIFICATIONS": self.notifications,
             "OMP_WORKBENCH_TOKEN": self.control,
             "OMP_WORKBENCH_SOURCE_TOKEN": self.source,
             "OMP_WORKBENCH_LISTENER_TOKEN": "unused-upstream-fixture-" + uuid4().hex,

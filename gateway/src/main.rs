@@ -3,16 +3,20 @@ mod child_work;
 #[cfg(windows)]
 mod console;
 mod deployment_events;
+mod deployment_review;
 mod launch;
 mod limits;
 mod migrations;
 mod projects;
+mod reminders;
 mod resources;
 mod store;
 mod verification;
 mod verification_store;
 #[cfg(windows)]
 mod windows_job;
+#[cfg(windows)]
+mod windows_notifications;
 
 use std::{env, error::Error, path::PathBuf, sync::Arc};
 
@@ -46,6 +50,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         return Err("set distinct local tokens of at least 24 printable ASCII characters".into());
     }
+    let notifications = match env::var("OMP_WORKBENCH_NOTIFICATIONS").as_deref() {
+        Ok("on") | Err(env::VarError::NotPresent) => cfg!(windows),
+        Ok("off") => false,
+        _ => return Err("OMP_WORKBENCH_NOTIFICATIONS must be on or off".into()),
+    };
     let database = PathBuf::from(required("OMP_WORKBENCH_DB")?);
     let launch = env::var_os("OMP_WORKBENCH_LAUNCH")
         .map(|path| Launch::read(PathBuf::from(path)))
@@ -53,7 +62,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let address = listener.local_addr()?;
     let app = Arc::new(App::new(
-        Store::open(&database, limit)?,
+        Store::open(&database, limit, notifications)?,
         control,
         source,
         launch,
@@ -65,11 +74,65 @@ async fn main() -> Result<(), Box<dyn Error>> {
             format!("http://{address}"),
         ));
     }
+    #[cfg(windows)]
+    if notifications {
+        match windows_notifications::WindowsNotifier::new() {
+            Ok(notifier) => {
+                tokio::spawn(notify_owner(app.clone(), notifier));
+            }
+            Err(error) => eprintln!("Windows notifications unavailable: {error}"),
+        }
+    }
+    tokio::spawn(review_deployments(app.clone()));
     println!("OMP_WORKBENCH_URL=http://{address}");
     axum::serve(listener, api::routes(app))
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
+}
+
+#[cfg(windows)]
+async fn notify_owner(app: Arc<App>, notifier: windows_notifications::WindowsNotifier) {
+    use reminders::Offer;
+    let mut ticks = tokio::time::interval(std::time::Duration::from_millis(900));
+    loop {
+        ticks.tick().await;
+        let batch = app.db().claim_notification();
+        let batch = match batch {
+            Ok(Some(batch)) => batch,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!("Notification queue: {error:?}");
+                continue;
+            }
+        };
+        let content = app.db().notification_content(&batch).unwrap_or(None);
+        let offer = if let Some((title, body)) = content {
+            // The shell response acknowledges the offer, not display or reading.
+            match notifier.offer(title, &body).await {
+                Ok(()) => Offer::Submitted,
+                Err(error) => {
+                    eprintln!("Windows notification offer failed: {}", error.kind());
+                    Offer::Unavailable
+                }
+            }
+        } else {
+            Offer::Obsolete
+        };
+        if let Err(error) = app.db().finish_notification(&batch, offer) {
+            eprintln!("Notification receipt: {error:?}");
+        }
+    }
+}
+
+async fn review_deployments(app: Arc<App>) {
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        ticks.tick().await;
+        if let Err(error) = app.db().review_deployments() {
+            eprintln!("Deployment review: {error:?}");
+        }
+    }
 }
 
 async fn shutdown() {

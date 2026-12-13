@@ -36,7 +36,7 @@ def wait_for_release(directory, marker):
     raise RuntimeError(f"Timed out waiting for {marker}")
 
 
-def development(directory):
+def development(directory, review_at_ms=None):
     url = os.environ["OMP_WORKBENCH_URL"]
     token = os.environ["OMP_WORKBENCH_RUN"]
     ticket = os.environ["OMP_WORKBENCH_TICKET"]
@@ -63,6 +63,8 @@ def development(directory):
     proposal = {**identity, "basis": basis(attempt)}
     if scenario.startswith("deployment-"):
         proposal["waitForDeployment"] = True
+        if review_at_ms is not None:
+            proposal["reviewAtMs"] = int(review_at_ms)
     pending_refused = None
     if scenario == "repair" and attempt == 1:
         question = str(uuid4())
@@ -82,9 +84,15 @@ def development(directory):
     changed = request(url, "/v2/session/verification", token, {
         **proposal, "basis": {**proposal["basis"], "assets": "fixture-changed-assets"},
     })
+    changed_review = None
+    if "reviewAtMs" in proposal:
+        changed_review = request(url, "/v2/session/verification", token, {
+            **proposal, "reviewAtMs": proposal["reviewAtMs"] + 1,
+        }).status
     record(directory, "handoff", {
         "attempt": attempt, "direct": direct.status, "invalid": invalid.status, "status": handoff.status,
         "replay": replay.status, "changed": changed.status, "pendingRefused": pending_refused,
+        "changedReview": changed_review,
         "repairPrompt": os.environ["OMP_WORKBENCH_PROMPT"] if attempt > 1 else None,
     })
     if scenario == "owner-change-before-worker-exit":

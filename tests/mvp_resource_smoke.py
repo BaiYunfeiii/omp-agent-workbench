@@ -119,6 +119,7 @@ def start_workbench(stack, name, desk, folder, args):
     env = board_env(address, control)
     gateway, _, _ = launch(stack, name, [args.gateway], folder, dict(env,
         OMP_WORKBENCH_DB=str(folder / "workbench.sqlite"), OMP_WORKBENCH_PORT=str(port),
+        OMP_WORKBENCH_NOTIFICATIONS="off",
         OMP_WORKBENCH_LIMIT="4", OMP_WORKBENCH_SOURCE_TOKEN=source))
 
     def snapshot():

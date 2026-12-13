@@ -10,18 +10,28 @@
 
 实施交接可以选择 `waitForDeployment`。本机独立监听器接收 `kind: "deployment"`、工单 ID、集成、环境和部署版本。精确匹配当前待验依据时原卡进入候检。过期或停令后的结果只记录事实。暂停保留到本人恢复，同号重投返回原回执。对需要补充或核对的现有委托，可在可信手开 TUI 使用 `/workbench continue <补充>`。Gateway 校验原工单、原会话实例、工单版本和决定版本，保留原范围并重新交给 Router。在途未知效果仍须核对。
 
+## 复查与通知
+
+实施交接等待部署时，可以通过 `reviewAtMs` 指定一次复查时间。Gateway 只核对该次候检已有的本机证据，复查结果随工单保存。日期到期不转成待答、派工或通知。匹配当时版本的部署证据才解除等待。验收覆盖不同复查日期、重启、过期与重复事件。
+
+Windows 默认提示明确需要本人回复、审批或协调的事项。Gateway 在通知尝试前核对会话、待答版本和停令，归并同一会话的提示。实际通知只显示类别和待办数量。原语句、答复正文及工具参数保存在相应原生会话。Shell 接收一次验收通知已实测，最终展示由 Windows 通知设置控制。设置 `OMP_WORKBENCH_NOTIFICATIONS=off` 后启动 Gateway 可关闭弹出。[Windows 通知区文档](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)
+
+原生表单或工具审批的结果在连接中断时可由仍在线的原 OMP 会话补报。同一版本、原分支及心跳都匹配时重试。事后同步已完成的工具交互会直接记为关闭状态。原会话切换、拒绝和新版问题不会收到旧结果。显式的业务答复继续在原生 TUI 由本人提交。
+
 ## 复验
 
 ~~~powershell
 python -B tests/project_policy_fixture.py
 python -B tests/project_profiles_e2e.py gateway/target/debug/omp-workbench-gateway.exe
 python -B tests/deployment_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+python -B tests/deployment_review_e2e.py gateway/target/debug/omp-workbench-gateway.exe
 python -B tests/same_ticket_work_e2e.py gateway/target/debug/omp-workbench-gateway.exe
 python -B tests/same_ticket_window_smoke.py gateway/target/debug/omp-workbench-gateway.exe
 python -B tests/mvp_gate.py gateway/target/debug/omp-workbench-gateway.exe
 python -B tests/mvp_resource_smoke.py --gateway gateway/target/debug/omp-workbench-gateway.exe
 .runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --native-child
 .runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules --native-parallel
+.runtime/node_modules/bun/bin/bun.exe tests/omp-offline-result.mjs .runtime/node_modules --gateway=gateway/target/debug/omp-workbench-gateway.exe
 ~~~
 
 项目 A 在临时 Git 仓库用实际 worktree 和 cherry-pick 集成，模拟维护者把 feature 转测。A 等待时，项目 B 按本地验证约定完成独立验证。同项目另一写入等待确切资源释放。配置变化后原卡没有切换目标，B 可以继续。Git 远端和维护者均为本机夹具，真实平台接入后置。

@@ -1002,6 +1002,7 @@ impl Board {
         let kind = match question.kind.as_str() {
             "ask" => "原生提问",
             "approval" => "原生审批",
+            "coordination" => "待你协调",
             _ => "待你回复",
         };
         row()
@@ -1108,6 +1109,13 @@ impl Board {
             .when_some(ticket.waiting_reason(), |body, reason| {
                 body.child(text(waiting_text(reason), 13., PURPLE))
             })
+            .when_some(
+                ticket
+                    .deployment_review
+                    .as_ref()
+                    .and_then(|review| review.label()),
+                |body, label| body.child(text(label, 12., MUTED)),
+            )
             .when_some(self.notice.as_ref(), |body, (message, problem)| {
                 body.child(
                     text(message.clone(), 13., if *problem { AMBER } else { TEAL })

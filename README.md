@@ -2,22 +2,22 @@
 
 让一个人用一张看板跟进多个委托。每张工单可有多个独立 OMP 会话同时工作。需要你决定时，点卡片回到对应的原生 TUI。关窗和重启之后仍能找回进展。
 
-**当前阶段**　增量 1 已有可运行的本机链路。隔离环境中，关窗可收件，原生 OMP Router 可派出 Worker，GPUI 可找回原生待答。受管经典控制台已测前置，手开 ConPTY 已测身份核对、交接和原生答复。详见[启动、复验与当前限制](docs/releases/increment-1.md)。
+**当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
 ## 从这里开始
 
-- [本机接单与定位](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [并行与恢复](docs/releases/increment-3.md) · [MVP](docs/mvp.md) · [待办](docs/backlog.md) · [验收 N1–N10](docs/verification.md)
+- [MVP 试用与验收](docs/releases/mvp.md) · [接单与定位](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [并行与恢复](docs/releases/increment-3.md) · [待办](docs/backlog.md)
 - [产品设计图册](docs/poc/008-prd-to-test/design.html) · [产品 PDF](docs/poc/008-prd-to-test/design.pdf) · [访谈原意](docs/poc/008-prd-to-test/discovery.md)
-- [架构决定 D29–D34](docs/architecture.md) · [技术方案](docs/poc/009-gateway-architecture/README.md) · [技术图册](docs/poc/009-gateway-architecture/technical.html) · [技术 PDF](docs/poc/009-gateway-architecture/technical.pdf)
+- [架构决定](docs/architecture.md) · [技术方案](docs/poc/009-gateway-architecture/README.md) · [技术图册](docs/poc/009-gateway-architecture/technical.html) · [技术 PDF](docs/poc/009-gateway-architecture/technical.pdf)
 - [最新并行卡片与详情](docs/poc/010-desktop-board/README.md#同一工单的并行会话) · [看板实验源码](experiments/desktop-board/README.md) · [隔离探针](experiments/gateway-fit/README.md)
 - [术语](GLOSSARY.md) · [协作策略](docs/policy.md) · [Harness 参考](examples/harness/README.md) · [项目约定样例](docs/poc/008-prd-to-test/project-policy.md)
 - [SQLite schema 迁移约定](docs/architecture.md#sqlite-schema-迁移)
 
-## 增量 1
+## 试点用法
 
-普通 `omp` 默认独立运行。在附带扩展的 TUI 中显式选入即可建卡或关联。另一入口接受带独立来源凭据的本机 HTTP 投递。Gateway 在看板关窗时继续入库和去重，根据配置按需启动 OMP Router，再分派私下调研。
+普通 `omp` 默认独立运行。在附带扩展的 TUI 中显式选入即可建卡或关联，也可以明确授予实施与独立测试。另一入口接收本机独立监听器的可信投递。Gateway 在看板关窗时继续入库、去重及调度。
 
-现有链路覆盖同目录手开双会话、按问题版本转交、并发打开、单名额时继续收件查询和叫停。重启时保留待答与未知名额。能力对照使用合成 Skill、Memory 和原生工具审批。真实个人环境、跨整机重启恢复、独立测试与修复复测见[后续验收](docs/verification.md)。
+现有链路覆盖同目录精确待答、不同工作目录并行、单名额接力，以及停令与未知结果恢复。Windows 默认提示确需本人回复、审批或协调的事项。真实平台、整机重启和 GPUI 一次点击前置经典控制台按确认的范围后续推进。见[验收 N1–N10](docs/verification.md)。
 
 ## 资料来源
 

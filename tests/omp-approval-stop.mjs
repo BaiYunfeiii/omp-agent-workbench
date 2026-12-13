@@ -89,7 +89,7 @@ await withTerminals(import.meta.path, root => {
     env: {
       ...process.env, OMP_ROUTER_BUN: process.execPath, OMP_ROUTER_CLI: cli, OMP_ROUTER_MODEL: "fixture/unused",
       OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: "0",
-      OMP_WORKBENCH_LIMIT: "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"),
+      OMP_WORKBENCH_LIMIT: "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_NOTIFICATIONS: "off",
       OMP_WORKBENCH_LAUNCH: launch,
     },
   });

@@ -136,8 +136,9 @@ await withTerminals(import.meta.path, root => {
   assert.notEqual(manual.body.sessionId, managed.body.sessionId);
   b.write("/fixture-capabilities managed-caps");
   const attached = await capabilities(b, "managed-caps");
-  assert.deepEqual({ ...attached, tools: attached.tools.filter(name => name !== "workbench_report") }, base);
-  assert.ok(attached.tools.includes("workbench_report"));
+  const workbenchTools = new Set(["workbench_report", "workbench_child"]);
+  assert.deepEqual({ ...attached, tools: attached.tools.filter(name => !workbenchTools.has(name)) }, base);
+  assert.ok([...workbenchTools].every(name => attached.tools.includes(name)));
 
   const [port, key] = manual.body.activation.split(":");
   const { ticketId, sessionId, sessionFile, cwd, instanceId } = manual.body;

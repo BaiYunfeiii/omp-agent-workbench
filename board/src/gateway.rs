@@ -47,6 +47,30 @@ pub struct Ticket {
     pub project_id: Option<String>,
     #[serde(default, rename = "resourceClaims")]
     pub resource_claims: Vec<ResourceClaim>,
+    #[serde(rename = "deploymentReview")]
+    pub deployment_review: Option<DeploymentReview>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentReview {
+    pub deadline_ms: i64,
+    pub reviewed_at_ms: Option<i64>,
+    pub state: String,
+}
+
+impl DeploymentReview {
+    pub fn label(&self) -> Option<String> {
+        let (caption, time) = match self.state.as_str() {
+            "pending" => ("计划复查", self.deadline_ms),
+            "still_waiting" => ("复查时仍在等待部署", self.reviewed_at_ms?),
+            "satisfied" => ("复查已核对部署证据", self.reviewed_at_ms?),
+            "retired" => return Some("旧复查点已失效".into()),
+            _ => return None,
+        };
+        let time = chrono::DateTime::from_timestamp_millis(time)?.with_timezone(&chrono::Local);
+        Some(format!("{caption} · {}", time.format("%m-%d %H:%M")))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -741,6 +765,7 @@ mod tests {
             children: vec![],
             project_id: None,
             resource_claims: vec![],
+            deployment_review: None,
         };
         let open = |session: &str, question: &str, version| Action::Open {
             ticket: ticket.id.clone(),
@@ -803,6 +828,7 @@ mod tests {
             children: vec![],
             project_id: None,
             resource_claims: vec![],
+            deployment_review: None,
         };
         let pause = Action::SetExecutionGate {
             ticket: "ticket".into(),
@@ -861,6 +887,7 @@ mod tests {
             children: vec![],
             project_id: None,
             resource_claims: vec![],
+            deployment_review: None,
             verification: Some(Verification {
                 basis: VerificationBasis {
                     integration: "feature-0123".into(),
@@ -953,6 +980,7 @@ mod tests {
                 state: ChildWorkState::Reported,
                 result: Some("子任务的报告".into()),
             }],
+            deployment_review: None,
             resource_claims: vec![ResourceClaim {
                 namespace: "worktree".into(),
                 key: "fixture".into(),

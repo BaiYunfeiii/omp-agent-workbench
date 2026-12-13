@@ -206,6 +206,7 @@ await withTerminals(import.meta.path, root => {
   const startGateway = (port = "0") => Bun.spawn([binary], { cwd, env: { ...process.env,
     OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: port,
     OMP_WORKBENCH_LIMIT: nativeParallel ? "2" : "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
+    OMP_WORKBENCH_NOTIFICATIONS: "off",
     ...routerEnv,
   }, stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   let gateway = startGateway();

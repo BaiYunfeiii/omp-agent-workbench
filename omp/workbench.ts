@@ -7,7 +7,7 @@ const toolName = "workbench_report";
 const verifyToolName = "workbench_verify";
 const childToolName = "workbench_child";
 
-type Kind = "discussion" | "ask" | "approval";
+type Kind = "discussion" | "coordination" | "ask" | "approval";
 type Outcome = "submitted" | "cancelled" | "timedOut" | "invalid" | "approved" | "denied";
 type Identity = {
   ticketId: string;
@@ -17,8 +17,22 @@ type Identity = {
   instanceId: string;
 };
 type Question = { questionId: string; version: number; nodeId: string; kind: Kind };
-type Binding = Identity & { context: ExtensionContext; questions: Map<string, Question> };
-type Pending = { binding: Binding; question: Question; reported: Promise<void> };
+type NativeResult = { toolOutcome: Outcome; fieldCount?: number };
+type NativeObservation = {
+  question: Question;
+  summary: string;
+  registered: boolean;
+  result?: NativeResult;
+};
+type Binding = Identity & {
+  context: ExtensionContext;
+  questions: Map<string, Question>;
+  native: Map<string, NativeObservation>;
+  nativeAbort: AbortController;
+  syncing: boolean;
+  syncRequested: boolean;
+  waitingForHeartbeat: boolean;
+};
 type AssignedQuestion = { id: string; version: number; summary: string; kind: Kind; nodeId?: string | null };
 
 class GatewayRejection extends Error {
@@ -36,7 +50,6 @@ export default function workbench(pi: ExtensionAPI) {
   const ticket = process.env.OMP_WORKBENCH_TICKET;
   const instanceId = randomUUID();
   const activationKey = randomUUID();
-  const pending = new Map<string, Pending>();
   const pendingDispatches = new Map<string, string>();
   let pendingContinuation: { key: string; body: object } | undefined;
   let current: Binding | undefined;
@@ -54,23 +67,26 @@ export default function workbench(pi: ExtensionAPI) {
     return origin;
   }
 
-  async function send(path: string, data: object, retryTransport = false) {
+  async function send(path: string, data: object, retryTransport = false, abort?: AbortSignal) {
     const url = new URL(path, getOrigin());
     const body = JSON.stringify(data);
-    const request = () => fetch(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body,
-      redirect: "error",
-      signal: AbortSignal.timeout(1500),
-    });
+    const request = () => {
+      const timeout = AbortSignal.timeout(1500);
+      return fetch(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body,
+        redirect: "error",
+        signal: abort ? AbortSignal.any([abort, timeout]) : timeout,
+      });
+    };
     const response = retryTransport ? await request().catch(() => request()) : await request();
     if (!response.ok) throw new GatewayRejection(response.status);
     return response;
   }
 
-  function post(route: string, data: object, retryTransport = false) {
-    return send(`/v2/session/${route}`, data, retryTransport);
+  function post(route: string, data: object, retryTransport = false, abort?: AbortSignal) {
+    return send(`/v2/session/${route}`, data, retryTransport, abort);
   }
 
   function identity(ctx: ExtensionContext) {
@@ -139,11 +155,11 @@ export default function workbench(pi: ExtensionAPI) {
     return `${mailbox.port}:${activationKey}`;
   }
 
-  function report(binding: Binding, operation: string, fields: object = {}) {
+  function report(binding: Binding, operation: string, fields: object = {}, abort?: AbortSignal) {
     return post("report", {
       ticketId: binding.ticketId, sessionId: binding.sessionId, instanceId: binding.instanceId,
       operation, ...fields,
-    });
+    }, false, abort);
   }
 
   async function assigned(binding: Binding): Promise<AssignedQuestion[]> {
@@ -170,15 +186,16 @@ export default function workbench(pi: ExtensionAPI) {
         (target.ticketId !== undefined && target.ticketId !== linked.ticketId)) {
       throw new Error("工作台返回的会话身份不一致");
     }
-    const binding = { ...identified, ticketId: linked.ticketId, context: ctx, questions: new Map() };
+    const binding: Binding = {
+      ...identified, ticketId: linked.ticketId, context: ctx, questions: new Map(), native: new Map(),
+      nativeAbort: new AbortController(), syncing: false, syncRequested: false, waitingForHeartbeat: false,
+    };
     current = binding;
     const tools = [...pi.getActiveTools(), toolName];
     if (implementation) tools.push(verifyToolName);
     if (managed) tools.push(childToolName);
     pi.setActiveTools([...new Set(tools)]);
-    heartbeat = setInterval(() => {
-      if (getBinding(ctx) === binding) void report(binding, "heartbeat").catch(() => {});
-    }, 5000);
+    heartbeat = setInterval(() => syncNative(binding, true), 5000);
     return binding;
   }
 
@@ -187,7 +204,7 @@ export default function workbench(pi: ExtensionAPI) {
     if (!binding) return;
     current = undefined;
     clearInterval(heartbeat);
-    pending.clear();
+    clearNative(binding);
     binding.questions.clear();
     pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName && name !== verifyToolName && name !== childToolName));
     await report(binding, "inactive").catch(() => {});
@@ -205,7 +222,7 @@ export default function workbench(pi: ExtensionAPI) {
 
   async function hydrate(binding: Binding, item: AssignedQuestion) {
     const ctx = binding.context;
-    if (getBinding(ctx) !== binding || item.kind !== "discussion") return undefined;
+    if (getBinding(ctx) !== binding || (item.kind !== "discussion" && item.kind !== "coordination")) return undefined;
     const cached = binding.questions.get(item.id);
     const question = cached?.version === item.version && (!item.nodeId || item.nodeId === cached.nodeId) && hasNode(ctx, cached)
       ? cached
@@ -218,9 +235,14 @@ export default function workbench(pi: ExtensionAPI) {
     return question;
   }
 
-  function addQuestion(binding: Binding, ctx: ExtensionContext, kind: Kind, summary: string) {
+  function recordQuestion(binding: Binding, ctx: ExtensionContext, kind: Kind, summary: string) {
     const question = markQuestion(ctx, randomUUID(), 1, kind, summary);
     binding.questions.set(question.questionId, question);
+    return question;
+  }
+
+  function addQuestion(binding: Binding, ctx: ExtensionContext, kind: Kind, summary: string) {
+    const question = recordQuestion(binding, ctx, kind, summary);
     const reported = report(binding, "question", { ...question, summary }).then(() => {});
     return { binding, question, reported };
   }
@@ -229,36 +251,138 @@ export default function workbench(pi: ExtensionAPI) {
     ctx.ui.notify(error instanceof Error ? error.message : "工作台未能同步", "warning");
   }
 
+  function authoritative(error: unknown) {
+    return error instanceof GatewayRejection && error.status >= 400 && error.status < 500;
+  }
+
+  function discardNative(binding: Binding, key: string, record: NativeObservation) {
+    if (binding.native.get(key) === record) binding.native.delete(key);
+    binding.questions.delete(record.question.questionId);
+  }
+
+  function clearNative(binding: Binding) {
+    binding.nativeAbort.abort();
+    for (const [key, record] of binding.native) discardNative(binding, key, record);
+    binding.syncRequested = false;
+    binding.waitingForHeartbeat = false;
+  }
+
+  function awaitHeartbeat(binding: Binding) {
+    if (!binding.waitingForHeartbeat && binding.native.size > 0) {
+      binding.context.ui.notify("工作台暂未连通，原生交互将在本会话重新连通后同步", "warning");
+    }
+    binding.waitingForHeartbeat = true;
+  }
+
+  async function flushNative(binding: Binding, abort: AbortSignal) {
+    const ctx = binding.context;
+    const isCurrent = () => !abort.aborted && getBinding(ctx) === binding;
+    try {
+      await report(binding, "heartbeat", {}, abort);
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (authoritative(error)) {
+        if (binding.native.size > 0) notifyError(ctx, error);
+        for (const [key, record] of binding.native) discardNative(binding, key, record);
+      } else {
+        awaitHeartbeat(binding);
+      }
+      return;
+    }
+
+    for (const [key, record] of binding.native) {
+      if (!isCurrent()) return;
+      if (!hasNode(ctx, record.question)) {
+        discardNative(binding, key, record);
+        continue;
+      }
+      const { question, summary } = record;
+      try {
+        if (!record.registered) {
+          if (record.result) {
+            // A finished interaction may have lacked an ACK for registration.
+            // Send one closed observation instead of creating a new pending reminder.
+            await report(binding, "native_finished", { ...question, summary, ...record.result }, abort);
+            discardNative(binding, key, record);
+            continue;
+          }
+          await report(binding, "question", { ...question, summary }, abort);
+          record.registered = true;
+        }
+        if (!isCurrent()) return;
+        if (!hasNode(ctx, question)) {
+          discardNative(binding, key, record);
+          continue;
+        }
+        if (record.result) {
+          await report(binding, "resolve", { ...question, ...record.result }, abort);
+          discardNative(binding, key, record);
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (!authoritative(error)) {
+          awaitHeartbeat(binding);
+          return;
+        }
+        discardNative(binding, key, record);
+        notifyError(ctx, error);
+      }
+    }
+    if (isCurrent()) binding.waitingForHeartbeat = false;
+  }
+
+  function syncNative(binding: Binding, heartbeat = false) {
+    const ctx = binding.context;
+    if (getBinding(ctx) !== binding) return;
+    if (binding.syncing) {
+      if (!heartbeat) binding.syncRequested = true;
+      return;
+    }
+    if (!heartbeat && binding.waitingForHeartbeat) return;
+    binding.syncing = true;
+    const abort = binding.nativeAbort.signal;
+    void flushNative(binding, abort).catch(error => {
+      if (!abort.aborted && getBinding(ctx) === binding) notifyError(ctx, error);
+    }).finally(() => {
+      binding.syncing = false;
+      if (binding.syncRequested) {
+        binding.syncRequested = false;
+        syncNative(binding);
+      }
+    });
+  }
+
   function observeStart(ctx: ExtensionContext, callId: string, kind: "ask" | "approval", summary: string) {
     const binding = getBinding(ctx);
     const key = `${kind}:${callId}`;
-    if (!binding || pending.has(key)) return;
+    if (!binding || binding.native.has(key)) return;
     try {
-      const record = addQuestion(binding, ctx, kind, summary);
-      pending.set(key, record);
-      void record.reported.catch(error => notifyError(ctx, error));
+      const question = recordQuestion(binding, ctx, kind, summary);
+      binding.native.set(key, { question, summary, registered: false });
+      syncNative(binding);
     } catch (error) {
       notifyError(ctx, error);
     }
   }
 
   function observeEnd(ctx: ExtensionContext, callId: string, kind: "ask" | "approval", toolOutcome: Outcome, fieldCount?: number) {
+    const binding = getBinding(ctx);
     const key = `${kind}:${callId}`;
-    const record = pending.get(key);
-    if (!record || getBinding(ctx) !== record.binding) return;
-    pending.delete(key);
-    record.binding.questions.delete(record.question.questionId);
-    void record.reported.then(() => report(record.binding, "resolve", {
-      ...record.question, toolOutcome, fieldCount,
-    })).catch(error => notifyError(ctx, error));
+    const record = binding?.native.get(key);
+    if (!binding || !record || record.result) return;
+    // OMP has finished the interaction locally. The result metadata is queued,
+    // but a user must not be redirected to the now-closed native interaction.
+    binding.questions.delete(record.question.questionId);
+    record.result = { toolOutcome, fieldCount: fieldCount !== undefined && fieldCount <= 1024 ? fieldCount : undefined };
+    syncNative(binding);
   }
 
   pi.registerTool({
     name: toolName,
     label: "工作台进展",
-    description: "仅在已关联会话中登记确需本人答复的讨论，或报告当前执行摘要。不会替本人答复或批准。",
+    description: "在已关联会话中登记确需本人回复的讨论或需要本人协调的明确动作，也可报告普通进度或等待。",
     parameters: pi.zod.object({
-      kind: pi.zod.enum(["discussion", "running", "waiting", "deliver", "context"]),
+      kind: pi.zod.enum(["discussion", "coordination", "running", "waiting", "deliver", "context"]),
       summary: pi.zod.string().min(1).max(2000).optional(),
     }),
     defaultInactive: true,
@@ -271,7 +395,7 @@ export default function workbench(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: JSON.stringify(evidence) }] };
       }
       if (!summary) throw new Error("请填写要登记的摘要");
-      if (kind === "discussion") {
+      if (kind === "discussion" || kind === "coordination") {
         const { question, reported } = addQuestion(binding, ctx, kind, summary);
         await reported;
         return { content: [{ type: "text", text: `已登记问题 ${question.questionId}（版本 ${question.version}）` }] };
@@ -293,14 +417,16 @@ export default function workbench(pi: ExtensionAPI) {
       suite: pi.zod.string().min(1).max(512),
       decisionRevision: pi.zod.number().int().nonnegative(),
       waitForDeployment: pi.zod.boolean().optional(),
+      reviewAtMs: pi.zod.number().int().nonnegative().optional()
+        .describe("等待部署时的复查时间，Unix 毫秒"),
     }),
     defaultInactive: true,
     approval: "write",
     async execute(_id, request, _signal, _update, ctx) {
       const binding = getBinding(ctx);
       if (!implementation || !binding) throw new Error("仅已授权的实施 Worker 可以交接独立验证");
-      const { waitForDeployment, ...basis } = request;
-      await post("verification", { ...sessionRef(binding), basis, waitForDeployment }, true);
+      const { waitForDeployment, reviewAtMs, ...basis } = request;
+      await post("verification", { ...sessionRef(binding), basis, waitForDeployment, reviewAtMs }, true);
       handedOff = binding;
       return { content: [{ type: "text", text: "已交接独立验证。请结束本轮执行，Gateway 会在会话退场后接续。" }] };
     },
@@ -436,7 +562,7 @@ export default function workbench(pi: ExtensionAPI) {
           const [id, version] = parts;
           const item = (await assigned(binding)).find(item => item.id === id && String(item.version) === version);
           const question = item && await hydrate(binding, item);
-          if (!question || question.kind !== "discussion" || version !== String(question.version) || !hasNode(ctx, question)) {
+          if (!question || (question.kind !== "discussion" && question.kind !== "coordination") || version !== String(question.version) || !hasNode(ctx, question)) {
             throw new Error("本会话的讨论版本已失效，请从工作台重新定位");
           }
           const summary = argument.replace(/^\S+\s+\S+\s+/, "");
@@ -472,6 +598,12 @@ export default function workbench(pi: ExtensionAPI) {
   });
   pi.on("session_switch", deactivate);
   pi.on("session_branch", deactivate);
+  pi.on("session_tree", (event, ctx) => {
+    const binding = getBinding(ctx);
+    if (!binding || event.oldLeafId === event.newLeafId) return;
+    clearNative(binding);
+    binding.nativeAbort = new AbortController();
+  });
   pi.on("agent_end", (_event, ctx) => {
     if (handedOff && getBinding(ctx) === handedOff) ctx.shutdown();
   });
