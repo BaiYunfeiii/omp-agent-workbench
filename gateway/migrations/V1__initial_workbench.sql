@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS tickets (
+CREATE TABLE tickets (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     text TEXT NOT NULL,
@@ -8,21 +8,21 @@ CREATE TABLE IF NOT EXISTS tickets (
     execution TEXT,
     waiting TEXT
 );
-CREATE TABLE IF NOT EXISTS receipts (
+CREATE TABLE receipts (
     event_id TEXT PRIMARY KEY,
     body TEXT NOT NULL,
     id TEXT NOT NULL UNIQUE,
     ticket_id TEXT NOT NULL UNIQUE REFERENCES tickets(id),
     response TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS runs (
+CREATE TABLE runs (
     token TEXT PRIMARY KEY,
     ticket_id TEXT NOT NULL REFERENCES tickets(id),
     role TEXT NOT NULL,
     state TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE sessions (
     ticket_id TEXT NOT NULL REFERENCES tickets(id),
     id TEXT NOT NULL,
     cwd TEXT NOT NULL,
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     waiting TEXT,
     PRIMARY KEY(ticket_id, id)
 );
-CREATE TABLE IF NOT EXISTS questions (
+CREATE TABLE questions (
     id TEXT PRIMARY KEY,
     ticket_id TEXT NOT NULL,
     origin TEXT NOT NULL,

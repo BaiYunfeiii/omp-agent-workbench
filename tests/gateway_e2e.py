@@ -2,10 +2,12 @@
 
 import argparse
 import concurrent.futures
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -104,11 +106,13 @@ def run_fixture(mode, directory):
 
 class GatewayE2E(unittest.TestCase):
     gateway = None
+    legacy_gateway = None
 
     def setUp(self):
         workspace = tempfile.TemporaryDirectory(prefix="omp-workbench-e2e-")
         self.addCleanup(self.cleanup_workspace, workspace)
         self.directory = Path(workspace.name)
+        self.db_path = self.directory / "workbench.sqlite"
         self.project = self.directory / "same synthetic project"
         self.project.mkdir()
         self.control = "control-" + uuid4().hex
@@ -123,7 +127,11 @@ class GatewayE2E(unittest.TestCase):
     def set_policy(self, action):
         (self.directory / "policy.txt").write_text(action, encoding="utf-8")
 
-    def start_gateway(self, launch=False):
+    def start_gateway(self, launch=False, gateway=None):
+        self.spawn_gateway(launch, gateway)
+        self.url = self.wait_for("Gateway startup address", self.startup_address)
+
+    def spawn_gateway(self, launch=False, gateway=None):
         self.startups += 1
         self.log = self.directory / f"gateway-{self.startups}.log"
         env = {key: value for key, value in os.environ.items() if key.upper() in {
@@ -131,7 +139,7 @@ class GatewayE2E(unittest.TestCase):
         }}
         env.update({
             "OMP_WORKBENCH_PORT": "0",
-            "OMP_WORKBENCH_DB": str(self.directory / "workbench.sqlite"),
+            "OMP_WORKBENCH_DB": str(self.db_path),
             "OMP_WORKBENCH_TOKEN": self.control,
             "OMP_WORKBENCH_SOURCE_TOKEN": self.source,
             "OMP_WORKBENCH_LIMIT": "1",
@@ -152,14 +160,9 @@ class GatewayE2E(unittest.TestCase):
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         with self.log.open("wb") as output:
             self.process = subprocess.Popen(
-                [str(self.gateway)], cwd=self.directory, env=env, stdin=subprocess.DEVNULL,
+                [str(gateway or self.gateway)], cwd=self.directory, env=env, stdin=subprocess.DEVNULL,
                 stdout=output, stderr=subprocess.STDOUT, creationflags=flags,
             )
-
-        self.url = self.wait_for(
-            "Gateway startup address",
-            lambda: self.startup_address(),
-        )
 
     def startup_address(self):
         match = re.search(r"(?m)^OMP_WORKBENCH_URL=(http://127\.0\.0\.1:\d+)\s*$", self.read_log())
@@ -264,6 +267,149 @@ class GatewayE2E(unittest.TestCase):
             "questionId": str(uuid4()),
             "summary": "A stale Worker may not create a new question",
         })
+
+    def migration_history(self):
+        with closing(sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True)) as db:
+            return db.execute(
+                "SELECT version,name,applied_on,checksum FROM refinery_schema_history ORDER BY version"
+            ).fetchall()
+
+    def database_state(self):
+        with closing(sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True)) as db:
+            pragmas = (
+                db.execute("PRAGMA user_version").fetchone(),
+                db.execute("PRAGMA application_id").fetchone(),
+            )
+            return list(db.iterdump()), pragmas
+
+    def create_legacy_database(self):
+        migration = Path(__file__).resolve().parents[1] / "gateway/migrations/V1__initial_workbench.sql"
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executescript(migration.read_text(encoding="utf-8"))
+            db.execute(
+                "INSERT INTO tickets(id,title,text,tags,state,revision) "
+                "VALUES ('legacy','Legacy ticket','Earlier synthetic request','[]','working',3)"
+            )
+            db.execute(
+                "INSERT INTO runs(token,ticket_id,role,state) VALUES ('legacy-run','legacy','worker','active')"
+            )
+            db.execute(
+                "INSERT INTO sessions(ticket_id,id,cwd,instance,run,seen) "
+                "VALUES ('legacy','legacy-session',?,'legacy-instance','legacy-run',123)",
+                (str(self.project),),
+            )
+            db.execute(
+                "INSERT INTO questions(id,ticket_id,origin,session_id,version,summary,kind) "
+                "VALUES ('legacy-question','legacy','legacy-session','legacy-session',2,'Previous pending question','discussion')"
+            )
+
+    def assert_start_rejected(self, expected=None):
+        self.spawn_gateway()
+        try:
+            status = self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.kill_gateway()
+            self.fail(f"Gateway did not reject the database on startup\n{self.read_log()}")
+        self.assertNotEqual(status, 0, self.read_log())
+        self.assertIsNone(self.startup_address(), self.read_log())
+        if expected:
+            self.assertIn(expected, self.read_log())
+
+    def test_migration_creates_history_once_and_reopens(self):
+        self.start_gateway()
+        initial = self.migration_history()
+        self.assertEqual(initial[0][:2], (1, "initial_workbench"))
+        self.assertTrue(initial[0][2])
+        self.assertRegex(initial[0][3], r"^\d+$")
+        accepted = self.inbox("migration-restart")
+        self.assertEqual(accepted.status, 202, accepted.body)
+        self.kill_gateway()
+
+        self.start_gateway()
+        self.assertEqual(self.migration_history(), initial)
+        self.assertEqual(self.inbox("migration-restart").body, accepted.body)
+
+    def test_migration_adopts_legacy_without_losing_pending_state(self):
+        self.create_legacy_database()
+        self.start_gateway()
+        self.assertEqual(self.migration_history()[0][:2], (1, "initial_workbench"))
+        card = self.ticket("legacy")
+        self.assertEqual((card["title"], card["text"]), ("Legacy ticket", "Earlier synthetic request"))
+        self.assertEqual((card["state"], card["revision"]), ("unknown", 4))
+        session = self.by_session("legacy")["legacy-session"]
+        self.assertTrue(session["managed"])
+        self.assertFalse(session["active"])
+        self.assertEqual(session["questions"], [
+            {"id": "legacy-question", "version": 2, "summary": "Previous pending question", "kind": "discussion"},
+        ])
+
+    def test_migration_preserves_receipt_from_previous_gateway(self):
+        if self.legacy_gateway is None:
+            self.skipTest("supply --legacy-gateway to create the database with the previous binary")
+        self.start_gateway(gateway=self.legacy_gateway)
+        accepted = self.inbox("legacy-receipt")
+        self.assertEqual(accepted.status, 202, accepted.body)
+        self.kill_gateway()
+        legacy_schema, _ = self.database_state()
+        self.assertFalse(any("refinery_schema_history" in sql for sql in legacy_schema))
+
+        self.start_gateway()
+        repeated = self.inbox("legacy-receipt")
+        self.assertEqual(repeated.status, 200, repeated.body)
+        self.assertEqual(repeated.body, accepted.body)
+        receipt = self.ok(request(self.url, f"/v2/receipts/{accepted.body['receiptId']}", self.source))
+        self.assertEqual(receipt, accepted.body)
+        self.assertEqual(self.migration_history()[0][:2], (1, "initial_workbench"))
+
+    def test_migration_rejects_unrecognized_legacy_without_modification(self):
+        for case, statement in (
+            ("missing-table", "DROP TABLE questions"),
+            ("different-schema", "ALTER TABLE questions ADD COLUMN unexpected TEXT"),
+            ("unexpected-version", "PRAGMA user_version=9"),
+            ("unexpected-owner", "PRAGMA application_id=9"),
+        ):
+            with self.subTest(case=case):
+                self.db_path = self.directory / f"{case}.sqlite"
+                self.create_legacy_database()
+                with closing(sqlite3.connect(self.db_path)) as db, db:
+                    db.execute(statement)
+                before = self.database_state()
+                self.assert_start_rejected("unrecognized unversioned workbench database")
+                self.assertEqual(self.database_state(), before)
+
+    def test_migration_rejects_divergent_or_newer_history_without_modification(self):
+        for case in ("changed-checksum", "invalid-checksum", "invalid-date", "future-version"):
+            with self.subTest(case=case):
+                self.db_path = self.directory / f"{case}.sqlite"
+                self.start_gateway()
+                baseline = self.migration_history()
+                self.kill_gateway()
+                with closing(sqlite3.connect(self.db_path)) as db, db:
+                    if case == "future-version":
+                        db.execute(
+                            "INSERT INTO refinery_schema_history(version,name,applied_on,checksum) VALUES (?,?,?,?)",
+                            (baseline[-1][0] + 1, "future_fixture", baseline[-1][2], baseline[-1][3]),
+                        )
+                    elif case == "invalid-date":
+                        db.execute("UPDATE refinery_schema_history SET applied_on='not a date' WHERE version=1")
+                    else:
+                        changed = str((int(baseline[0][3]) + 1) % 2**64)
+                        db.execute("UPDATE refinery_schema_history SET checksum=? WHERE version=1",
+                                   (changed if case == "changed-checksum" else "not a checksum",))
+                before = self.database_state()
+                self.assert_start_rejected()
+                self.assertEqual(self.database_state(), before)
+
+    def test_migration_rejects_an_unrelated_database_with_empty_history(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executescript(
+                "CREATE TABLE refinery_schema_history(version INTEGER PRIMARY KEY,name TEXT,applied_on TEXT,checksum TEXT);"
+                "CREATE TABLE unrelated(content TEXT);"
+                "INSERT INTO unrelated VALUES ('Foreign SQLite data');"
+            )
+        before = self.database_state()
+        self.assert_start_rejected("empty workbench migration history")
+        self.assertEqual(self.database_state(), before)
 
     def test_intake_auth_and_concurrent_idempotency_without_desktop(self):
         self.start_gateway()
@@ -551,6 +697,9 @@ if __name__ == "__main__":
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("gateway", type=Path, help="path to the built Gateway executable")
+        parser.add_argument("--legacy-gateway", type=Path, help="optional pre-migration Gateway executable")
         args = parser.parse_args()
         GatewayE2E.gateway = args.gateway.resolve(strict=True)
+        if args.legacy_gateway:
+            GatewayE2E.legacy_gateway = args.legacy_gateway.resolve(strict=True)
         unittest.main(argv=[sys.argv[0]], verbosity=2)

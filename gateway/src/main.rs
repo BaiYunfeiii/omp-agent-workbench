@@ -2,6 +2,7 @@ mod api;
 #[cfg(windows)]
 mod console;
 mod launch;
+mod migrations;
 mod store;
 
 use std::{env, error::Error, path::PathBuf, sync::Arc};

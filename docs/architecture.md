@@ -81,6 +81,14 @@
 
 **实施与复核。** 首轮用 SQLite 单写入者、回环 HTTP 快照和看板轮询。Windows 受管 Worker 持有独立原生控制台。唤起经会话自身核验问题绑定，隐藏或无法确认的窗口提供手动回到原会话的提示。待查运行保留名额，避免自动重放。已实现接口与证据见[本机联测](releases/increment-1.md)，交付条件见[新版验收](verification.md#新版协作验收)。
 
+#### SQLite schema 迁移
+
+Gateway 启动时运行嵌入二进制的 Refinery 迁移。在 [gateway/migrations](../gateway/migrations/) 追加 `V2__描述.sql` 等版本化脚本，由启动器管理事务。已经使用的脚本需要保留原文件和内容，后续更正通过新脚本完成。Git 为这些 SQL 固定 LF，避免同一提交在不同系统下得到不同校验和。Refinery 在 `refinery_schema_history` 记录版本、名称、时间和校验和。[Refinery 文档](https://docs.rs/crate/refinery/0.10.0)
+
+迁移、旧库基线登记和外键核对使用同一个 SQLite 写事务。旧版无历史库只有在完整 schema 与首个已交付版本匹配时才登记 V1，并保留已有数据。未知 schema、迁移历史缺失版本、校验和冲突和迁移 SQL 失败都会中止启动。Gateway 在迁移通过后恢复现场与服务请求。
+
+现有存储继续使用 `rusqlite 0.44`。Refinery 0.10 的内置驱动支持范围尚未覆盖该版本，薄适配层允许在现有连接的事务里调用迁移运行器。等原生支持覆盖当前版本且能保留同一事务边界时再考虑移除适配层。更轻量的 `rusqlite_migration` 以 `user_version` 记录进度，SQLx 自带迁移、适合已用 SQLx 的项目。参见 [Refinery 驱动依赖](https://crates.io/api/v1/crates/refinery-core/0.10.2/dependencies)、[rusqlite_migration](https://docs.rs/rusqlite_migration/latest/rusqlite_migration/) 和 [SQLx 迁移](https://docs.rs/sqlx/latest/sqlx/migrate/)。
+
 ### D33 三列看板与催办判断
 
 **本人已确认。** 按“现在需要我做什么”归列，首版采用「待我处理 / 进行中 / 已交付」。等待是工作状态，独立于是否轮到本人。取代之前四列的建议。[三列原型与实测范围](poc/010-desktop-board/README.md#三列看板与催办演练)

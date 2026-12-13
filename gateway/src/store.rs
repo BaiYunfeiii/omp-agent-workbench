@@ -218,8 +218,9 @@ impl Store {
         fs2::FileExt::try_lock_exclusive(&lock)?;
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(2))?;
-        db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
-        db.execute_batch(include_str!("schema.sql"))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        crate::migrations::apply_embedded(&mut db)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
         let tx = db.transaction()?;
         tx.execute_batch(
             "UPDATE tickets SET state='unknown', revision=revision+1,
