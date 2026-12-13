@@ -2,13 +2,16 @@
 
 Requires Pillow and permission to create a private Win32 desktop. This test
 never switches the input desktop and posts events only to its own test window.
-Gateway data and the activation adapter are synthetic. Captures go to .runtime.
+Captures go to .runtime. Pass --native to use real OMP ConPTY sessions and the
+production activation helper with a loopback fixture model.
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import time
 from unittest.mock import patch
 from uuid import uuid4
@@ -104,12 +107,16 @@ def expected_question_counts(test, ticket, first, second):
     assert sessions == {first["sessionId"]: 2, second["sessionId"]: 1}, sessions
 
 
-def run_window_test(test, executable):
-    ticket, first, second = prepare_ticket(test)
+def board_env(address, token):
     env = {name: value for name, value in os.environ.items() if name.upper() in {
         "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
     }}
-    env.update(OMP_WORKBENCH_URL=test.url, OMP_WORKBENCH_TOKEN=test.control)
+    return dict(env, OMP_WORKBENCH_URL=address, OMP_WORKBENCH_TOKEN=token)
+
+
+def run_window_test(test, executable):
+    ticket, first, second = prepare_ticket(test)
+    env = board_env(test.url, test.control)
     with patch.dict(os.environ, env, clear=True), desktop.desktop() as (name, desk):
         with desktop.launch(name, [executable], test.directory, False) as (job, pid, _):
             hwnd = desktop.wait_for(lambda: desktop.first_window(desk, pid), "production GPUI window")
@@ -162,10 +169,7 @@ def run_window_test(test, executable):
 
 def run_offline_test(test, executable):
     prepare_ticket(test)
-    env = {name: value for name, value in os.environ.items() if name.upper() in {
-        "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
-    }}
-    env.update(OMP_WORKBENCH_URL=test.url, OMP_WORKBENCH_TOKEN=test.control)
+    env = board_env(test.url, test.control)
     with patch.dict(os.environ, env, clear=True), desktop.desktop() as (name, desk):
         with desktop.launch(name, [executable], test.directory, False) as (job, pid, _):
             hwnd = desktop.wait_for(lambda: desktop.first_window(desk, pid), "production GPUI window")
@@ -180,15 +184,98 @@ def run_offline_test(test, executable):
             close(job, hwnd)
 
 
+def json_if_ready(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def fixture_state(folder, name):
+    failure = folder / "failure.txt"
+    if failure.exists():
+        raise RuntimeError(failure.read_text(encoding="utf-8"))
+    return json_if_ready(folder / name)
+
+
+def real_activations(folder):
+    path = folder / "activation.jsonl"
+    if not path.exists():
+        return []
+    # The child can still be writing the last line.
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n")[:-1]]
+
+
+def click_native_question(args, folder, name, desk, native_job):
+    ready = desktop.wait_for(lambda: fixture_state(folder, "ready.json"), "native OMP question", 30)
+    session = ready["native"]
+    group = desktop.info(native_job, 3, desktop.Members)
+    assert session["pid"] in group.ids[:group.count], "OMP outside isolated native test job"
+    native_window = session.get("window")
+    assert not session["visible"] and (not native_window or not desktop.visible(native_window)), (
+        "ConPTY unexpectedly has a visible window"
+    )
+    env = board_env(ready["address"], ready["control"])
+    with patch.dict(os.environ, env, clear=True), desktop.launch(
+        name, [args.board.resolve()], folder, False
+    ) as (board_job, pid, _):
+        hwnd = desktop.wait_for(lambda: desktop.first_window(desk, pid), "production GPUI window")
+        geometry = desktop.fit(hwnd, "gpui")
+        assert geometry["matched"], geometry
+        dpi = geometry["dpi"]
+        time.sleep(2)
+        click(hwnd, 120, 148, dpi)
+        time.sleep(0.5)
+        buttons = filled_rows(capture(hwnd, "native-details"), 1030, dpi, TEAL)
+        assert len(buttons) == 3, buttons
+        assert not real_activations(folder), "Unexpected activation before click"
+        click(hwnd, 1030, buttons[-1], dpi)
+        observed = desktop.wait_for(lambda: real_activations(folder), "production OMP activation request")
+        assert len(observed) == 1, observed
+        result = observed[0]
+        assert result["ticketId"] == ready["ticketId"], result
+        assert result["sessionId"] == session["id"], result
+        assert result["questionId"] == ready["questionId"], result
+        assert result["version"] == ready["version"], result
+        assert result["status"] == "unavailable", result
+        assert result["reason"] == "已核对原生会话，请手动切回对应终端", result
+        time.sleep(0.5)
+        assert real_activations(folder) == observed
+        capture(hwnd, "native-open-result")
+        close(board_job, hwnd)
+    return result
+
+
+def run_native_test(args):
+    modules = args.modules.resolve()
+    bun = modules / "bun/bin/bun.exe"
+    if not bun.is_file() or not (modules / "@oh-my-pi/pi-coding-agent/dist/cli.js").is_file():
+        raise RuntimeError("Install the isolated Bun and OMP versions before running --native")
+    with TemporaryDirectory(prefix="board-native-", dir=ROOT / ".runtime") as temporary:
+        folder = Path(temporary)
+        command = [bun, ROOT / "tests/omp-integrated.mjs", modules,
+                   f"--gateway={args.gateway.resolve()}", f"--board-fixture={folder}"]
+        with desktop.desktop() as (name, desk), desktop.launch(name, command, folder, False) as (native_job, _, _):
+            try:
+                result = click_native_question(args, folder, name, desk, native_job)
+            finally:
+                (folder / "done").touch()
+                desktop.wait_for(lambda: not desktop.info(native_job, 1, desktop.Accounting).active, "native fixture exit", 30)
+            assert fixture_state(folder, "verified.json") == {"verified": True}
+            print(f'GPUI clicked the exact real OMP question: {result["status"]} {result.get("reason", "")}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gateway", type=Path, default=ROOT / "gateway/target/debug/omp-workbench-gateway.exe")
     parser.add_argument("--board", type=Path, default=ROOT / "board/target/debug/omp-workbench-board.exe")
+    parser.add_argument("--native", action="store_true", help="Run the real native OMP scenario")
+    parser.add_argument("--modules", type=Path, default=ROOT / ".runtime/node_modules")
     args = parser.parse_args()
     if os.name != "nt" or not args.gateway.is_file() or not args.board.is_file():
         parser.error("Use Windows and build both production executables first")
     CAPTURES.mkdir(parents=True, exist_ok=True)
     desktop.api(desktop.U, "SetProcessDpiAwarenessContext", wintypes.BOOL, desktop.H)(-4)
+    if args.native:
+        run_native_test(args)
+        return
     for exercise in (run_window_test, run_offline_test):
         test = GatewayE2E()
         test.gateway = args.gateway.resolve()

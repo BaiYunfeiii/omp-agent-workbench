@@ -78,22 +78,26 @@ Gateway 通过 `OMP_WORKBENCH_LAUNCH` 读取本机 JSON。配置、凭据、个�
 
 ~~~powershell
 python tests/gateway_e2e.py gateway/target/debug/omp-workbench-gateway.exe
+cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path board/Cargo.toml
 npm install --prefix .runtime --no-save --package-lock=false @oh-my-pi/pi-coding-agent@19.2.1 bun@1.4.4
 .runtime/node_modules/bun/bin/bun.exe tests/omp-native.mjs .runtime/node_modules
 .runtime/node_modules/bun/bin/bun.exe tests/omp-integrated.mjs .runtime/node_modules
+.runtime/node_modules/bun/bin/bun.exe tests/omp-approval-stop.mjs .runtime/node_modules
 ~~~
 
-装有 Python Pillow、可创建 Win32 私有桌面的 Windows 环境可执行 `python -B tests/board_window_smoke.py`。截图写入忽略目录。
+给 Gateway 黑盒命令加上 `--legacy-gateway <上一版可执行文件>` 可复验上一版实际建库后保留回执的用例。装有 Python Pillow、可创建 Win32 私有桌面的 Windows 环境可执行 `python -B tests/board_window_smoke.py`。加上 `--native` 可复验真实 GPUI 到真实 OMP ConPTY 的点击链路。截图写入忽略目录。
 
 | 实测 | 结果 |
 | --- | --- |
-| Gateway 黑盒，5 项通过 | 并发重投只入一单，凭据相互隔离。A 执行与 B 等待分别保留。双击只发一次激活。同一问题交接后旧会话和错节点无法处理。满额时继续收件、查询和叫停。强退 Gateway 后保留未答与未知名额，旧运行凭据无法重复派工。Router、Worker 和激活器为合成进程 |
+| Gateway 黑盒，11 项通过 | 并发重投只入一单，凭据相互隔离。A 执行与 B 等待分别保留。双击只发一次激活。旧会话和错节点无法处理交接后的问题。满额时继续收件、查询和叫停。强退 Gateway 后保留未答与未知名额。新增 Refinery 验证覆盖用上一版 Gateway 建库后保留回执和去重，新库重复启动、拒绝未知 schema 和错误迁移历史。Rust 单测确认升级失败时基线登记和 schema 修改一起回滚 |
 | 真实 GPUI + 真实 Gateway | Windows 私有桌面验证关窗收件、重开、同目录双会话详情、双击本机入口、界面叫停后旧题保留且入口禁用、断线保留快照并禁用操作。激活目标由合成适配器记录 |
+| 真实 GPUI + 真实 Gateway + OMP ConPTY | 同目录 A 有两题，B 有一题。点击 B 后，原生 OMP 入口只收到 B 的准确问题、会话和版本，核对后提示手切窗口。三个问题都保留，两个原生会话仍可使用 |
 | 真实 Gateway + OMP | 同一合成原文在修改 Router 的隔离 AGENTS 前后得到调研与澄清两种处置。受管 Worker 在原生 TUI 提问，实际切到经典控制台前台，并在名额为 1 时被叫停。两个同目录手开 ConPTY 验证旧版本 409、B 接收交接并回答、A 原生提交表单后继续且另一讨论仍保留。手开 ConPTY 核验成功后提示手切 |
 | 原生能力对照 | 普通与受管 OMP 均加载合成 Skill，能查回相同的 Mnemopi 记忆，原生工具清单及写入审批拒绝一致。另验带默认值的原生表单超时不确认业务决定。两组均用同一隔离配置和脚本模型 |
+| 原生审批期间叫停 | 真实受管 OMP 的写入审批占用唯一名额，Gateway 仍可收件、重投去重和查询。叫停后，独立进程句柄确认后续 Router 发出模型请求时原 Worker 已退出。待批项保留在停止历史，合成写入未发生 |
 
-桌面的双击检查与原生控制台的前台检查来自两条复验。自动执行的经典控制台证据通过 Gateway 接口触发。当前叫停针对 Gateway 持有的进程，派生进程和已发起工具动作需核对现场。原生审批期间叫停、已有讨论与原生表单合并提醒待复验。
+GPUI 实际点击已到达正确的原生 ConPTY 会话。经典控制台切到前台仍由 Gateway 接口单独验证，GPUI 到经典控制台前台的整链结果待工作机验证。当前叫停针对 Gateway 持有的进程，派生进程和已发起工具动作需核对现场。已有讨论与原生表单合并提醒待复验。
 
 ## 本轮取舍
 

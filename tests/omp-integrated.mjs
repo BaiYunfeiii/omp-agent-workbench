@@ -1,6 +1,6 @@
 // Windows integration with the Rust Gateway, real OMP, and loopback-only synthetic model responses.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { withTerminals } from "../experiments/terminal/fixture.mjs";
 
@@ -9,11 +9,19 @@ const gatewayArg = process.argv.find(argument => argument.startsWith("--gateway=
 const binary = gatewayArg
   ? resolve(repo, gatewayArg.slice("--gateway=".length))
   : join(repo, "gateway", "target", "debug", "omp-workbench-gateway.exe");
+const boardArg = process.argv.find(argument => argument.startsWith("--board-fixture="));
+const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
 const extension = join(repo, "omp", "workbench.ts");
 const control = "fixture-control-token-2026-only";
 const source = "fixture-ingress-token-2026-only";
 const modelEvidence = [];
 const form = "<form><label>Fixture scope<input name='scope' type='text'></label></form>";
+
+function publishFixture(name, value) {
+  const path = join(boardFixture, name);
+  writeFileSync(path + ".tmp", JSON.stringify(value));
+  renameSync(path + ".tmp", path);
+}
 
 function completion(delta, finish) {
   const chunk = (value, finish_reason = null) => `data: ${JSON.stringify({
@@ -27,10 +35,24 @@ function completion(delta, finish) {
 await withTerminals(import.meta.path, root => {
   const probe = join(root, "observe.ts");
   writeFileSync(probe, `
+    import { dlopen } from "bun:ffi";
     import { writeFileSync } from "node:fs";
     export default function observe(pi) {
       pi.on("session_start", (_,ctx) => {
-        writeFileSync("ready",JSON.stringify({ui:ctx.hasUI,tty:!!process.stdin.isTTY,id:ctx.sessionManager.getSessionId()}));
+        const state = { ui: ctx.hasUI, tty: !!process.stdin.isTTY, id: ctx.sessionManager.getSessionId() };
+        if (${Boolean(boardFixture)}) {
+          const kernel = dlopen("kernel32.dll", { GetConsoleWindow: { args: [], returns: "ptr" } });
+          const user = dlopen("user32.dll", { IsWindowVisible: { args: ["ptr"], returns: "i32" } });
+          try {
+            state.window = kernel.symbols.GetConsoleWindow();
+            state.visible = Boolean(state.window && user.symbols.IsWindowVisible(state.window));
+          } finally {
+            user.close();
+            kernel.close();
+          }
+          state.pid = process.pid;
+        }
+        writeFileSync("ready", JSON.stringify(state));
       });
     }
   `);
@@ -83,12 +105,30 @@ await withTerminals(import.meta.path, root => {
   assert.equal(routerStatus, 0, `native Router diagnostic: ${routerError}`);
   assert.equal(JSON.parse(routerOutput).action, "research");
   modelEvidence.length = 0;
+  const activation = [process.execPath];
+  if (boardFixture) {
+    const observation = join(root, "observe-activation.ts");
+    writeFileSync(observation, `
+      import { appendFileSync } from "node:fs";
+      const send = globalThis.fetch;
+      globalThis.fetch = async (url, request) => {
+        const response = await send(url, request);
+        const { ticketId, sessionId, questionId, version } = JSON.parse(request.body);
+        const { status, reason } = await response.clone().json();
+        appendFileSync(${JSON.stringify(join(boardFixture, "activation.jsonl"))},
+          JSON.stringify({ ticketId, sessionId, questionId, version, status, reason }) + "\\n");
+        return response;
+      };
+    `);
+    activation.push("--preload", observation);
+  }
+  activation.push(join(repo, "omp", "activate.mjs"));
   const launch = join(root, "launch.json");
   writeFileSync(launch, JSON.stringify({
     cwd, router: [process.execPath, join(repo, "omp", "router.mjs")],
     worker: [process.execPath, "--preload", join(root, "offline.ts"), cli, "--model", "fixture/unused",
       "--tools", "ask,workbench_report", "--no-lsp", "--extension", extension],
-    activation: [process.execPath, join(repo, "omp", "activate.mjs")],
+    activation,
   }));
   const gateway = Bun.spawn([binary], { cwd, env: { ...process.env,
     OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: "0",
@@ -116,7 +156,7 @@ await withTerminals(import.meta.path, root => {
       return { status: result.status, body: value ? JSON.parse(value) : undefined };
     };
     const snapshot = async () => (await receive("/v2/snapshot")).body;
-    if (!process.argv.includes("--manual-only")) {
+    if (!boardFixture && !process.argv.includes("--manual-only")) {
       const ingress = { eventId: "fixture-router-01", kind: "request", text: "调研合成订单取消期限", tags: ["合成"] };
       const accepted = await receive("/v2/inbox", ingress, source);
       assert.equal(accepted.status, 202);
@@ -163,6 +203,29 @@ await withTerminals(import.meta.path, root => {
     a.write("/workbench question 合成问题二");
     const questions = await until(async () => (await snapshot()).tickets.find(item => item.id === manual.id)?.sessions
       .find(session => session.id === a.initial.id && session.questions.length === 2), () => a.tail().slice(-2400));
+    if (boardFixture) {
+      assert.ok(a.initial.tty && !a.initial.visible && b.initial.tty && !b.initial.visible);
+      b.write("/workbench question 合成问题三");
+      const target = await until(async () => (await snapshot()).tickets.find(item => item.id === manual.id)?.sessions
+        .find(session => session.id === b.initial.id && session.questions.length === 1), () => b.tail().slice(-2400));
+      const tickets = (await snapshot()).tickets;
+      assert.equal(tickets.length, 1);
+      assert.equal(tickets[0].sessions.length, 2);
+      const [wanted] = target.questions;
+      publishFixture("ready.json", {
+        address, control, native: b.initial, ticketId: manual.id, questionId: wanted.id, version: wanted.version,
+      });
+      await until(() => existsSync(join(boardFixture, "done")), () => snapshot(), 500);
+      const after = (await snapshot()).tickets;
+      assert.equal(after.length, 1);
+      assert.deepEqual(after[0].sessions.map(session => [session.id, session.questions]), [
+        [a.initial.id, questions.questions], [b.initial.id, target.questions],
+      ]);
+      await b.close();
+      await a.close();
+      publishFixture("verified.json", { verified: true });
+      return;
+    }
     const question = questions.questions.find(item => item.summary === "合成问题一");
     const ref = { sessionId: a.initial.id, version: question.version };
     const openPath = `/v2/questions/${question.id}/open`;
@@ -211,10 +274,13 @@ await withTerminals(import.meta.path, root => {
     gateway.kill();
     await gateway.exited;
   }
+}).catch(error => {
+  if (boardFixture) writeFileSync(join(boardFixture, "failure.txt"), String(error));
+  throw error;
 });
 
-async function until(check, context) {
-  for (let attempt = 0; attempt < 180; attempt++) {
+async function until(check, context, attempts = 180) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const result = await check();
     if (result) return result;
     await Bun.sleep(100);
