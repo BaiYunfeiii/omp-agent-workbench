@@ -81,7 +81,7 @@ python -B tests/standalone_omp.py $omp $zip
 
 ## B074 本机启动
 
-2026-12-14 · Windows x64 · v0.1.2-preview。默认启动见 [QUICKSTART](QUICKSTART.md)。
+2026-12-14 · Windows x64 · v0.1.2。默认启动见 [QUICKSTART](QUICKSTART.md)。
 
 - 独立临时 LOCALAPPDATA 下不设置工作台变量启动，在当前 Windows 用户环境中生成两枚不同的凭据。退出后从未继承这两项的进程重启，核对两值未变化、数据库自动创建、收件同号重投返回原回执。控制凭据可读快照，来源凭据不能读快照。
 - GPUI 在私有桌面从无工作台地址和凭据的进程启动，读取用户控制凭据连接默认地址的测试 Gateway。用合成工单验证查看详情、定位问题、关窗重开、停止和确认。

@@ -6,18 +6,23 @@
 
 ## 使用 Windows x64 预编译包
 
-**v0.1.2-preview 本机试用**　解压后先双击 `omp-workbench-gateway.exe`，显示监听地址后再双击 `omp-workbench-board.exe`。默认本机会自动创建数据库，将缺少的两枚凭据保存为 Windows 当前用户环境变量。同账号程序可以读取这些明文凭据。详见[启动、配置与轮换](docs/releases/QUICKSTART.md)。
+下载 [v0.1.2 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.2/omp-agent-workbench-v0.1.2-windows-x64.zip)，完整解压后按顺序启动。
 
-**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** 下载 [v0.1.1 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.1/omp-agent-workbench-v0.1.1-windows-x64.zip) 并完整解压，用 PowerShell 打开解压目录，按 [v0.1.1 启动说明](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.1/docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。[官方独立版 OMP 19.2.1 已通过联测](docs/releases/mvp.md#独立版-omp-联测)。如果你用的是 npm 版，请保留 OMP 自身的运行依赖。
+1. 双击 `omp-workbench-gateway.exe`，等窗口显示监听地址，保留该窗口。
+2. 双击 `omp-workbench-board.exe`。关掉看板后 Gateway 仍可收件。
 
-| 想做什么 | v0.1.1 需要准备什么 |
+默认启动会自动创建数据库，并将缺失的两枚凭据保存为 Windows 当前用户环境变量。**同账号程序可读取这些明文凭据。** 详见[启动、配置与轮换](docs/releases/QUICKSTART.md)。
+
+已有 OMP 的用户可以沿用模型、登录和审批设置。工作台无需另装 Bun、Rust 或 Node.js。[官方独立版 OMP 19.2.1 已通过联测](docs/releases/mvp.md#独立版-omp-联测)。如果使用 npm 版，请保留 OMP 自身的运行依赖。
+
+| 想做什么 | 需要准备什么 |
 | --- | --- |
-| 只用看板和本机收件 | 无需 OMP。第 1 步选手动模式，第 2 步启动 Gateway 和看板。默认回环端口 41741。 |
-| 用现有 OMP 建卡、关联或答复 | 同一 PowerShell 窗口切到项目目录，运行 `omp --extension $extension`。会话核对成功但窗口无法前置时，按提示手动切回。 |
-| 自动派工 | 第 1 步选择调研模式，指定可信项目。配置工具识别 `omp.exe` 或标准 npm `omp.cmd`，默认使用 OMP 已配置的模型。 |
-| 从其他本机程序投递 | 第 4 步启动独立监听器，给客户端单独的监听器凭据。 |
+| 只用看板和本机收件 | 无需 OMP。按上方顺序启动即可，默认回环端口 41741。 |
+| 用现有 OMP 建卡、关联或答复 | 按启动指南第 1 至 3 步配置手动模式并加载扩展。窗口无法前置时，按提示手动切回。 |
+| 自动派工 | 按启动指南第 1 步选择调研模式，指定可信项目。配置工具识别 `omp.exe` 或标准 npm `omp.cmd`，默认使用 OMP 已配置的模型。 |
+| 从其他本机程序投递 | 按启动指南第 4 步启动独立监听器，给客户端单独的监听器凭据。 |
 
-首次使用 OMP 请先安装并确认能正常对话。若下载的是 [GitHub Releases](https://github.com/BaiYunfeiii/omp-agent-workbench/releases) 中的 v0.1.0，请按旧包自带的说明操作。v0.1.1 新增的 `configure` 和 `listener` 命令仅适用于新版 Gateway。
+首次使用 OMP 请先安装并确认能正常对话。若使用旧版工作台，请按对应版本包内的启动说明操作。
 
 ## 从这里开始
 

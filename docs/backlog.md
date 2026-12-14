@@ -29,7 +29,7 @@
 
 ### B074 本机首次启动自动配置
 
-**v0.1.2-preview 本机已验。** 默认 Gateway 直接启动，缺失的控制和来源凭据自动生成并保存到 Windows 用户环境。看板即使在没有继承凭据的旧终端中启动也可连接。见 [D39](architecture.md#d39-windows-本机凭据) 和[复验记录](releases/mvp.md#b074-本机启动)。
+**v0.1.2 本机已验。** 默认 Gateway 直接启动，缺失的控制和来源凭据自动生成并保存到 Windows 用户环境。看板即使在没有继承凭据的旧终端中启动也可连接。见 [D39](architecture.md#d39-windows-本机凭据) 和[复验记录](releases/mvp.md#b074-本机启动)。
 
 ## 相关验证项
 

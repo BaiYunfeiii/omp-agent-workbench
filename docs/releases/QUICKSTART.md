@@ -1,4 +1,4 @@
-# OMP Agent 工作台 · Windows x64 · v0.1.2-preview
+# OMP Agent 工作台 · Windows x64 · v0.1.2
 
 ## 本机直接启动
 
