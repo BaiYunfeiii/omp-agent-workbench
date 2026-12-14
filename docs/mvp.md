@@ -75,6 +75,8 @@
 
 ### MVP 后续迭代
 
+**已确认的设计方向，尚未开发。** [任务类型交给 Agent 决定](architecture.md#d42-任务类型由-agent-判断)。本人交代结果与限制，在看板新建和托管时都不必选工作类型。详见[入口提议与验收](poc/011-session-adoption/README.md)。
+
 [B073 预编译包复用已有 OMP](backlog.md#b073-复用已配置的-omp免装独立-bun) 已在 Windows x64 [本机复验](releases/mvp.md#b073-预编译包)。工作台可沿用 OMP 自身环境完成原生扩展接入、自动派工、窗口定位和独立监听器投递。
 
 ### 明确推迟
