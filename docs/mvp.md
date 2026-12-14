@@ -75,9 +75,9 @@
 
 ### MVP 后续迭代
 
-**已确认的设计方向，尚未开发。** 看板只设[「新建任务」一个入口](architecture.md#d43-统一提交入口)。写下委托即可独立分派。要接续已退出的会话，拟从[最近会话下拉框](poc/011-session-adoption/interaction.html#sessions)选择。工作台自动新建或沿用工单，[任务类型由 Agent 判断](architecture.md#d42-任务类型由-agent-判断)。见[交互与验收](poc/011-session-adoption/README.md)。
+**本机预览已联测。** 看板用[「新建任务」一个入口](architecture.md#d43-统一提交入口)交办。可独立新办，也可从最近会话中选取已退出的 OMP 对话。工作台自动新建或沿用工单，[任务类型由 Agent 判断](architecture.md#d42-任务类型由-agent-判断)。实际能力受启动配置限制，见[操作与验证](releases/board-tasks.md)。
 
-**设置提议。** [默认工作目录](architecture.md#d44-默认工作目录提议)让多个仓库可以共用一个启动位置。独立新任务可以按需换一次目录，接续原会话时保留原位置。
+**本机设置。** [默认工作目录](architecture.md#d44-默认工作目录)让多个仓库可以共用一个启动位置。独立新任务可以按需换一次目录，接续原会话时保留原位置。
 
 [B073 预编译包复用已有 OMP](backlog.md#b073-复用已配置的-omp免装独立-bun) 已在 Windows x64 [本机复验](releases/mvp.md#b073-预编译包)。工作台可沿用 OMP 自身环境完成原生扩展接入、自动派工、窗口定位和独立监听器投递。
 

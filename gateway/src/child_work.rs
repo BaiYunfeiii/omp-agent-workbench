@@ -64,7 +64,7 @@ pub fn enqueue(
         Option<String>,
     ) = db
         .query_row(
-            "SELECT COALESCE(worker_scope,scope),decision_revision,state,profile_id,profile_pin
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1) THEN 'research' ELSE COALESCE(worker_scope,scope) END,decision_revision,state,profile_id,profile_pin
              FROM tickets WHERE id=?1",
             [ticket],
             |row| {

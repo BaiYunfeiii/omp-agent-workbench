@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod compose;
 mod gateway;
 mod tag_input;
 
@@ -346,6 +347,7 @@ enum SyncState {
 }
 
 struct Board {
+    composer: compose::Composer,
     client: Option<Client>,
     snapshot: Option<Snapshot>,
     sync: SyncState,
@@ -382,6 +384,7 @@ impl Board {
             Err(problem) => (None, SyncState::Unavailable(problem)),
         };
         let mut board = Self {
+            composer: compose::Composer::new(cx),
             client,
             snapshot: None,
             sync,
@@ -763,6 +766,24 @@ impl Board {
                             })),
                     )
                     .child(text("OMP 工作台", 17., INK).font_weight(FontWeight::BOLD))
+                    .child(
+                        button("settings", "设置", None, self.sync == SyncState::Current).on_click(
+                            cx.listener(|board, _, window, cx| {
+                                board.open_composer(true, window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        button(
+                            "create",
+                            "＋ 新建任务",
+                            Some(TEAL),
+                            self.sync == SyncState::Current,
+                        )
+                        .on_click(cx.listener(|board, _, window, cx| {
+                            board.open_composer(false, window, cx)
+                        })),
+                    )
                     .child(div().flex_1())
                     .when_some(
                         self.snapshot
@@ -1097,6 +1118,16 @@ impl Board {
             )
             .child(text("原始委托", 12., MUTED))
             .child(text(ticket.text.clone(), 14., INK))
+            .when_some(
+                ticket.instruction.as_ref().filter(|i| **i != ticket.text),
+                |body, request| {
+                    body.child(text("本次委托", 12., MUTED))
+                        .child(text(request.clone(), 14., INK))
+                },
+            )
+            .when_some(ticket.working_directory.as_ref(), |body, path| {
+                body.child(text(format!("工作目录  {path}"), 13., TEAL).whitespace_normal())
+            })
             .when_some(ticket.project_id.as_ref(), |body, project| {
                 body.child(text(format!("项目 {project}"), 12., MUTED))
             })
@@ -1308,7 +1339,19 @@ impl Board {
             } else {
                 "叫停工单"
             };
-            bar.when_some(ticket.execution_gate(), |bar, paused| {
+            bar.when(
+                ticket.state == "clarify"
+                    && ticket.scope.as_deref() == Some("agent")
+                    && ticket.paused != Some(true),
+                |bar| {
+                    bar.child(
+                        button("add-clarification", "补充委托", Some(TEAL), actionable).on_click(
+                            cx.listener(|b, _, window, cx| b.open_composer(false, window, cx)),
+                        ),
+                    )
+                },
+            )
+            .when_some(ticket.execution_gate(), |bar, paused| {
                 let action = Action::SetExecutionGate {
                     ticket: ticket.id.clone(),
                     paused: !paused,
@@ -1405,7 +1448,7 @@ impl Board {
                     panel.child(self.stop_control(ticket, cx))
                 });
         } else {
-            panel = panel.child(text("当前快照未包含这张工单", 14., MUTED));
+            panel = panel.child(text("正在同步工单…", 14., MUTED));
         }
         div()
             .absolute()
@@ -1467,6 +1510,10 @@ impl Render for Board {
             .text_size(px(14.))
             .line_height(px(21.))
             .on_key_down(cx.listener(|board, key: &KeyDownEvent, window, cx| {
+                if board.composer.opened() {
+                    board.composer_key(key, window, cx);
+                    return;
+                }
                 if key.keystroke.key == "escape" {
                     if board.tag_draft.is_some() {
                         if board.tag_input.read(cx).value().is_some() {
@@ -1505,6 +1552,9 @@ impl Render for Board {
             )
             .when_some(self.selected.as_deref(), |board, id| {
                 board.child(self.detail(id, cx))
+            })
+            .when(self.composer.opened(), |board| {
+                board.child(self.composer_view(cx))
             })
     }
 }

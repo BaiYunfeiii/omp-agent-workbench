@@ -3060,8 +3060,10 @@ dependencies = [
  "gpui",
  "percent-encoding",
  "serde",
+ "serde_json",
  "unicode-segmentation",
  "ureq",
+ "uuid",
  "winreg",
 ]
 

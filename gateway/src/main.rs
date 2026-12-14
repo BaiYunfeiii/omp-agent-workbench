@@ -11,6 +11,7 @@ mod limits;
 mod local;
 mod loopback;
 mod migrations;
+mod picker;
 mod projects;
 mod reminders;
 mod resources;

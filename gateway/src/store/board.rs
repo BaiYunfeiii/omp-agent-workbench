@@ -1,0 +1,447 @@
+//! Versioned defaults and pinned execution targets for the board only.
+use super::*;
+use crate::picker::Candidate;
+use sha2::{Digest, Sha256};
+use std::{fs, path::PathBuf};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub instance: String,
+    pub revision: i64,
+    pub cwd: Option<String>,
+    pub dispatch: bool,
+    pub sessions: bool,
+    pub config: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingUpdate {
+    pub instance: String,
+    pub revision: i64,
+    pub cwd: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Submission {
+    pub instance: String,
+    pub event_id: String,
+    pub revision: i64,
+    pub config: Option<String>,
+    pub text: String,
+    pub cwd: String,
+    pub one_time: bool,
+    pub session: Option<Candidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clarify: Option<Clarification>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Clarification {
+    pub ticket_id: String,
+    pub ticket_revision: i64,
+}
+
+/// A directory choice can change between displaying the draft and starting the process.
+/// Store a normalized path plus the OS directory identity, independent of its contents.
+pub fn directory(value: &str) -> Result<(PathBuf, String)> {
+    let path = Path::new(value);
+    if !path.is_absolute() || value.len() > 4096 || value.chars().any(char::is_control) {
+        return Err(Failure::Invalid);
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    {
+        return Err(Failure::Invalid);
+    }
+    let real = path.canonicalize().map_err(|_| Failure::Invalid)?;
+    let meta = fs::metadata(&real).map_err(|_| Failure::Invalid)?;
+    if !meta.is_dir() || fs::read_dir(&real).is_err() {
+        return Err(Failure::Invalid);
+    }
+    #[cfg(windows)]
+    let identity = {
+        use std::os::windows::fs::MetadataExt;
+        meta.creation_time().to_string()
+    };
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", meta.dev(), meta.ino())
+    };
+    let tag = format!(
+        "{:x}",
+        Sha256::digest(format!("{}\0{}", real.display(), identity).as_bytes())
+    );
+    Ok((real, tag))
+}
+
+#[derive(Clone)]
+pub struct BoardRun {
+    pub cwd: PathBuf,
+    pub location_key: String,
+    pub resume_id: Option<String>,
+    pub stamp: Option<String>,
+    pub claim: Option<String>,
+}
+
+impl BoardRun {
+    pub fn check(&self) -> bool {
+        self.cwd
+            .to_str()
+            .and_then(|s| directory(s).ok())
+            .is_some_and(|(_, k)| k == self.location_key)
+    }
+}
+pub(super) fn consume_claim(
+    db: &Connection,
+    claim: &str,
+    token: &str,
+    ticket: &str,
+    binding: &Binding,
+) -> Result<bool> {
+    let (cwd, key, resume): (String, String, Option<String>) = db
+        .query_row(
+            "SELECT b.cwd,b.location_key,b.resume_id FROM board_targets b
+         JOIN tickets t ON t.id=b.ticket_id JOIN runs r ON r.ticket_id=t.id
+         JOIN board_claims a ON a.token=r.token
+         WHERE t.id=?1 AND a.claim=?2 AND r.token=?3 AND r.state='active' AND r.role='worker'
+           AND t.paused=0 AND t.state='working'",
+            params![ticket, claim, token],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Failure::Conflict)?;
+    if directory(&binding.cwd)?.1 != key
+        || directory(&cwd)?.1 != key
+        || resume.as_ref().is_some_and(|s| *s != binding.session_id)
+        || binding.session_file.is_none()
+    {
+        return Err(Failure::Conflict);
+    }
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND (ticket_id<>?2 OR ?3 IS NULL))",
+        params![binding.session_id, ticket, resume],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Failure::Conflict);
+    }
+    db.execute("DELETE FROM board_claims WHERE token=?1", [token])?;
+    db.execute(
+        "UPDATE board_targets SET resume_id=NULL,stamp=NULL WHERE ticket_id=?1",
+        [ticket],
+    )?;
+    Ok(resume.is_some())
+}
+
+impl Store {
+    pub fn claim_board(&mut self, claim: &str, binding: Binding) -> Result<serde_json::Value> {
+        let ticket = binding.ticket_id.as_deref().ok_or(Failure::Invalid)?;
+        let (token, text, verification): (String, String, bool) = self
+            .db
+            .query_row(
+                "SELECT c.token,b.request_text,b.verification_required FROM board_claims c
+            JOIN runs r ON r.token=c.token JOIN board_targets b ON b.ticket_id=r.ticket_id
+            WHERE r.ticket_id=?1 AND c.claim=?2 AND r.state='active'",
+                params![ticket, claim],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or(Failure::Unauthorized)?;
+        let session = binding.session_id.clone();
+        let ticket = self.bind_inner(binding, Some(&token), Some(claim))?;
+        Ok(
+            serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,
+           "request":text,"verificationRequired":verification}),
+        )
+    }
+
+    pub fn board_gate(
+        &mut self,
+        ticket: &str,
+        paused: bool,
+        revision: i64,
+        launch: Option<&Launch>,
+    ) -> Result<()> {
+        let pending = self
+            .db
+            .query_row(
+                "SELECT b.cwd,b.location_key,b.config_key FROM board_targets b WHERE ticket_id=?1",
+                [ticket],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if !paused && let Some((cwd, expected, config)) = pending {
+            let launch = launch
+                .filter(|l| l.dispatch_enabled())
+                .ok_or(Failure::Conflict)?;
+            if directory(&cwd)?.1 != expected
+                || config.as_ref().is_some_and(|c| c != &launch.config_key)
+            {
+                return Err(Failure::Conflict);
+            }
+            let profile = launch.board_profile(Path::new(&cwd))?;
+            if config.is_none() {
+                let tx = self.db.transaction()?;
+                let n=tx.execute("UPDATE tickets SET paused=0,revision=revision+1,profile_id=?3,profile_pin=?4,waiting='等 Router 分派'
+                    WHERE id=?1 AND revision=?2 AND state='queued' AND paused=1",
+                    params![ticket,revision,profile.as_ref().map(|p|&p.id),profile.as_ref().map(|p|&p.pin)])?;
+                if n != 1 {
+                    return Err(Failure::Conflict);
+                }
+                tx.execute(
+                    "UPDATE board_targets SET config_key=?2 WHERE ticket_id=?1",
+                    params![ticket, launch.config_key],
+                )?;
+                tx.commit()?;
+                return Ok(());
+            }
+        }
+        self.set_gate(ticket, paused, revision)
+    }
+}
+
+pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<BoardRun>> {
+    let result=db.query_row("SELECT cwd,location_key,config_key,resume_id,stamp FROM board_targets WHERE ticket_id=?1",
+        [ticket],|r| Ok((BoardRun{cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None},r.get::<_,Option<String>>(2)?))).optional()?;
+    let Some((run, config)) = result else {
+        return Ok(None);
+    };
+    if config.as_ref() != Some(&launch.config_key) || !run.check() {
+        return Err(Failure::Conflict);
+    }
+    launch.board_profile(&run.cwd)?;
+    Ok(Some(run))
+}
+
+impl Store {
+    pub fn settings(&self, launch: Option<&Launch>) -> Result<Settings> {
+        let launch = launch.filter(|l| l.dispatch_enabled());
+        Ok(self.db.query_row(
+            "SELECT instance,revision,cwd FROM board_settings WHERE singleton=1",
+            [],
+            |row| {
+                Ok(Settings {
+                    instance: row.get(0)?,
+                    revision: row.get(1)?,
+                    cwd: row
+                        .get::<_, Option<String>>(2)?
+                        .or_else(|| launch.map(|l| l.root().to_string_lossy().into_owned())),
+                    dispatch: launch.is_some(),
+                    sessions: launch.is_some_and(|l| l.omp_cli().is_some()),
+                    config: launch.map(|l| l.config_key.clone()),
+                })
+            },
+        )?)
+    }
+
+    pub fn update_settings(
+        &self,
+        change: SettingUpdate,
+        launch: Option<&Launch>,
+    ) -> Result<Settings> {
+        let (_, key) = directory(&change.cwd)?;
+        if let Some(l) = launch.filter(|l| l.dispatch_enabled()) {
+            l.board_profile(Path::new(&change.cwd))?;
+        }
+        if self.db.execute(
+            "UPDATE board_settings SET cwd=?1,location_key=?2,revision=revision+1
+           WHERE singleton=1 AND instance=?3 AND revision=?4",
+            params![change.cwd, key, change.instance, change.revision],
+        )? != 1
+        {
+            return Err(Failure::Conflict);
+        }
+        self.settings(launch)
+    }
+
+    pub fn replay(&self, request: &Submission) -> Result<Option<Receipt>> {
+        let prior = self
+            .db
+            .query_row(
+                "SELECT body,response FROM board_submissions WHERE event_id=?1",
+                [&request.event_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((saved, response)) = prior {
+            if saved != serde_json::to_string(request).expect("board request") {
+                return Err(Failure::Conflict);
+            }
+            return Ok(Some(
+                serde_json::from_str(&response).map_err(|_| Failure::Conflict)?,
+            ));
+        }
+        Ok(None)
+    }
+
+    pub fn annotate(&self, item: &mut Candidate) -> Result<()> {
+        let mut stmt=self.db.prepare("SELECT t.id,t.revision,t.state,s.seen,s.cwd,t.paused,
+           EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state IN ('active','unknown')),
+           EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND session_id=s.id AND pending=1 AND kind IN ('ask','approval'))
+           FROM sessions s JOIN tickets t ON t.id=s.ticket_id WHERE s.id=?1")?;
+        let mut rows = stmt.query([&item.session_id])?;
+        if let Some(r) = rows.next()? {
+            let ticket: String = r.get(0)?;
+            let state: String = r.get(2)?;
+            let cwd: String = r.get(4)?;
+            let conflict = r.get::<_, i64>(3)? >= now() - LEASE_SECONDS
+                || r.get::<_, bool>(5)?
+                || r.get::<_, bool>(6)?
+                || r.get::<_, bool>(7)?
+                || cwd != item.cwd
+                || state != "active";
+            item.ticket_id = Some(ticket);
+            item.ticket_revision = Some(r.get(1)?);
+            let manual:bool=self.db.query_row("SELECT scope='manual' AND NOT EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=tickets.id) FROM tickets WHERE id=?1",[item.ticket_id.as_ref().unwrap()],|r|r.get(0))?;
+            if !manual || conflict || rows.next()?.is_some() {
+                item.blocked = Some("请先核对原工单".into())
+            }
+        }
+        if let Some(state)=self.db.query_row("SELECT t.state FROM board_targets b JOIN tickets t ON t.id=b.ticket_id WHERE b.resume_id=?1",[&item.session_id],|r|r.get::<_,String>(0)).optional()? {
+            item.blocked=Some(if state=="stopped"{"原工单已叫停，请先核对"}else{"已在等待接续"}.into());
+        }
+        Ok(())
+    }
+
+    // The caller revalidates the ACP result outside the database lock. Repeat all
+    // mutable database checks after that await and before inserting anything.
+    pub fn submit_board(
+        &mut self,
+        input: Submission,
+        launch: Option<&Launch>,
+    ) -> Result<(Receipt, bool)> {
+        if let Some(old) = self.replay(&input)? {
+            return Ok((old, true));
+        }
+        let settings = self.settings(launch)?;
+        if settings.instance != input.instance
+            || settings.revision != input.revision
+            || settings.config != input.config
+        {
+            return Err(Failure::Conflict);
+        }
+        let (_, key) = directory(&input.cwd)?;
+        if let Some(item) = &input.session {
+            if !settings.sessions
+                || input.one_time
+                || input.cwd != item.cwd
+                || item.blocked.is_some()
+            {
+                return Err(Failure::Invalid);
+            }
+            let mut current = item.clone();
+            current.ticket_id = None;
+            current.ticket_revision = None;
+            self.annotate(&mut current)?;
+            if &current != item {
+                return Err(Failure::Conflict);
+            }
+        } else if !input.one_time && input.clarify.is_none() {
+            let saved: Option<String> =
+                self.db
+                    .query_row("SELECT location_key FROM board_settings", [], |r| r.get(0))?;
+            if settings.cwd.as_ref() != Some(&input.cwd) || saved.is_some_and(|v| v != key) {
+                return Err(Failure::Conflict);
+            }
+        }
+        let profile = launch
+            .filter(|l| l.dispatch_enabled())
+            .map(|l| l.board_profile(Path::new(&input.cwd)))
+            .transpose()?
+            .flatten();
+        let original = input
+            .session
+            .as_ref()
+            .and_then(|s| s.ticket_id.clone())
+            .or_else(|| input.clarify.as_ref().map(|r| r.ticket_id.clone()));
+        let ticket = original.clone().unwrap_or_else(id);
+        let paused = !settings.dispatch;
+        // A specified session pins the *worker*, not permission to skip the
+        // same delivery and verification decision used for a fresh task.
+        let state = "queued";
+        let waiting = if paused {
+            "未开启自动派工，已暂缓"
+        } else if input.session.is_some() {
+            "等待接续原会话"
+        } else {
+            "等 Router 分派"
+        };
+        let title = input
+            .session
+            .as_ref()
+            .and_then(|s| s.title.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| input.text.trim().lines().next().unwrap_or("新任务"))
+            .chars()
+            .take(72)
+            .collect::<String>();
+        let (pid, pin) = (
+            profile.as_ref().map(|p| &p.id),
+            profile.as_ref().map(|p| &p.pin),
+        );
+        let tx = self.db.transaction()?;
+        if let Some(reply) = &input.clarify {
+            if input.one_time || input.session.is_some() || paused {
+                return Err(Failure::Invalid);
+            }
+            let n=tx.execute("UPDATE tickets SET state='queued',waiting='已补充委托，等 Router 复核',
+               execution=NULL,revision=revision+1 WHERE id=?1 AND revision=?2 AND state='clarify' AND paused=0
+               AND EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1 AND cwd=?3 AND location_key=?4 AND config_key=?5)
+               AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1 AND state<>'done')
+               AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs r ON c.run_token=r.token WHERE r.ticket_id=?1)",
+               params![ticket,reply.ticket_revision,input.cwd,key,settings.config])?;
+            if n != 1 {
+                return Err(Failure::Conflict);
+            }
+        } else if original.is_some() {
+            let changed=tx.execute("UPDATE tickets SET state=?2,waiting=?3,execution=NULL,revision=revision+1,
+                profile_id=?4,profile_pin=?5 WHERE id=?1 AND paused=0 AND scope='manual' AND state='active'
+                AND (profile_id IS NULL OR (profile_id=?4 AND profile_pin=?5))
+                AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1)
+                AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs r ON c.run_token=r.token WHERE r.ticket_id=?1)",
+                params![ticket,state,waiting,pid,pin])?;
+            if changed != 1 {
+                return Err(Failure::Conflict);
+            }
+        } else {
+            tx.execute("INSERT INTO tickets(id,title,text,tags,state,waiting,scope,paused,profile_id,profile_pin)
+                VALUES(?1,?2,?3,'[]',?4,?5,'manual',?6,?7,?8)",
+                params![ticket,title,input.text,state,waiting,paused,pid,pin])?;
+        }
+        let receipt = Receipt {
+            receipt_id: id(),
+            ticket_id: ticket.clone(),
+            state: if paused { "paused" } else { state }.into(),
+            revision: tx.query_row("SELECT revision FROM tickets WHERE id=?1", [&ticket], |r| {
+                r.get(0)
+            })?,
+        };
+        let response = serde_json::to_string(&receipt).expect("receipt");
+        let body = serde_json::to_string(&input).expect("board request");
+        tx.execute(
+            "INSERT INTO board_submissions(event_id,body,response,ticket_id) VALUES (?1,?2,?3,?4)",
+            params![input.event_id, body, response, ticket],
+        )?;
+        if input.clarify.is_some() {
+            tx.execute("UPDATE board_targets SET event_id=?2, request_text=request_text || char(10) || '本人补充：' || ?3
+                WHERE ticket_id=?1",params![ticket,input.event_id,input.text])?;
+        } else {
+            tx.execute("INSERT INTO board_targets(ticket_id,event_id,cwd,location_key,config_key,resume_id,stamp,request_text)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![ticket,input.event_id,input.cwd,key,settings.config,input.session.as_ref().map(|s|&s.session_id),
+                input.session.as_ref().map(|s|&s.updated_at),input.text])?;
+        }
+        tx.commit()?;
+        Ok((receipt, false))
+    }
+}

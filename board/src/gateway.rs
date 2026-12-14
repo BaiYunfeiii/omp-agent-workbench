@@ -23,6 +23,9 @@ pub struct ExecutionLimit {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    #[serde(rename = "workingDirectory")]
+    pub working_directory: Option<String>,
+    pub instruction: Option<String>,
     pub id: String,
     pub title: String,
     pub text: String,
@@ -125,6 +128,7 @@ pub struct ResourceClaim {
 pub fn scope_label(scope: &str) -> Option<&'static str> {
     match scope {
         "manual" => Some("手开委托"),
+        "agent" => Some("看板委托"),
         "research" => Some("仅调研"),
         "implement" => Some("实现并测试"),
         _ => None,
@@ -292,7 +296,12 @@ impl Ticket {
     }
 
     pub fn execution_gate(&self) -> Option<bool> {
-        if self.can_stop() && matches!(self.scope.as_deref(), Some("research" | "implement")) {
+        if self.can_stop()
+            && matches!(
+                self.scope.as_deref(),
+                Some("research" | "implement" | "agent")
+            )
+        {
             self.paused
         } else {
             None
@@ -547,7 +556,104 @@ pub struct Client {
     authorization: String,
 }
 
+#[derive(Clone, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub instance: String,
+    pub revision: i64,
+    pub config: Option<String>,
+    pub dispatch: bool,
+    pub sessions: bool,
+    pub cwd: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub updated_at: String,
+    pub ticket_id: Option<String>,
+    pub ticket_revision: Option<i64>,
+    pub blocked: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listing {
+    pub sessions: Vec<Candidate>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Submission {
+    pub instance: String,
+    pub event_id: String,
+    pub revision: i64,
+    pub config: Option<String>,
+    pub text: String,
+    pub cwd: String,
+    pub one_time: bool,
+    pub session: Option<Candidate>,
+    pub clarify: Option<Clarification>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clarification {
+    pub ticket_id: String,
+    pub ticket_revision: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Received {
+    pub ticket_id: String,
+    pub state: String,
+}
+
 impl Client {
+    pub fn settings(&self) -> Result<Settings, Problem> {
+        let mut r = self
+            .agent
+            .get(format!("{}/v2/board/settings", self.origin))
+            .header("Authorization", &self.authorization)
+            .call()
+            .map_err(|_| Problem::Offline)?;
+        if r.status().as_u16() == 404 {
+            return Err(Problem::Protocol);
+        }
+        Problem::from_http(r.status().as_u16())?;
+        r.body_mut().read_json().map_err(|_| Problem::Protocol)
+    }
+    fn post_board<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        data: impl Serialize,
+    ) -> Result<T, Problem> {
+        let mut r = self
+            .agent
+            .post(format!("{}/v2/board/{path}", self.origin))
+            .header("Authorization", &self.authorization)
+            .config()
+            .timeout_global(Some(Duration::from_secs(18)))
+            .build()
+            .send_json(data)
+            .map_err(|_| Problem::Offline)?;
+        if r.status().as_u16() >= 500 {
+            return Err(Problem::Offline);
+        }
+        Problem::from_http(r.status().as_u16())?;
+        r.body_mut().read_json().map_err(|_| Problem::Protocol)
+    }
+    pub fn save_directory(&self, settings: &Settings, cwd: &str) -> Result<Settings, Problem> {
+        self.post_board("settings",serde_json::json!({"instance":settings.instance,"revision":settings.revision,"cwd":cwd}))
+    }
+    pub fn sessions(&self, cursor: Option<String>, id: Option<String>) -> Result<Listing, Problem> {
+        self.post_board("sessions", serde_json::json!({"cursor":cursor,"id":id}))
+    }
+    pub fn submit(&self, request: &Submission) -> Result<Received, Problem> {
+        self.post_board("submit", request)
+    }
     pub fn from_env() -> Result<Self, Problem> {
         let origin = env::var("OMP_WORKBENCH_URL").unwrap_or_else(|_| DEFAULT_ORIGIN.to_owned());
         let token = match env::var("OMP_WORKBENCH_TOKEN") {
@@ -754,6 +860,8 @@ mod tests {
             ],
         };
         let ticket = Ticket {
+            instruction: None,
+            working_directory: None,
             id: "t1".into(),
             title: "合成工单".into(),
             text: "描述".into(),
@@ -824,6 +932,8 @@ mod tests {
     #[test]
     fn owner_controls_use_their_own_current_versions() {
         let ticket = Ticket {
+            instruction: None,
+            working_directory: None,
             id: "ticket".into(),
             title: "提案".into(),
             text: "先调研".into(),
@@ -884,6 +994,8 @@ mod tests {
     #[test]
     fn verification_evidence_cannot_present_a_stale_delivery() {
         let mut ticket = Ticket {
+            instruction: None,
+            working_directory: None,
             id: "wallet".into(),
             title: "钱包复测".into(),
             text: "测试合成数据".into(),
@@ -968,6 +1080,8 @@ mod tests {
     #[test]
     fn child_wait_and_resource_ownership_do_not_become_owner_actions() {
         let mut ticket = Ticket {
+            instruction: None,
+            working_directory: None,
             id: "parent".into(),
             title: "并行调研".into(),
             text: "复核合成证据".into(),

@@ -15,6 +15,7 @@ const binary = unpacked ? join(unpacked, "omp-workbench-gateway.exe") : gatewayA
 const boardArg = process.argv.find(argument => argument.startsWith("--board-fixture="));
 const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
 const restartManual = process.argv.includes("--restart-manual");
+const boardSubmit = process.argv.includes("--board-submit");
 const dispatchOwner = process.argv.includes("--dispatch-owner");
 const decisionOwner = process.argv.includes("--decision-owner");
 const nativeParallel = process.argv.includes("--native-parallel");
@@ -86,6 +87,7 @@ await withTerminals(import.meta.path, root => {
     const context = JSON.stringify(messages);
     const last = messages.at(-1);
     const content = JSON.stringify(last?.content ?? "");
+    if (boardSubmit && content.includes("previous-owner-conversation") && !content.includes("You are the Worker")) modelEvidence.push({original:true});
     if (nativeChild && last?.role === "tool" && content.includes("wallet-native-child")) {
       if (nativeParallel) await until(() => sawParallel, () => modelEvidence);
       return completion({ tool_calls: [{ index: 0, id: "fixture-yield", type: "function",
@@ -104,7 +106,7 @@ await withTerminals(import.meta.path, root => {
       }) }, "stop");
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
-      modelEvidence.push({ worker: true });
+      modelEvidence.push({ worker: true, ...(boardSubmit ? {history:context.includes("previous-owner-conversation")} : {}) });
       let name = verifyNative ? "workbench_verify" : "ask";
       let args = verifyNative ? nativeBasis : { html: form };
       if (nativeChild && content.includes("Child objective:")) {
@@ -132,7 +134,7 @@ await withTerminals(import.meta.path, root => {
     return completion({ content: "fixture private response" }, "stop");
   } });
   return {
-    extension: probe, extraExtensions: [extension], origin: server.url.origin, ask: { timeout: 22 },
+    config: {autoResume:boardSubmit}, extension: probe, extraExtensions: [extension], origin: server.url.origin, ask: { timeout: 22 },
     dispose: () => server.stop(true),
   };
 }, async ({ root, open }) => {
@@ -222,6 +224,60 @@ await withTerminals(import.meta.path, root => {
     };
     const snapshot = async () => (await receive("/v2/snapshot")).body;
     const env = { OMP_WORKBENCH_URL: address, OMP_WORKBENCH_TOKEN: control };
+    if (boardSubmit) {
+      const settings = (await receive("/v2/board/settings")).body;
+      assert.equal(settings.cwd, cwd);
+      const child = join(cwd, "session fixture");
+      mkdirSync(child);
+      const saved = await receive("/v2/board/settings", {
+        instance: settings.instance, revision: settings.revision, cwd: child,
+      });
+      assert.equal(saved.status, 200);
+      const input = { instance: settings.instance, revision: saved.body.revision, config: settings.config,
+        text: "board-new-unique", oneTime:false, cwd:child, eventId:"new-on-board" };
+      const tui = await open(join("project","session fixture"), undefined, env);
+      tui.write("/workbench new previous-owner-conversation");
+      const original = await until(async () => (await snapshot()).tickets.find(t =>
+        t.sessions.some(s => s.id === tui.initial.id)), () => tui.tail().slice(-500));
+      await until(() => modelEvidence.some(e=>e.original), ()=>modelEvidence);
+      await Bun.sleep(700);
+      const list = async () => {
+        const answer=await receive("/v2/board/sessions",{});
+        assert.equal(answer.status,200,JSON.stringify(answer));
+        return answer.body.sessions.find(s=>s.sessionId===tui.initial.id);
+      };
+      assert.ok((await list())?.blocked);
+      await tui.close();
+      const session=await list();
+      assert.ok(session && !session.blocked,JSON.stringify(session));
+      assert.equal(session.cwd,child);
+      assert.equal(session.ticketId,original.id);
+      const run = async (data, resume) => {
+        const accepted=await receive("/v2/board/submit",data);
+        assert.equal(accepted.status,202,JSON.stringify(accepted));
+        first=accepted.body.ticketId;
+        const replay=await receive("/v2/board/submit",data);
+        assert.deepEqual(replay.body,accepted.body);
+        assert.equal(replay.status,200);
+        assert.equal(resume, first===original.id);
+        const card=await until(async () => (await snapshot()).tickets.find(t=>t.id===first &&
+          t.sessions.some(s=>s.managed && s.questions.length)),snapshot);
+        assert.equal(card.workingDirectory,child);
+        assert.equal(card.sessions.length,1);
+        assert.equal(card.sessions[0].cwd,child);
+        assert.equal(card.sessions[0].id===session.sessionId,resume);
+        assert.equal(modelEvidence.filter(e=>e.worker).at(-1).history,resume);
+        await receive("/v2/tickets/"+first+"/stop",{});
+        await until(async () => (await snapshot()).executionLimit.occupied===0,snapshot);
+        first=undefined;
+      };
+      await run(input,false);
+      await run({...input,eventId:"resume-on-board",text:"board-resume-unique",session},true);
+      assert.equal(modelEvidence.filter(e=>e.worker).length,2);
+      assert.equal(modelEvidence.filter(e=>e.router).length,2);
+      console.log("PASS board autoResume isolation, ACP/lease, directory, same-card resume and retry");
+      return;
+    }
     if (verifyNative) {
       const accepted = await receive("/v2/owner/inbox", {
         eventId: "wallet-native-handoff", kind: "request", text: "实现并验证电子钱包 AC-06", scope: "implement",

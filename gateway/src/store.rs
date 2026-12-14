@@ -8,6 +8,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod board;
+
 use crate::{
     child_work::{self, ChildView},
     deployment_events::{self, DeploymentEvent, DeploymentReceipt},
@@ -57,6 +59,7 @@ pub enum Scope {
     Manual,
     Research,
     Implement,
+    Agent,
 }
 
 impl Scope {
@@ -65,6 +68,7 @@ impl Scope {
             Self::Manual => "manual",
             Self::Research => "research",
             Self::Implement => "implement",
+            Self::Agent => "agent",
         }
     }
 
@@ -195,6 +199,10 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_directory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instruction: Option<String>,
     id: String,
     title: String,
     text: String,
@@ -366,6 +374,7 @@ impl Role {
 }
 
 pub struct Run {
+    pub board: Option<board::BoardRun>,
     pub token: String,
     pub ticket_id: String,
     pub role: Role,
@@ -595,7 +604,7 @@ impl Store {
         let (state, actual, current): (String, i64, bool) = self
             .db
             .query_row(
-                "SELECT state,revision,paused FROM tickets WHERE id=?1 AND scope<>'manual'",
+                "SELECT state,revision,paused FROM tickets WHERE id=?1 AND (scope<>'manual' OR EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1))",
                 [ticket],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -733,7 +742,8 @@ impl Store {
         let (run, decision_revision, ticket_revision, text, body): (Option<String>, u64, i64, String, Option<String>) = self.db.query_row(
             "SELECT s.run,t.decision_revision,t.revision,t.text,r.body FROM tickets t JOIN sessions s ON t.id=s.ticket_id
              LEFT JOIN receipts r ON r.ticket_id=t.id
-             WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.seen>=?4",
+             WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.seen>=?4
+             AND t.state<>'stopped' AND (t.paused=0 OR NOT EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=t.id))",
             params![session.ticket_id, session.session_id, session.instance_id, now()-LEASE_SECONDS],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional()?.ok_or(Failure::Conflict)?;
@@ -754,7 +764,15 @@ impl Store {
                         .references
                 })
                 .unwrap_or_default(),
-            continuation: latest_continuation(&self.db, &session.ticket_id)?,
+            continuation: self
+                .db
+                .query_row(
+                    "SELECT request_text FROM board_targets WHERE ticket_id=?1",
+                    [&session.ticket_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .or(latest_continuation(&self.db, &session.ticket_id)?),
             verification: verification_store::view(&self.db, &session.ticket_id)?,
             children: completed_children(&self.db, &session.ticket_id, decision_revision)?,
         })
@@ -975,7 +993,7 @@ impl Store {
                 "SELECT t.decision_revision,t.state,t.profile_id,t.profile_pin FROM tickets t JOIN sessions s ON s.ticket_id=t.id
              WHERE t.id=?1 AND s.id=?2 AND s.instance=?3 AND s.run=?4 AND s.seen>=?5
              AND t.state IN ('working','verification_ready','waiting_deployment')
-             AND t.scope='implement' AND t.worker_scope='implement'",
+             AND ((t.scope='implement' AND t.worker_scope='implement') OR EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=t.id AND verification_required=1))",
                 params![
                     request.ticket_id,
                     request.session_id,
@@ -1042,7 +1060,8 @@ impl Store {
     fn validate_worker(&self, ticket: &str, token: &str) -> Result<()> {
         let valid: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1
-                AND token=?2 AND role IN ('worker','child') AND state='active')",
+                AND token=?2 AND role IN ('worker','child') AND state='active'
+                AND NOT EXISTS(SELECT 1 FROM board_claims WHERE token=?2))",
             params![ticket, token],
             |row| row.get(0),
         )?;
@@ -1053,9 +1072,20 @@ impl Store {
     }
 
     pub fn bind(&mut self, binding: Binding, worker: Option<&str>) -> Result<String> {
+        self.bind_inner(binding, worker, None)
+    }
+
+    fn bind_inner(
+        &mut self,
+        binding: Binding,
+        worker: Option<&str>,
+        claim: Option<&str>,
+    ) -> Result<String> {
         let ticket = match (&binding.ticket_id, worker) {
             (Some(ticket), Some(token)) => {
-                self.validate_worker(ticket, token)?;
+                if claim.is_none() {
+                    self.validate_worker(ticket, token)?;
+                }
                 ticket.clone()
             }
             (Some(ticket), None) => ticket.clone(),
@@ -1080,6 +1110,21 @@ impl Store {
         if state == "stopped" || (state == "delivered" && worker.is_some()) {
             return Err(Failure::Conflict);
         }
+        let converting = if let Some(claim) = claim {
+            board::consume_claim(
+                &tx,
+                claim,
+                worker.ok_or(Failure::Unauthorized)?,
+                &ticket,
+                &binding,
+            )?
+        } else {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM board_targets b JOIN tickets t ON b.ticket_id=t.id
+                  WHERE b.resume_id=?1 AND (t.state<>'stopped' OR EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')))",[&binding.session_id],|r|r.get::<_,bool>(0))?{
+                return Err(Failure::Conflict);
+            }
+            false
+        };
         let previous = tx
             .query_row(
                 "SELECT instance,cwd,file,run,seen FROM sessions WHERE ticket_id=?1 AND id=?2",
@@ -1097,7 +1142,7 @@ impl Store {
             .optional()?;
         if let Some((instance, cwd, file, run, seen)) = previous {
             if cwd != binding.cwd
-                || run.as_deref() != worker
+                || (run.as_deref() != worker && !(converting && run.is_none()))
                 || (file.is_some() && file != binding.session_file)
                 || (instance != binding.instance_id && seen >= now() - LEASE_SECONDS)
             {
@@ -1120,7 +1165,7 @@ impl Store {
             "INSERT INTO sessions(ticket_id,id,cwd,file,instance,activation,run,seen)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(ticket_id,id) DO UPDATE SET
-                file=excluded.file, instance=excluded.instance, activation=excluded.activation, seen=excluded.seen",
+                file=excluded.file, instance=excluded.instance, activation=excluded.activation, seen=excluded.seen,run=excluded.run",
             params![ticket, binding.session_id, binding.cwd, binding.session_file, binding.instance_id,
                 binding.activation, worker, now()],
         )?;
@@ -1314,7 +1359,7 @@ impl Store {
                     return Err(Failure::Conflict);
                 }
                 let needs_verification: bool = tx.query_row(
-                    "SELECT scope='implement' FROM tickets WHERE id=?1",
+                    "SELECT scope='implement' OR EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1 AND verification_required=1) FROM tickets WHERE id=?1",
                     [&report.ticket_id],
                     |row| row.get(0),
                 )?;
@@ -1435,8 +1480,8 @@ impl Store {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let mut tickets = self.db.prepare(
-            "SELECT id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id
-             FROM tickets ORDER BY rowid DESC",
+            "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,b.request_text
+             FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id ORDER BY t.rowid DESC",
         )?;
         let mut sessions = self
             .db
@@ -1497,7 +1542,13 @@ impl Store {
                 revision: row.get(4)?,
                 tags: serde_json::from_str(&row.get::<_, String>(5)?).expect("saved tags"),
                 tags_revision: row.get(8)?,
-                scope: Scope::from_database(&row.get::<_, String>(9)?),
+                working_directory: row.get(13)?,
+                instruction: row.get(14)?,
+                scope: if row.get::<_, Option<String>>(13)?.is_some() {
+                    Scope::Agent
+                } else {
+                    Scope::from_database(&row.get::<_, String>(9)?)
+                },
                 paused: row.get(10)?,
                 execution,
                 waiting,
@@ -1522,11 +1573,12 @@ impl Store {
         }
         let candidates = {
             let mut query = tx.prepare(
-                "SELECT t.id,t.state,t.text,r.body,
+                "SELECT t.id,t.state,coalesce(b.request_text,t.text),r.body,
                 CASE WHEN t.state='ready' THEN COALESCE(t.worker_scope,t.scope) ELSE t.scope END,
                 t.decision_revision,t.profile_id,t.profile_pin
-             FROM tickets t JOIN receipts r ON r.ticket_id=t.id
-             WHERE t.state IN ('queued','ready','verification_ready')
+             FROM tickets t LEFT JOIN receipts r ON r.ticket_id=t.id
+             LEFT JOIN board_targets b ON b.ticket_id=t.id
+             WHERE (r.body IS NOT NULL OR b.ticket_id IS NOT NULL) AND t.state IN ('queued','ready','verification_ready')
                 AND t.paused=0 AND NOT EXISTS (
                     SELECT 1 FROM runs x WHERE x.ticket_id=t.id AND x.state IN ('active','unknown'))
              ORDER BY t.rowid",
@@ -1537,7 +1589,7 @@ impl Store {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(3)?,
                         row.get::<_, String>(4)?,
                         row.get::<_, u64>(5)?,
                         row.get::<_, Option<String>>(6)?,
@@ -1548,6 +1600,14 @@ impl Store {
         };
         let mut next = None;
         for (ticket, state, text, event, scope, revision, profile_id, profile_pin) in candidates {
+            let board = match board::target(&tx, &ticket, launch) {
+                Ok(target) => target,
+                Err(Failure::Invalid | Failure::Conflict | Failure::Forbidden) => {
+                    tx.execute("UPDATE tickets SET state='review',waiting='工作目录或启动配置已变化，请核对',revision=revision+1 WHERE id=?1",[&ticket])?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let project = match launch.pinned_profile(profile_id.as_deref(), profile_pin.as_deref())
             {
                 Ok(project) => project,
@@ -1572,8 +1632,28 @@ impl Store {
                 )?;
                 continue;
             }
-            let scope = Scope::from_database(&scope);
-            let effects = launch.resources(role, scope, project);
+            let scope = if board.is_some() {
+                Scope::Agent
+            } else {
+                Scope::from_database(&scope)
+            };
+            let mut effects = launch.resources(role, scope, project);
+            if let Some(target) = &board {
+                if role == Role::Worker && launch.has_board_worker() {
+                    if project.is_some() {
+                        effects = launch.resources(role, Scope::Implement, project);
+                    }
+                    let root = target
+                        .cwd
+                        .ancestors()
+                        .find(|p| p.join(".git").exists())
+                        .unwrap_or(&target.cwd);
+                    let worktree = Resource::worktree(root).map_err(|_| Failure::Conflict)?;
+                    if !effects.contains(&worktree) {
+                        effects.push(worktree);
+                    }
+                }
+            }
             let transferable = if role == Role::Worker {
                 resources::transferable(&tx, &ticket)?
             } else {
@@ -1588,6 +1668,7 @@ impl Store {
                 continue;
             }
             next = Some((
+                board,
                 ticket,
                 role,
                 text,
@@ -1601,6 +1682,7 @@ impl Store {
             break;
         }
         let Some((
+            mut board,
             ticket_id,
             role,
             text,
@@ -1623,6 +1705,16 @@ impl Store {
             params![token, ticket_id, role.name(), console_job],
         )?;
         resources::transfer_yielded(&tx, &transferable, &token, &effects)?;
+        if role == Role::Worker
+            && let Some(target) = &mut board
+        {
+            let claim = id();
+            tx.execute(
+                "INSERT INTO board_claims(token,claim) VALUES(?1,?2)",
+                params![token, claim],
+            )?;
+            target.claim = Some(claim);
+        }
         if !resources::try_claim(&tx, &token, &effects)? {
             return Err(Failure::Conflict);
         }
@@ -1654,13 +1746,20 @@ impl Store {
             params![ticket_id, state, waiting, role == Role::Worker],
         )?;
         tx.commit()?;
-        let event: Inbox = serde_json::from_str(&event).expect("saved event");
+        let references = event
+            .map(|v| {
+                serde_json::from_str::<Inbox>(&v)
+                    .expect("saved event")
+                    .references
+            })
+            .unwrap_or_default();
         Ok(Some(Run {
+            board,
             token,
             ticket_id,
             role,
             text,
-            references: event.references,
+            references,
             scope,
             console_job,
             evidence,
@@ -1783,9 +1882,29 @@ impl Store {
                 return Ok(());
             }
         }
+        if run.board.is_some() && run.role == Role::Worker && run_state == "done" {
+            let unclaimed =
+                tx.execute("DELETE FROM board_claims WHERE token=?1", [&run.token])? != 0;
+            let delivered = tx.query_row(
+                "SELECT state='delivered' FROM tickets WHERE id=?1",
+                [&run.ticket_id],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if unclaimed || delivered {
+                resources::release_confirmed(&tx, &run.token, &run.effects)?;
+                if unclaimed {
+                    tx.execute("UPDATE tickets SET state='review',waiting='会话未通过接续检查，未派发本次任务',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
+                }
+                tx.commit()?;
+                return Ok(());
+            }
+        }
         resources::mark_uncertain(&tx, &run.token)?;
         if run.role == Role::Router
-            && matches!(result, Completion::Research(_) | Completion::Implement(_))
+            && matches!(
+                result,
+                Completion::Dispatch(_) | Completion::Research(_) | Completion::Implement(_)
+            )
         {
             let decision_revision: u64 = tx.query_row(
                 "SELECT decision_revision FROM tickets WHERE id=?1",
@@ -1802,7 +1921,9 @@ impl Store {
             }
         }
         let (state, waiting) = match &result {
-            Completion::Research(_) | Completion::Implement(_) => ("ready", "等 OMP Worker 名额"),
+            Completion::Dispatch(_) | Completion::Research(_) | Completion::Implement(_) => {
+                ("ready", "等 OMP Worker 名额")
+            }
             Completion::Clarify(_) => ("clarify", "需核对委托范围"),
             Completion::Exited => ("unknown", "OMP Worker 已退出，需核对交付情况"),
             Completion::Failed | Completion::NotStarted => ("failed", "启动或执行失败，待核对"),
@@ -1810,12 +1931,20 @@ impl Store {
             Completion::Verification(_) => unreachable!("verified report belongs to verifier"),
         };
         let reason = match &result {
-            Completion::Research(reason)
+            Completion::Dispatch(reason)
+            | Completion::Research(reason)
             | Completion::Implement(reason)
             | Completion::Clarify(reason) => Some(reason.as_str()),
             _ => None,
         };
+        if run.scope == Scope::Agent && matches!(result, Completion::Implement(_)) {
+            tx.execute(
+                "UPDATE board_targets SET verification_required=1 WHERE ticket_id=?1",
+                [&run.ticket_id],
+            )?;
+        }
         let worker_scope = match result {
+            _ if run.scope == Scope::Agent => None,
             Completion::Research(_) => Some(Scope::Research.name()),
             Completion::Implement(_) => Some(Scope::Implement.name()),
             _ => None,
@@ -1934,7 +2063,7 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
         for child in queued {
             cursor = child.cursor;
             let (state, text, origin, parent_id, parent_pin): (String,String,String,Option<String>,Option<String>) = db.query_row(
-                "SELECT t.state,t.text,r.body,t.profile_id,t.profile_pin FROM tickets t JOIN receipts r ON t.id=r.ticket_id
+                "SELECT t.state,coalesce(b.request_text,t.text),coalesce(r.body,'{}'),t.profile_id,t.profile_pin FROM tickets t LEFT JOIN receipts r ON t.id=r.ticket_id LEFT JOIN board_targets b ON b.ticket_id=t.id
                  WHERE t.id=?1", [&child.ticket_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
             )?;
             if !matches!(state.as_str(), "working" | "waiting_children") {
@@ -1956,6 +2085,20 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
                 }
             };
             let role = Role::Child;
+            let mut target = match board::target(db, &child.ticket_id, launch) {
+                Ok(value) => value,
+                Err(_) => {
+                    db.execute("UPDATE ticket_children SET state='stopped',result='原工作目录已变化' WHERE id=?1",[&child.id])?;
+                    continue;
+                }
+            };
+            if child.profile_id != parent_id
+                && let Some(parent) = target.as_mut()
+                && let Some(p) = project
+            {
+                parent.cwd = p.cwd.clone();
+                parent.location_key = board::directory(p.cwd.to_str().ok_or(Failure::Invalid)?)?.1;
+            }
             let scope = Scope::from_database(&child.scope);
             let effects = launch.resources(role, scope, project);
             let transferable = resources::transferable(db, &child.ticket_id)?;
@@ -1977,13 +2120,20 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
                 "UPDATE tickets SET revision=revision+1 WHERE id=?1",
                 [&child.ticket_id],
             )?;
-            let event: Inbox = serde_json::from_str(&origin).expect("saved event");
+            let references = if origin == "{}" {
+                Vec::new()
+            } else {
+                serde_json::from_str::<Inbox>(&origin)
+                    .expect("saved event")
+                    .references
+            };
             let evidence = DecisionContext {
                 decision_revision: child.decision_revision,
                 decisions: effective_decisions(db, &child.ticket_id)?,
             };
             let continuation = latest_continuation(db, &child.ticket_id)?;
             return Ok(Some(Run {
+                board: target,
                 token,
                 ticket_id: child.ticket_id,
                 role,
@@ -1991,7 +2141,7 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
                     "Child objective: {}\nOriginal commission: {}",
                     child.objective, text
                 ),
-                references: event.references,
+                references,
                 scope,
                 console_job,
                 evidence,
@@ -2174,6 +2324,7 @@ fn session_summary<'a>(summaries: impl Iterator<Item = &'a str>) -> Option<Strin
 }
 
 pub enum Completion {
+    Dispatch(String),
     Research(String),
     Implement(String),
     Verification(VerificationReport),

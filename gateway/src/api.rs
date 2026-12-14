@@ -16,6 +16,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 
+use crate::store::board;
 use crate::{
     deployment_events::{DeploymentEvent, DeploymentReceipt},
     launch::Launch,
@@ -140,6 +141,13 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/owner/receipts/{id}", get(owner_receipt))
         .route("/v2/snapshot", get(snapshot))
         .route(
+            "/v2/board/settings",
+            get(board_settings).post(save_board_settings),
+        )
+        .route("/v2/board/sessions", post(board_sessions))
+        .route("/v2/board/submit", post(board_submit))
+        .route("/v2/board/claim", post(board_claim))
+        .route(
             "/v2/execution-limit",
             get(execution_limit).post(set_execution_limit),
         )
@@ -188,6 +196,136 @@ async fn inbox(
 ) -> Result<Response> {
     app.source(&headers)?;
     accept(&app, Ingress::Listener, event)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListPage {
+    cursor: Option<String>,
+    id: Option<String>,
+}
+
+async fn board_settings(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<board::Settings>> {
+    app.control(&headers)?;
+    Ok(Json(app.db().settings(app.launch.as_ref())?))
+}
+async fn save_board_settings(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(change): Json<board::SettingUpdate>,
+) -> Result<Json<board::Settings>> {
+    app.control(&headers)?;
+    Ok(Json(app.db().update_settings(change, app.launch.as_ref())?))
+}
+
+async fn board_sessions(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(page): Json<ListPage>,
+) -> Result<Json<crate::picker::Listing>> {
+    app.control(&headers)?;
+    if page
+        .cursor
+        .as_deref()
+        .is_some_and(|v| v.len() > 10 || v.parse::<u32>().is_err())
+    {
+        return Err(Failure::Invalid);
+    }
+    let launch = app
+        .launch
+        .as_ref()
+        .filter(|l| l.dispatch_enabled())
+        .ok_or(Failure::Missing)?;
+    if page
+        .id
+        .as_ref()
+        .is_some_and(|id| page.cursor.is_some() || uuid::Uuid::parse_str(id).is_err())
+    {
+        return Err(Failure::Invalid);
+    }
+    let mut listing = launch
+        .listing(page.cursor.as_deref(), page.id.as_deref())
+        .await?;
+    let db = app.db();
+    for item in &mut listing.sessions {
+        db.annotate(item)?;
+    }
+    Ok(Json(listing))
+}
+async fn board_submit(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<board::Submission>,
+) -> Result<Response> {
+    app.control(&headers)?;
+    if !key(&req.event_id) || !acceptable(&req.text, 30000) || !acceptable(&req.cwd, 4096) {
+        return Err(Failure::Invalid);
+    }
+    if let Some(receipt) = app.db().replay(&req)? {
+        return Ok(Json(receipt).into_response());
+    }
+    if let Some(candidate) = &req.session {
+        if uuid::Uuid::parse_str(&candidate.session_id).is_err() {
+            return Err(Failure::Invalid);
+        }
+        let launch = app
+            .launch
+            .as_ref()
+            .filter(|l| l.dispatch_enabled())
+            .ok_or(Failure::Conflict)?;
+        let mut actual = launch
+            .listing(None, Some(&candidate.session_id))
+            .await?
+            .sessions
+            .pop()
+            .ok_or(Failure::Conflict)?;
+        app.db().annotate(&mut actual)?;
+        if &actual != candidate || actual.blocked.is_some() {
+            if let Some(receipt) = app.db().replay(&req)? {
+                return Ok(Json(receipt).into_response());
+            }
+            return Err(Failure::Conflict);
+        }
+    }
+    let (receipt, dup) = app.db().submit_board(req, app.launch.as_ref())?;
+    Ok((
+        if dup {
+            StatusCode::OK
+        } else {
+            StatusCode::ACCEPTED
+        },
+        Json(receipt),
+    )
+        .into_response())
+}
+async fn board_claim(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(binding): Json<Binding>,
+) -> Result<Response> {
+    let claim = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
+    if !key(&binding.session_id)
+        || !key(&binding.instance_id)
+        || !acceptable(&binding.cwd, 4096)
+        || !binding
+            .session_file
+            .as_ref()
+            .is_some_and(|p| acceptable(p, 4096) && FsPath::new(p).is_absolute())
+        || binding
+            .activation
+            .as_ref()
+            .is_some_and(|s| !acceptable(s, 2048))
+    {
+        return Err(Failure::Invalid);
+    }
+    let _action = app.question_action.lock().await;
+    let mut result = app.db().claim_board(claim, binding)?;
+    result["restricted"] =
+        serde_json::json!(!app.launch.as_ref().is_some_and(Launch::has_board_worker));
+    Ok(Json(result).into_response())
 }
 
 async fn owner_inbox(
@@ -325,7 +463,8 @@ async fn set_gate(
     Json(change): Json<GateUpdate>,
 ) -> Result<StatusCode> {
     app.control(&headers)?;
-    app.db().set_gate(&id, change.paused, change.revision)?;
+    app.db()
+        .board_gate(&id, change.paused, change.revision, app.launch.as_ref())?;
     Ok(StatusCode::NO_CONTENT)
 }
 

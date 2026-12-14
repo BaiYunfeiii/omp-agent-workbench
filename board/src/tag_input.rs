@@ -2,7 +2,7 @@ use gpui::{prelude::*, *};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// One line of editable text with Windows IME composition and clipboard support.
+/// Editable text with IME composition. Tag and search editors stay single-line.
 pub struct TagInput {
     focus: FocusHandle,
     value: String,
@@ -11,16 +11,59 @@ pub struct TagInput {
     marked: Option<Range<usize>>,
     layout: Option<InputLayout>,
     dragging: bool,
+    placeholder: &'static str,
+    rows: usize,
 }
 
 struct InputLayout {
-    line: ShapedLine,
+    lines: Vec<WrappedLine>,
     bounds: Bounds<Pixels>,
-    shift: Pixels,
+    shift: Point<Pixels>,
+}
+
+impl InputLayout {
+    fn position(&self, index: usize) -> Point<Pixels> {
+        let mut origin = self.bounds.origin - self.shift;
+        let mut offset = 0;
+        for line in &self.lines {
+            if index <= offset + line.len() {
+                return origin
+                    + line
+                        .position_for_index(index - offset, px(21.))
+                        .unwrap_or_default();
+            }
+            offset += line.len() + 1;
+            origin.y += line.size(px(21.)).height;
+        }
+        origin
+    }
+
+    fn offset(&self, position: Point<Pixels>) -> usize {
+        let mut delta = position - self.bounds.origin + self.shift;
+        if delta.y < px(0.) {
+            return 0;
+        }
+        let mut offset = 0;
+        for line in &self.lines {
+            let height = line.size(px(21.)).height;
+            if delta.y < height {
+                return offset
+                    + line
+                        .closest_index_for_position(delta, px(21.))
+                        .unwrap_or_else(|i| i);
+            }
+            offset += line.len() + 1;
+            delta.y -= height;
+        }
+        offset.saturating_sub(1)
+    }
 }
 
 impl TagInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::editor(cx, "输入一个标签", 1)
+    }
+    pub fn editor(cx: &mut Context<Self>, placeholder: &'static str, rows: usize) -> Self {
         Self {
             focus: cx.focus_handle(),
             value: String::new(),
@@ -29,6 +72,8 @@ impl TagInput {
             marked: None,
             layout: None,
             dragging: false,
+            placeholder,
+            rows,
         }
     }
 
@@ -83,11 +128,19 @@ impl TagInput {
 
     fn offset_at(&self, position: Point<Pixels>) -> usize {
         self.layout.as_ref().map_or(self.cursor, |layout| {
-            layout
-                .line
-                .closest_index_for_x(position.x - layout.bounds.left() + layout.shift)
-                .min(self.value.len())
+            layout.offset(position).min(self.value.len())
         })
+    }
+    fn normalize(&self, value: &str) -> String {
+        if self.rows == 1 {
+            return single_line(value);
+        }
+        value
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
+            .collect()
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -115,13 +168,21 @@ impl TagInput {
                 }
                 "v" => {
                     if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.replace(selection, &single_line(&value));
+                        self.replace(selection, &self.normalize(&value));
                     }
                 }
                 _ => return,
             }
         } else {
             match key.key.as_str() {
+                "enter" if self.rows > 1 => self.replace(selection, "\n"),
+                "up" | "down" if self.rows > 1 => {
+                    if let Some(layout) = &self.layout {
+                        let mut pos = layout.position(self.cursor);
+                        pos.y += if key.key == "down" { px(26.) } else { px(-16.) };
+                        self.move_to(self.offset_at(pos), key.modifiers.shift);
+                    }
+                }
                 "left" | "right" => {
                     let forward = key.key == "right";
                     let offset = if selection.is_empty() || key.modifiers.shift {
@@ -232,7 +293,7 @@ impl EntityInputHandler for TagInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(self.input_target(range), &single_line(text));
+        self.replace(self.input_target(range), &self.normalize(text));
         self.marked = None;
         cx.notify();
     }
@@ -247,7 +308,7 @@ impl EntityInputHandler for TagInput {
     ) {
         let target = self.input_target(range);
         let start = target.start;
-        let text = single_line(text);
+        let text = self.normalize(text);
         self.replace(target, &text);
         self.marked = (!text.is_empty()).then_some(start..start + text.len());
         if let Some(selection) = selected {
@@ -267,10 +328,11 @@ impl EntityInputHandler for TagInput {
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
         let range = utf8_range(&self.value, range);
-        let x = |index| layout.bounds.left() + layout.line.x_for_index(index) - layout.shift;
+        let start = layout.position(range.start);
+        let end = layout.position(range.end);
         Some(Bounds::from_corners(
-            point(x(range.start), layout.bounds.top()),
-            point(x(range.end), layout.bounds.bottom()),
+            start,
+            point(end.x.max(start.x + px(1.)), end.y + px(21.)),
         ))
     }
 
@@ -294,9 +356,9 @@ impl Render for TagInput {
         let shape = cx.entity();
         let paint = shape.clone();
         div()
-            .id("tag-input")
+            .id(self.placeholder)
             .w_full()
-            .h(px(31.))
+            .h(px(10. + 21. * self.rows as f32))
             .px(px(8.))
             .py(px(4.))
             .rounded(px(7.))
@@ -338,7 +400,7 @@ impl Render for TagInput {
                         let input = shape.read(cx);
                         let style = window.text_style();
                         let (display, color) = if input.value.is_empty() {
-                            ("输入一个标签", rgb(0x627680).into())
+                            (input.placeholder, rgb(0x627680).into())
                         } else {
                             (input.value.as_str(), style.color)
                         };
@@ -376,19 +438,26 @@ impl Render for TagInput {
                         } else {
                             vec![run]
                         };
-                        let line = window.text_system().shape_line(
-                            display.to_owned().into(),
-                            style.font_size.to_pixels(window.rem_size()),
-                            &runs,
-                            None,
-                        );
-                        let shift = (line.x_for_index(input.cursor) - bounds.size.width + px(2.))
-                            .max(px(0.));
-                        InputLayout {
-                            line,
+                        let lines = window
+                            .text_system()
+                            .shape_text(
+                                display.to_owned().into(),
+                                style.font_size.to_pixels(window.rem_size()),
+                                &runs,
+                                (input.rows > 1).then_some(bounds.size.width),
+                                None,
+                            )
+                            .unwrap_or_default()
+                            .into_vec();
+                        let mut layout = InputLayout {
+                            lines,
                             bounds,
-                            shift,
-                        }
+                            shift: Point::default(),
+                        };
+                        let cursor = layout.position(input.cursor);
+                        layout.shift.x = (cursor.x - bounds.right() + px(2.)).max(px(0.));
+                        layout.shift.y = (cursor.y + px(21.) - bounds.bottom()).max(px(0.));
+                        layout
                     },
                     move |bounds, layout, window, cx| {
                         let input = paint.read(cx);
@@ -398,38 +467,48 @@ impl Render for TagInput {
                             cx,
                         );
                         let selection = input.range();
-                        let x =
-                            |offset| bounds.left() + layout.line.x_for_index(offset) - layout.shift;
+                        let height = px(21.);
                         if input.focus.is_focused(window) {
+                            let start = layout.position(selection.start);
+                            let end = layout.position(selection.end);
                             if selection.is_empty() {
                                 window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(x(input.cursor), bounds.top()),
-                                        size(px(1.), bounds.size.height),
-                                    ),
+                                    Bounds::new(start, size(px(1.), height)),
                                     rgb(0x087969),
                                 ));
                             } else {
-                                window.paint_quad(fill(
-                                    Bounds::from_corners(
-                                        point(x(selection.start), bounds.top()),
-                                        point(x(selection.end), bounds.bottom()),
-                                    ),
-                                    rgb(0xd2ebe4),
-                                ));
+                                let mut y = start.y.max(bounds.top());
+                                while y <= end.y && y < bounds.bottom() {
+                                    let left = if y == start.y { start.x } else { bounds.left() };
+                                    let right = if y == end.y { end.x } else { bounds.right() };
+                                    window.paint_quad(fill(
+                                        Bounds::from_corners(
+                                            point(left, y),
+                                            point(right.max(left), y + height),
+                                        ),
+                                        rgb(0xd2ebe4),
+                                    ));
+                                    y += height;
+                                }
                             }
                         }
-                        let _ = layout.line.paint(
-                            point(bounds.left() - layout.shift, bounds.top()),
-                            window.line_height(),
-                            window,
-                            cx,
-                        );
+                        let mut origin = bounds.origin - layout.shift;
+                        for line in &layout.lines {
+                            if origin.y >= bounds.bottom() {
+                                break;
+                            }
+                            let next = origin.y + line.size(height).height;
+                            if next > bounds.top() {
+                                let _ =
+                                    line.paint(origin, height, TextAlign::Left, None, window, cx);
+                            }
+                            origin.y = next;
+                        }
                         paint.update(cx, |input, _| input.layout = Some(layout));
                     },
                 )
                 .w_full()
-                .h(px(21.)),
+                .h(px(21. * self.rows as f32)),
             )
     }
 }

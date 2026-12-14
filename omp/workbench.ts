@@ -1,6 +1,52 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+
+// A read-only open does not acquire OMP's writer lease. A first write under
+// contention may fork the journal. Confirm the actual, persisted leaf before
+// exchanging the one-time claim for the task and its normal run credential.
+async function checkBoardSession(pi: ExtensionAPI, ctx: ExtensionContext) {
+  const manager = ctx.sessionManager;
+  const file = manager.getSessionFile();
+  const cwd = process.env.OMP_WORKBENCH_EXPECTED_CWD;
+  const expected = process.env.OMP_WORKBENCH_EXPECTED_SESSION;
+  const stamp = process.env.OMP_WORKBENCH_EXPECTED_STAMP;
+  const id = manager.getSessionId();
+  if (!file || !cwd || realpathSync.native(cwd) !== realpathSync.native(ctx.cwd) ||
+      (expected && expected !== id) || ctx.hasPendingMessages()) {
+    throw new Error("原生会话或启动目录不符，未派发任务");
+  }
+  const branch = manager.getBranch();
+  if (expected) {
+    const last = branch.findLast(e => e.type === "message" || (e.type === "custom" && e.customType === "session_exit"));
+    const exit = last?.type === "custom" ? last.data as { kind?: string; pendingToolCalls?: unknown[] } : undefined;
+    if (!stamp || statSync(file).mtime.toISOString() !== stamp ||
+        exit?.kind !== "normal" || exit.pendingToolCalls?.length) {
+      throw new Error("原会话已变化或未正常退出，请先核对");
+    }
+  } else if (manager.getEntries().some(e => e.type === "message")) {
+    throw new Error("独立新办不能沿用历史对话");
+  }
+  const nonce = randomUUID();
+  pi.appendEntry("omp-workbench-claim", { nonce });
+  await manager.ensureOnDisk();
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if (manager.getSessionId() !== id || manager.getSessionFile() !== file) break;
+    const leaf = manager.getLeafEntry();
+    if (leaf?.type !== "custom" || leaf.customType !== "omp-workbench-claim" ||
+        (leaf.data as {nonce?: string})?.nonce !== nonce) break;
+    const fd = openSync(file, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const tail = Buffer.alloc(Math.min(4096, size));
+      readSync(fd, tail, 0, tail.length, size - tail.length);
+      if (tail.toString("utf8").trimEnd().split("\n").at(-1)?.includes(nonce)) return;
+    } finally { closeSync(fd); }
+    await Bun.sleep(40);
+  }
+  throw new Error("未核实原生会话写入归属，未派发任务");
+}
 
 // Called only after the mailbox authenticates the exact session and question.
 // Keep the short foreground attempt synchronous so the binding cannot switch mid-call.
@@ -64,10 +110,12 @@ class GatewayRejection extends Error {
 }
 
 export default function workbench(pi: ExtensionAPI) {
-  const managed = process.env.OMP_WORKBENCH_RUN;
+  const claim = process.env.OMP_WORKBENCH_CLAIM;
+  const managed = claim || process.env.OMP_WORKBENCH_RUN;
   const childId = process.env.OMP_WORKBENCH_CHILD_ID;
-  const implementation = Boolean(managed && !childId && process.env.OMP_WORKBENCH_SCOPE === "implement");
-  const token = managed || process.env.OMP_WORKBENCH_TOKEN;
+  let implementation = Boolean(managed && !childId && process.env.OMP_WORKBENCH_SCOPE === "implement");
+  let token = managed || process.env.OMP_WORKBENCH_TOKEN;
+  let boardPrompt: string | undefined;
   const configuredUrl = process.env.OMP_WORKBENCH_URL ?? (managed ? undefined : "http://127.0.0.1:41741");
   const ticket = process.env.OMP_WORKBENCH_TICKET;
   const instanceId = randomUUID();
@@ -201,12 +249,25 @@ export default function workbench(pi: ExtensionAPI) {
     if (current) throw new Error("本会话已关联，请从工单详情查看");
     getOrigin();
     const identified = identity(ctx);
-    const response = await post("bind", { ...identified, ...target, activation: startMailbox() });
+    const body = { ...identified, ...target, activation: startMailbox() };
+    const response = claim ? await send("/v2/board/claim", body) : await post("bind", body);
     const linked = await response.json();
     if (linked.sessionId !== identified.sessionId || !linked.ticketId ||
         identity(ctx).sessionId !== identified.sessionId ||
         (target.ticketId !== undefined && target.ticketId !== linked.ticketId)) {
       throw new Error("工作台返回的会话身份不一致");
+    }
+    if (claim) {
+      if (typeof linked.token !== "string" || !linked.token || typeof linked.request !== "string" ||
+          identity(ctx).sessionFile !== identified.sessionFile || ctx.cwd !== identified.cwd) {
+        throw new Error("尚未核实工作台委托");
+      }
+      token = linked.token;
+      implementation = linked.verificationRequired === true;
+      boardPrompt = "You are the Worker for a local workbench ticket. Determine your steps from the owner's exact instruction, project rules and workbench context. Respect stop points and approvals. Do not replay past work. " +
+        (linked.restricted ? "Only research tools are authorized. Report missing capabilities instead of modifying files. " : "") +
+        (implementation ? "Independent verification is required. Use workbench_verify before delivery. " : "") +
+        "Use workbench_report to report progress, questions and delivery. Current owner instruction:\n" + linked.request;
     }
     const binding: Binding = {
       ...identified, ticketId: linked.ticketId, context: ctx, questions: new Map(), native: new Map(),
@@ -555,7 +616,7 @@ export default function workbench(pi: ExtensionAPI) {
         if (action === "decide" && parts.length === 1 && binding) {
           if (managed) throw new Error("只能从本人的可信手开会话登记生效决定");
           const source = ctx.sessionManager.getBranch().findLast(entry =>
-            entry.type === "message" && entry.message.role === "user");
+            entry.type === "message" && entry.message.role === "user" && entry.message.attribution !== "agent");
           if (!source || source.type !== "message" || source.message.role !== "user") {
             throw new Error("当前分支没有可引用的本人原话");
           }
@@ -605,12 +666,16 @@ export default function workbench(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     if (!managed || !ticket || !isMainTui(ctx)) return;
     try {
+      const fromBoard = Boolean(process.env.OMP_WORKBENCH_EXPECTED_CWD);
+      if (fromBoard) await checkBoardSession(pi, ctx);
       const binding = await bind(ctx, { ticketId: ticket });
-      const prompt = process.env.OMP_WORKBENCH_PROMPT;
+      const prompt = boardPrompt ?? process.env.OMP_WORKBENCH_PROMPT;
       if (prompt && getBinding(ctx) === binding) {
         const evidence = await post("context", sessionRef(binding)).then(response => response.json()).catch(() => undefined);
         if (getBinding(ctx) === binding) {
-          pi.sendUserMessage(evidence ? `${prompt}\nScoped ticket context:\n${JSON.stringify(evidence)}` : prompt);
+          if (fromBoard && (!evidence || ctx.hasPendingMessages())) throw new Error("工作台上下文不完整，未派发任务");
+          const message = evidence ? `${prompt}\nScoped ticket context:\n${JSON.stringify(evidence)}` : prompt;
+          void pi.sendUserMessage(message, { attribution: "agent" }).catch(error => notifyError(ctx, error));
         }
       }
     } catch (error) {
