@@ -4,6 +4,18 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+## 使用 Windows x64 预编译包
+
+从 [GitHub Releases](https://github.com/BaiYunfeiii/omp-agent-workbench/releases) 下载文件名以 `windows-x64.zip` 结尾的包，完整解压。在解压目录打开 PowerShell，按 [QUICKSTART.md](docs/releases/QUICKSTART.md) 执行对应步骤。无需安装 Rust 或 Visual Studio。
+
+| 想做什么 | 需要准备什么 |
+| --- | --- |
+| 启动看板、试投一张工单 | 只需包内的 Gateway 和看板。第 1 步会创建本地数据库目录、生成两枚临时凭据并启动两个程序。默认使用 `127.0.0.1:41741`，请确保端口空闲。 |
+| 从 OMP 新建或关联工单 | 在同一 PowerShell 窗口执行第 2 步。准备 Bun 和已配置模型凭据的 OMP，启动时加载包内的 `omp/workbench.ts`。联测版本为 Bun 1.4.4 和 OMP 19.2.1。已有可用安装可跳过 npm 安装命令。 |
+| 让 Gateway 自动派工 | 继续第 3 步。指定本机项目目录、Bun 和 OMP CLI 路径、可用模型 ID，生成 `launch.json` 后重启 Gateway。示例只配置调研任务。 |
+
+看到看板显示已连接后，可用第 1 步的示例投递工单。关闭看板后 Gateway 仍会运行。重新打开看板时沿用原窗口中的地址和控制凭据，避免重复启动 Gateway。
+
 ## 从这里开始
 
 - [MVP 试用与验收](docs/releases/mvp.md) · [接单与定位](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [并行与恢复](docs/releases/increment-3.md) · [待办](docs/backlog.md)
