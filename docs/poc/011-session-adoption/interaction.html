@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>托管会话与新建任务 · OMP 工作台交互稿</title>
+<style>
+:root{--ink:#142f3b;--muted:#536973;--teal:#087969;--deep:#0a6259;--line:#dbe4e9;--amber:#91480a;--purple:#70449c;--blue:#2c58ab;--paper:#f4f7fa}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;color:var(--ink);background:var(--paper)}
+h1,h2,h3,p{margin:0} h1{font-size:18px} h2{font-size:22px;line-height:1.4;letter-spacing:-.3px} h3{font-size:16px;line-height:1.4}
+a{color:var(--deep);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+a:focus-visible{outline:3px solid #e38925;outline-offset:3px}
+small,.small{font-size:12px;color:var(--muted)} code,.mono{font:14px/1.5 Consolas,"Microsoft YaHei UI",monospace;overflow-wrap:anywhere}
+.wrap{max-width:1360px;margin:auto;padding-inline:26px}
+.row,.actions,.bar,.rail,.tags,.trail,.steps{display:flex;align-items:center;gap:10px}
+.grow{flex:1}.stack{display:grid;gap:14px}.muted{color:var(--muted)}.green{color:var(--teal)}.amber{color:var(--amber)}.blue{color:var(--blue)}
+.review{background:#142f3b;color:#e5f2f5;position:sticky;top:0;z-index:4}
+.rail{min-height:48px;font-size:13px;gap:16px;flex-wrap:wrap;padding-block:7px}
+.rail nav{display:flex;gap:3px;flex-wrap:wrap}
+.rail a{display:inline-flex;color:#d3e4e9;align-items:center;padding:5px 12px;border-radius:6px}
+.rail a:hover,body:not(:has(.screen:target)) .home,body:has(.adopt:target) .path-a,body:has(.submit:target) .path-b,body:has(.exception:target) .path-c{background:#34515b;color:white;text-decoration:none}
+.rail .mark{color:#93e0c7;font-weight:600;white-space:nowrap}
+.rail small{color:#c2d1d8;margin-left:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+.bar{min-height:68px;flex-wrap:wrap;padding-block:12px}
+.logo{width:33px;height:33px;background:var(--deep);display:flex;gap:3px;align-items:flex-end;justify-content:center;padding-bottom:7px;border-radius:9px}
+.logo i{width:4px;height:14px;border-radius:1px;background:white}.logo i:nth-child(2){height:19px}.logo i:last-child{height:10px}
+.dot{display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;margin-right:6px;vertical-align:2px}
+.bar .small{font-size:13px;margin-right:12px}
+.btn{display:inline-flex;justify-content:center;align-items:center;min-height:36px;padding:6px 15px;background:#fff;border:1px solid #ccd9df;border-radius:8px;color:var(--ink);font-weight:600;text-align:center;white-space:nowrap}
+.btn:hover{background:#f2f7f8;border-color:#94aab4;text-decoration:none}
+.btn.primary{background:var(--deep);border-color:var(--deep);color:white}
+.btn.primary:hover{background:#074b45}.btn.warn{color:#91480a;border-color:#e5cbb0}
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-block:22px 16px}
+.lane{padding:14px 12px 20px;background:var(--wash);border-radius:13px;min-height:410px}
+.lane h3{color:var(--tone);margin:0 4px 13px;display:flex;align-items:center;gap:9px}
+.lane h3 span{font-size:13px;background:#ffffffab;padding:0 7px;border-radius:5px}
+.lane h3:before{content:"";width:10px;height:10px;border:2px solid currentColor;border-radius:50%}
+.lane:first-child h3:before{transform:rotate(45deg);border-radius:3px;width:9px;height:9px}
+.lane:last-child h3:before{border-width:0 0 2px 2px;transform:rotate(-45deg);border-radius:1px;width:13px;height:7px;margin-top:-5px}
+.card{display:block;padding:14px 15px 12px;background:white;border-radius:10px;margin-top:9px;box-shadow:0 1px 2px #142f3b0b;border:1px solid #e0e8ed;color:var(--ink)}
+a.card{border-color:#73ae9e}a.card:hover{box-shadow:0 3px 9px #0a625915;text-decoration:none;border-color:#087969}
+.card b{font-size:16px}.card p{color:var(--muted);margin:4px 0 13px;font-size:13px}
+.tags{gap:6px;flex-wrap:wrap}.pill{display:inline-block;font-size:12px;line-height:22px;padding:0 7px;border-radius:5px;background:#e3effd;color:#315894;white-space:nowrap}
+.pill.mint{background:#e2f2ec;color:#216a5a}.pill.gold{background:#ffeed6;color:#8b460b}.pill.lilac{background:#f0e9fb;color:var(--purple)}
+.tags small{margin-left:auto}
+.guide{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;background:white}
+.guide a{display:flex;align-items:center;gap:16px;padding:16px 20px;color:var(--ink);border-radius:12px}
+.guide a:hover{background:#f6fcfa;text-decoration:none}.guide a+a{border-left:1px solid var(--line)}
+.guide strong{font-size:18px;color:var(--teal)}.guide p{font-size:13px;color:var(--muted);margin-top:2px}
+.foot{padding:12px 0 21px;text-align:center}
+.screen{display:none}
+.screen:target{display:flex;position:fixed;inset:48px 0 0;z-index:3;background:rgba(21,44,56,.34);backdrop-filter:blur(3px);align-items:safe center;justify-content:center;padding:20px;overflow:auto}
+body:has(.screen:target){overflow:hidden}
+body:has(.screen:target) .app{pointer-events:none;interactivity:inert}
+body:has(.screen:target) .app .bar .small{visibility:hidden}
+body:has(.screen:target) .app .guide,body:has(.screen:target) .app .foot{visibility:hidden}
+.panel{background:white;border-radius:16px;box-shadow:0 20px 70px #102c3c35;max-width:100%;width:610px;flex-shrink:0;overflow:hidden}
+.panel.wide{width:700px}
+.content{padding:23px 26px}.content>h2{margin-top:4px}
+.trail{color:var(--muted);font-size:13px;margin-bottom:4px;flex-wrap:wrap}
+.close{font:23px/1 Arial;color:inherit;margin-left:auto;text-align:center;width:26px;flex-shrink:0}
+.close:hover{text-decoration:none;color:var(--teal)}
+.body{margin-top:20px;display:grid;gap:15px}
+.actions{justify-content:flex-end;flex-wrap:wrap;padding:16px 26px;border-top:1px solid var(--line)}
+.actions .alt{margin-right:auto;font-size:13px}
+.note,.box,.choice,.paper{border-radius:9px;padding:13px 15px}
+.note{background:#f0f5fb;color:#2f5379;font-size:13px}
+.note.caution{background:#fff4e5;color:#844614}
+.note.success{background:#e6f4ed;color:#146655}
+.box{background:#f4f7f9;display:grid;gap:5px}
+.box .row{flex-wrap:wrap}.box .row small{margin-left:auto}
+.paper{border:1px solid #c9d7df;background:white;min-height:87px;line-height:1.7}
+.field{display:grid;gap:7px}.label{font-size:13px;font-weight:600;color:var(--muted)}
+.choices{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.choice{border:1px solid var(--line);display:grid;gap:4px}
+.choice.on{background:#f1faf6;border-color:#429580}.choice b:before{content:"○";margin-right:6px;color:#718794}.choice.on b:before{content:"◉";color:var(--teal)}
+.choice:hover{border-color:var(--teal);text-decoration:none}
+.choice b{color:var(--ink)}
+.steps{align-items:flex-start;flex-direction:column;gap:13px}
+.step{display:flex;gap:12px}.step i{font-style:normal;border-radius:50%;width:23px;height:23px;background:#e1f2ec;color:#14745d;font-weight:600;text-align:center;flex:none}
+.step p{margin-top:3px;font-size:13px;color:var(--muted)}
+.step.next i{background:#f1f4f7;color:#70858f}
+.terminal{background:#102a35;color:#edf9fa}
+.terminal .trail,.terminal .muted,.terminal .label,.terminal small{color:#bad0d8}
+.terminal .box{background:#1c3a47}
+.terminal .green,.terminal a.alt{color:#8ee4c5}
+.terminal .paper{background:#173642;border-color:#548d88;min-height:62px}
+.terminal .actions{border-color:#35505c}
+.terminal .primary{background:#89e2c4;color:#0c413b;border-color:#89e2c4}
+.terminal .primary:hover{background:#abf3d9}.terminal .note{background:#493c2b;color:#ffdcae}
+.terminal .close:hover{color:white}
+.rule{height:1px;background:var(--line)}
+@media(max-width:860px){
+ .wrap{padding-inline:15px}.rail{gap:6px}.rail small{display:none}.bar .small{margin-right:2px}
+ .board{gap:9px}.lane{padding:10px 7px}.card{padding:12px}.guide a{padding:14px;gap:10px}
+}
+@media(max-width:680px){
+ .board,.guide,.choices{grid-template-columns:1fr}.board{margin-top:12px}.lane{min-height:0}.guide a+a{border:0;border-top:1px solid var(--line)}
+ .rail{height:48px;flex-wrap:nowrap;padding:0 8px}.rail nav{flex-wrap:nowrap;gap:0}.rail a{padding:6px 8px}.rail .mark{font-size:0}.rail .mark:after{content:"交互稿";font-size:12px}
+ .bar .small{display:none}.bar{gap:7px}.bar .btn{padding-inline:10px;font-size:13px}.bar h1{font-size:16px}
+ .screen:target{padding:10px}.content,.actions{padding:16px}.actions .alt{width:100%}.body{margin-top:14px;gap:12px}
+ h2{font-size:20px}.paper{min-height:64px}.guide p{font-size:12px}
+}
+@media(max-width:370px){.rail .mark,.bar .logo{display:none}.rail nav{margin:auto}.bar{padding-inline:8px}}
+</style>
+</head>
+<body id="board">
+<div class="review"><div class="wrap rail">
+ <span class="mark">交互稿　/　待确认</span>
+ <nav aria-label="演示场景">
+ <a class="home" href="#board">看板</a><a class="path-a" href="#adopt">托管会话</a>
+ <a class="path-b" href="#new">新建任务</a><a class="path-c" href="#exceptions">异常处理</a>
+ </nav><small>离线示例　·　只切换画面，不连接 OMP</small>
+</div></div>
+<div class="app">
+<header><div class="wrap bar">
+ <div class="logo" aria-hidden="true"><i></i><i></i><i></i></div>
+ <h1>OMP 工作台</h1><span class="grow"></span>
+ <span class="small">受管　1 / 2</span><span class="small"><span class="green"><span class="dot"></span>已同步</span></span>
+ <a class="btn" href="#adopt">托管会话</a><a class="btn primary" href="#new">＋ 新建任务</a>
+</div></header>
+<main class="wrap">
+<div class="board">
+ <section class="lane" style="--wash:#f5f0e9;--tone:#925410">
+  <h3>待我处理 <span>1</span></h3>
+  <article class="card"><b>支付回调异常金额复核</b><p>超过 5,000 元的订单要转人工复核吗？</p>
+  <div class="tags"><span class="pill">支付</span><span class="pill gold">风险控制</span><small>2 个会话</small></div></article>
+ </section>
+ <section class="lane" style="--wash:#eaf0f8;--tone:#2c58ab">
+  <h3>进行中 <span>3</span></h3>
+  <a class="card" href="#adopt"><div class="row"><b>订单取消时限</b><span class="grow"></span><small class="green">托管指引 →</small></div>
+  <p>已确认新旧订单规则，准备整理边界用例</p>
+  <div class="tags"><span class="pill mint">商城</span><span class="pill">订单</span><small>1 个手开会话</small></div></a>
+  <article class="card"><b>核对钱包双账户占用</b><p>正在复测多明细入金</p>
+  <div class="tags"><span class="pill">AC-06</span><span class="pill lilac">钱包</span><small>1 个会话</small></div></article>
+  <article class="card"><b>修正对账单导出顺序</b><p>等待测试环境部署</p>
+  <div class="tags"><span class="pill gold">对账</span><small>2 个会话</small></div></article>
+ </section>
+ <section class="lane" style="--wash:#e6f2ee;--tone:#087768">
+  <h3>已交付 <span>2</span></h3>
+  <article class="card"><b>梳理退货单状态</b><p>已整理 6 种状态和 2 条异常路径</p>
+  <div class="tags"><span class="pill mint">商城</span><span class="pill">售后</span><small>1 个会话</small></div></article>
+  <article class="card"><b>检查余额变动明细</b><p>重复扣款修复已通过独立复测</p>
+  <div class="tags"><span class="pill lilac">钱包</span><small>3 个会话</small></div></article>
+ </section>
+</div>
+<div class="guide">
+ <a href="#confirm"><strong>01</strong><div class="grow"><b>刚在 OMP 讨论完，接着做</b><p>从原会话确认托管，看看窗口和工单如何变化。</p></div><strong>→</strong></a>
+ <a href="#new"><strong>02</strong><div class="grow"><b>另有一件事，直接交办</b><p>在看板提交一项新任务，看看何时真正开始执行。</p></div><strong>→</strong></a>
+</div>
+<p class="foot small">这是可点看的设计稿，输入与数据为预设示例。顶部深色导航和下方两条演示路径仅供评审。</p>
+</main>
+</div>
+
+<section class="screen adopt" id="adopt" aria-label="托管入口">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">工作台　/　托管会话<a class="close" aria-label="回看板" href="#board">×</a></div>
+   <h2>在要接手的 OMP 窗口里确认</h2>
+   <div class="body">
+    <div class="steps">
+     <div class="step"><i>1</i><div><b>回到正在使用的那段对话</b><p>同一目录开着多个窗口时，只处理你选中的这一个。</p></div></div>
+     <div class="step"><i>2</i><div><b>输入托管命令</b><p>有正在进行的提问或审批时，先在原窗口处理。<a href="#busy">演示本轮还在忙 →</a></p></div></div>
+    </div>
+    <div class="box"><div class="row"><code>/workbench adopt</code><span class="grow"></span><small>拟议命令 · 尚未上线</small></div></div>
+    <div class="step"><i>3</i><div><b>核对下一步和权限</b><p>会话没有工单时自动建一张，已有手开工单时沿用原卡。原 OMP 保存退出，在受管窗口继续这段对话。</p></div></div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#missing">原窗口没有这条命令？</a><a class="btn primary" href="#confirm">演示原窗口确认 →</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="busy" aria-label="等待合适的交接时机">
+ <div class="panel terminal">
+  <div class="content">
+   <div class="trail"><span class="green">●　原生 OMP</span> / 当前主会话 · …7CF2</div>
+   <h2>本轮结束后再确认</h2>
+   <div class="body"><p>当前还在整理新旧订单规则。先让这一轮完成，原窗口里的问题和审批照常处理。</p>
+    <div class="box"><b>订单取消时限</b><small>尚未交接　·　没有追加新指令　·　未占受管名额</small></div>
+    <p class="muted">可以取消等待。即使本轮结束，也要经你确认才会交接。</p>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#board">取消等待</a><a class="btn primary" href="#confirm">演示本轮结束 →</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="confirm" aria-label="原生 OMP 确认">
+ <div class="panel terminal wide">
+  <div class="content">
+   <div class="trail"><span class="green">●　原生 OMP</span> / 当前主会话 <a class="close" aria-label="取消" href="#board">×</a></div>
+   <h2>将「订单取消时限」交给工作台</h2>
+   <div class="body">
+    <div class="box">
+     <div class="row"><b>沿用原工单 #1042</b><small>会话 …7CF2　·　已空闲</small></div>
+     <code>D:\Work\shop</code>
+     <small>商城　/　日常 OMP 配置　/　当前对话分支</small>
+    </div>
+    <div class="field"><span class="label">已确认的原话</span><p>老订单 48 小时，新订单 24 小时。</p></div>
+    <div class="field"><span class="label">接下来做什么</span><div class="paper">按刚才定的规则，列出新旧订单的边界用例。先不改代码。</div></div>
+    <div class="row"><span class="label">委托范围</span><b class="green">◉ 仅调研</b><span class="muted">○ 实现并测试</span></div>
+    <div class="note"><b>同一段对话，换一个窗口。</b> 原 OMP 保存退出后，在受管窗口继续对话和审批。</div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#wait">演示名额已满</a><a class="btn" href="#board">取消</a><a class="btn primary" href="#handoff">托管并继续</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="wait" aria-label="等待名额">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">原生 OMP　/　等待交接</div>
+   <h2>受管名额已满，原窗口仍可用</h2>
+   <div class="body">
+    <div class="box"><div class="row"><b>订单取消时限</b><small>2 / 2 个名额正在使用</small></div><span class="muted">原工单 #1042　·　会话 …7CF2</span></div>
+    <p>名额空出后会再次核对当前会话。如果你在原窗口继续工作，之前的托管确认就会失效。</p>
+    <div class="note">取消等待后仍在原窗口工作，不会启动新的受管执行。</div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#board">取消等待</a><a class="btn primary" href="#handoff">演示名额空出 →</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="handoff" aria-label="正在交接">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">工单 #1042　/　仅调研<a class="close" aria-label="回看板" href="#board">×</a></div>
+   <h2>正在接续原会话</h2>
+   <div class="body">
+    <div class="steps">
+     <div class="step"><i>✓</i><div><b>已预留一个受管名额</b><p>核对了商城项目、调研权限和工作目录。</p></div></div>
+     <div class="step"><i>✓</i><div><b>原 OMP 已保存退出</b><p>会话 …7CF2 的历史仍保存在本机。</p></div></div>
+     <div class="step next"><i>3</i><div><b>正在核对受管窗口中的会话和分支</b><p>核对完成前不会派发下一步。</p></div></div>
+    </div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#conflict">演示身份不符</a><a class="btn primary" href="#managed">演示接续成功 →</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="managed" aria-label="托管后的普通受管详情">
+ <div class="panel wide">
+  <div class="content">
+   <div class="trail">工单 #1042 <span class="pill mint">仅调研</span><a class="close" aria-label="返回看板" href="#board">×</a></div>
+   <h2>订单取消时限</h2>
+   <div class="body">
+    <div class="tags"><span class="pill mint">商城</span><span class="pill">订单</span></div>
+    <div class="field"><span class="label">当前委托</span><p>按刚才定的规则，列出新旧订单的边界用例。先不改代码。</p></div>
+    <div class="box">
+     <div class="row"><b class="mono">…7CF2</b><small><span class="green"><span class="dot"></span>受管 · 已连接</span></small></div>
+     <small class="mono">D:\Work\shop</small>
+     <p class="blue">正在核对下单 36 小时后，新旧订单是否走不同分支。</p>
+    </div>
+    <div class="field"><span class="label">最近记录</span><p>已在受管窗口接续原对话。工单、会话 ID 和本人确认的规则均已保留。</p></div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#ask">演示需要我答复</a><a class="btn" href="#paused">暂停新执行</a><a class="btn warn" href="#stop">叫停工单</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="ask" aria-label="托管后原生待答">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">工单 #1042　/　待我处理<a class="close" aria-label="返回看板" href="#board">×</a></div>
+   <h2>订单取消时限</h2>
+   <div class="body">
+    <div class="box"><div class="row"><b>…7CF2</b><small>受管 · 已连接</small></div><p class="amber">下单时间恰好满 24 小时时，新订单还允许取消吗？</p></div>
+    <p>从待答入口回到受管窗口中的原生 OMP。打开窗口后，问题会保留到你答复为止。</p>
+    <div class="note">演示只展示定位结果，不向任何会话提交答案。</div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#managed">返回详情</a><a class="btn primary" href="#tui">去原生会话 →</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="tui" aria-label="受管 OMP">
+ <div class="panel terminal">
+  <div class="content">
+   <div class="trail"><span class="green">●　原生 OMP</span> / 受管窗口 · …7CF2</div>
+   <h2>订单取消时限</h2>
+   <div class="body"><p class="muted">你　老订单 48 小时，新订单 24 小时。</p>
+    <p>已列出两组 36 小时订单的预期结果，还有一个边界需要明确。</p>
+    <div class="paper">下单时间恰好满 24 小时时，新订单还允许取消吗？</div>
+    <small>同一个会话，原生问题仍待答复。</small></div>
+  </div>
+  <div class="actions"><a class="alt" href="#board">回看板</a><a class="btn primary" href="#ask">返回待答详情</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="paused" aria-label="已暂停派工">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">工单 #1042　/　进行中</div><h2>已暂停新执行</h2>
+   <div class="body"><p>正在做的边界分析仍可完成。工作台不会启动下一项执行，已有的待答和审批仍在原生 OMP 处理。</p>
+    <div class="box"><b>订单取消时限　·　仅调研</b><small>会话 …7CF2　·　受管 · 已连接</small></div></div>
+  </div>
+  <div class="actions"><a class="alt" href="#board">回看板</a><a class="btn primary" href="#managed">继续原委托</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="stop" aria-label="叫停前说明">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">工单 #1042　/　操作确认</div><h2>叫停「订单取消时限」？</h2>
+   <div class="body"><p>工作台会阻止后续启动，并尝试结束这张工单的当前受管进程。已经发生的操作无法撤销。</p>
+    <div class="note caution">进程是否退出、工作是否已经完成，要分别核对。</div></div>
+  </div>
+  <div class="actions"><a class="btn" href="#managed">取消</a><a class="btn warn" href="#stopped">确认叫停</a></div>
+ </div>
+</section>
+<section class="screen adopt" id="stopped" aria-label="停令已登记">
+ <div class="panel"><div class="content">
+  <div class="trail">工单 #1042　/　进行中</div><h2>已登记停令，正在核对退出情况</h2>
+  <div class="body"><p>不会再派发新工作。已完成的动作保留在记录里，退出情况未明确前仍保留名额。</p></div>
+ </div><div class="actions"><a class="alt" href="#board">回看板</a><a class="btn" href="#confirm">重新演示</a></div></div>
+</section>
+
+<section class="screen submit" id="new" aria-label="新建任务">
+ <div class="panel wide">
+  <div class="content">
+   <div class="trail">工作台　/　独立委托<a class="close" aria-label="关闭" href="#board">×</a></div>
+   <h2>新建任务</h2>
+   <div class="body">
+    <div class="field"><span class="label">要交给工作台做什么？</span>
+     <div class="paper">排查退款通知重复发送的原因。<br>对比支付成功和退款回调的重试逻辑，先给我结论和修复建议。</div>
+     <small>Enter 换行　·　Ctrl + Enter 提交　·　正文为演示样例</small>
+    </div>
+    <div class="field"><span class="label">工作位置</span>
+     <div class="box"><div class="row"><b>商城</b><code>D:\Work\shop</code><small><span class="green"><span class="dot"></span>自动派工已开启</span></small></div></div>
+    </div>
+    <div class="field"><span class="label">委托范围</span>
+     <div class="choices">
+      <div class="choice on"><b>仅调研</b><small>交付结论和建议，不改项目文件。</small></div>
+      <a class="choice" href="#implement"><b>实现并测试</b><small>允许修改代码，交给独立测试者复核。</small></a>
+     </div>
+    </div>
+    <div class="tags"><span class="label">标签</span><span class="pill mint">商城</span><span class="pill">售后</span></div>
+    <div class="note">将另建工单，由工作台分派。需要执行时使用新的会话，不沿用「订单取消时限」的对话。</div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#manual">演示未开启自动派工</a><a class="btn" href="#held">提交并暂缓</a><a class="btn primary" href="#queued">提交并分派</a></div>
+ </div>
+</section>
+<section class="screen submit" id="implement" aria-label="实施授权">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">新建任务　/　实现并测试<a class="close" aria-label="关闭" href="#board">×</a></div>
+   <h2>这份委托只要求先给建议</h2>
+   <div class="body">
+    <div class="box"><b>商城　·　D:\Work\shop</b><small>示例目标已配置实施与独立测试</small></div>
+    <p>如果选择「实现并测试」，请把希望改动和验收的内容写清楚。范围选择不会覆盖原文中的限制。</p>
+    <div class="note caution">实施授权允许修改项目并测试。合并、发布和对外发送需要另行授权。</div>
+    <small>这里演示原文与范围冲突时的业务规则。实际系统由 Router 核对委托，存在歧义时先澄清。</small>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#new">返回原文</a><a class="btn primary" href="#clarify">演示分派后要求澄清 →</a></div>
+ </div>
+</section>
+<section class="screen submit" id="clarify" aria-label="待澄清">
+ <div class="panel"><div class="content">
+  <div class="trail">工单 #1043　/　待我处理</div><h2>退款通知重复发送</h2>
+  <div class="body"><div class="note caution">请确认只要修复建议，还是也要实施并测试？</div>
+   <p>原文和范围不一致。工作台已保留委托，尚未开始改动。</p></div>
+ </div><div class="actions"><a class="alt" href="#board">回看板</a><a class="btn" href="#new">重新演示新建</a></div></div>
+</section>
+<section class="screen submit" id="queued" aria-label="已受理">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">工单 #1043 <span class="pill mint">仅调研</span><a class="close" aria-label="关闭" href="#board">×</a></div>
+   <h2>排查退款通知重复发送的原因</h2>
+   <div class="body">
+    <div class="note success"><b>已受理 · 等待分派</b>　可以关闭看板，工作台会继续处理。</div>
+    <div class="steps">
+     <div class="step"><i>✓</i><div><b>独立工单已创建</b><p>商城　·　售后　·　仅调研</p></div></div>
+     <div class="step"><i>2</i><div><b>等 Router 判断下一步</b><p>如果需要补充委托，原卡会进入「待我处理」。</p></div></div>
+     <div class="step next"><i>3</i><div><b>分派后等待新会话</b><p>尚无执行会话。名额或资源不足时继续排队。</p></div></div>
+    </div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#receipt">演示提交时断线</a><a class="btn primary" href="#running">演示分派成功 →</a></div>
+ </div>
+</section>
+<section class="screen submit" id="running" aria-label="新工单执行中">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">工单 #1043 <span class="pill mint">仅调研</span><a class="close" aria-label="关闭" href="#board">×</a></div>
+   <h2>排查退款通知重复发送的原因</h2>
+   <div class="body">
+    <div class="tags"><span class="pill mint">商城</span><span class="pill">售后</span></div>
+    <p>对比支付成功和退款回调的重试逻辑，先给我结论和修复建议。</p>
+    <div class="box">
+     <div class="row"><b class="mono">…B531</b><small><span class="green"><span class="dot"></span>受管 · 已连接</span></small></div>
+     <small class="mono">D:\Work\shop</small><p class="blue">正在核对退款回调与重试记录。</p>
+    </div>
+    <div class="note">本次工作由新会话 …B531 执行。工单 #1042 的 …7CF2 保持原状。</div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#managed">对照托管后的详情</a><a class="btn primary" href="#board">结束演示</a></div>
+ </div>
+</section>
+<section class="screen submit" id="manual" aria-label="未开启派工">
+ <div class="panel">
+  <div class="content">
+   <div class="trail">新建任务　/　仅收件<a class="close" aria-label="关闭" href="#board">×</a></div>
+   <h2>当前未开启自动派工</h2>
+   <div class="body">
+    <div class="box"><b>排查退款通知重复发送的原因</b><small>仅调研　·　未选择执行位置</small></div>
+    <p>可以先收进看板。即使稍后开启自动派工，这项任务也会保持暂缓。</p>
+    <div class="note caution">等配置可用后，核对工作位置，再点「继续原委托」。</div>
+   </div>
+  </div>
+  <div class="actions"><a class="alt" href="#new">返回演示</a><a class="btn primary" href="#held">提交并暂缓</a></div>
+ </div>
+</section>
+<section class="screen submit" id="held" aria-label="已暂缓">
+ <div class="panel"><div class="content">
+  <div class="trail">工单 #1043　/　进行中</div><h2>已受理 · 暂缓执行</h2>
+  <div class="body"><p>任务已保留，尚未启动 Router 或 Worker。确认自动派工和目标目录后才能继续。</p>
+   <div class="box"><b>排查退款通知重复发送的原因</b><small>仅调研　·　0 个会话</small></div></div>
+ </div><div class="actions"><a class="alt" href="#board">回看板</a><a class="btn primary" href="#resume">演示配置就绪 →</a></div></div>
+</section>
+<section class="screen submit" id="resume" aria-label="核对后继续">
+ <div class="panel"><div class="content">
+  <div class="trail">工单 #1043　/　核对位置</div><h2>继续原委托？</h2>
+  <div class="body"><div class="box"><b>商城　·　D:\Work\shop</b><small>自动派工已开启　·　仅调研</small></div>
+   <p>仍在本工单上分派，范围保持仅调研。</p></div>
+ </div><div class="actions"><a class="alt" href="#held">保持暂缓</a><a class="btn primary" href="#queued">继续原委托</a></div></div>
+</section>
+<section class="screen exception" id="exceptions" aria-label="异常处理">
+ <div class="panel"><div class="content">
+  <div class="trail">演示场景　/　意外情况<a class="close" aria-label="回看板" href="#board">×</a></div><h2>没有把握时，停在哪一步？</h2>
+  <div class="body">
+   <a class="choice" href="#missing"><b>原窗口没有托管命令</b><small>保留现场，查看接入指引 →</small></a>
+   <a class="choice" href="#conflict"><b>接续后发现会话身份不符</b><small>不把委托发给其他会话 →</small></a>
+   <a class="choice" href="#receipt"><b>点了提交，看板却断线了</b><small>核对原投递，防止多派一次 →</small></a>
+  </div>
+ </div></div>
+</section>
+<section class="screen exception" id="missing" aria-label="未加载扩展">
+ <div class="panel"><div class="content">
+  <div class="trail">托管会话　/　接入指引</div><h2>先保留正在工作的窗口</h2>
+  <div class="body"><p>没有工作台扩展或缺少连接配置时，工作台无法安全接手。请先完成当前轮和审批，确认对话已保存。</p>
+   <div class="note">备选流程为正常退出原 OMP，用相同配置和目录加载扩展，通过原生选择器恢复这段对话，再发起托管。</div>
+   <p class="muted">工作台不会自动更改个人配置，也不会在另一个窗口同时打开该会话。</p></div>
+ </div><div class="actions"><a class="alt" href="#exceptions">看其他异常</a><a class="btn" href="#adopt">返回入口</a></div></div>
+</section>
+<section class="screen exception" id="conflict" aria-label="交接未确认">
+ <div class="panel"><div class="content">
+  <div class="trail">工单 #1042　/　待我处理</div><h2>接续的会话与原会话不一致</h2>
+  <div class="body"><div class="note caution">原会话 …7CF2　·　新窗口返回 …2F61</div>
+   <p>下一步尚未发送。工作台没有另开空白会话继续执行。请在原生 OMP 核对已保存的对话和当前分支。</p>
+   <p class="muted">重新打开看板不会触发重试。</p></div>
+ </div><div class="actions"><a class="alt" href="#exceptions">看其他异常</a><a class="btn" href="#board">知道了</a></div></div>
+</section>
+<section class="screen exception" id="receipt" aria-label="回执未确认">
+ <div class="panel"><div class="content">
+  <div class="trail">新建任务　/　连接已恢复</div><h2>上次提交的结果还没确认</h2>
+  <div class="body"><div class="box"><b>排查退款通知重复发送的原因</b><small>商城　·　仅调研　·　投递编号 …91A4</small></div>
+   <p>保留了原文和编号。核对时会用原编号再次提交，已经受理的任务会返回同一张卡。</p>
+   <div class="note caution">如果上次没有送达，这次核对会完成投递并允许分派。</div></div>
+ </div><div class="actions"><a class="alt" href="#exceptions">稍后处理</a><a class="btn primary" href="#queued">核对本次提交</a></div></div>
+</section>
+</body>
+</html>

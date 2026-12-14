@@ -26,6 +26,7 @@
 
 ## 从这里开始
 
+- [托管已有会话与看板新建任务 · 待确认方案](docs/poc/011-session-adoption/README.md) · [离线交互稿](docs/poc/011-session-adoption/interaction.html) · [技术取舍](docs/poc/011-session-adoption/technical.md)
 - [MVP 试用与验收](docs/releases/mvp.md) · [接单与定位](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [并行与恢复](docs/releases/increment-3.md) · [待办](docs/backlog.md)
 - [产品设计图册](docs/poc/008-prd-to-test/design.html) · [产品 PDF](docs/poc/008-prd-to-test/design.pdf) · [访谈原意](docs/poc/008-prd-to-test/discovery.md)
 - [架构决定](docs/architecture.md) · [技术方案](docs/poc/009-gateway-architecture/README.md) · [技术图册](docs/poc/009-gateway-architecture/technical.html) · [技术 PDF](docs/poc/009-gateway-architecture/technical.pdf)
