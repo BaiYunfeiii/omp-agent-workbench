@@ -17,6 +17,8 @@ mod reminders;
 mod resources;
 mod setup;
 mod store;
+#[cfg(windows)]
+mod supervisor;
 mod verification;
 mod verification_store;
 #[cfg(windows)]
@@ -32,8 +34,10 @@ use store::Store;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => (),
+    let supervised = match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => false,
+        #[cfg(windows)]
+        [command] if command == "--tray-child" => true,
         [command, args @ ..] if command == "configure" => return setup::configure(args),
         [command] if command == "listener" => return loopback::listen().await,
         [command] if command == "activate" => return Ok(loopback::activate().await),
@@ -44,7 +48,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "expected no arguments, configure, listener, activate or foreground".into(),
             );
         }
-    }
+    };
     let port = env::var("OMP_WORKBENCH_PORT")
         .unwrap_or_else(|_| "41741".into())
         .parse()?;
@@ -89,9 +93,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     tokio::spawn(review_deployments(app.clone()));
+    #[cfg(windows)]
+    let _online = supervisor::online_marker(address.port());
     println!("OMP_WORKBENCH_URL=http://{address}");
+    #[cfg(windows)]
+    let signal = supervisor::shutdown(supervised, app.clone());
+    #[cfg(not(windows))]
+    let signal = {
+        let _ = supervised;
+        shutdown()
+    };
     axum::serve(listener, api::routes(app))
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(signal)
         .await?;
     Ok(())
 }

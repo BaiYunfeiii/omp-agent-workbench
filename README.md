@@ -4,9 +4,9 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
-**本机预览**　原生看板已加入「设置」和「新建任务」。可保存 Agent 默认工作目录、临时更换目录、提交独立委托和接续已退出的 OMP 会话。详见[试用说明与升级注意事项](docs/releases/board-tasks.md)。下方公开的 v0.1.2 不含这些改动。
+**Windows 本机预览**　解压到新目录，只需双击 `omp-workbench.exe`，托盘会启动 Gateway 和看板。左键打开看板，右键查看两个进程的状态及管理操作。关掉看板仍可收件，点「退出工作台」并确认会结束本次启动的全部进程。见[单入口试用说明与升级注意事项](docs/releases/board-tasks.md)和[托盘验收](docs/releases/tray.md)。下方公开的 v0.1.2 不含这些改动。
 
-## 使用 Windows x64 预编译包
+## 使用旧版 v0.1.2 Windows x64 预编译包
 
 下载 [v0.1.2 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.2/omp-agent-workbench-v0.1.2-windows-x64.zip)，完整解压后按顺序启动。
 

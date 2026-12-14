@@ -396,6 +396,7 @@ pub struct Store {
     db: Connection,
     _instance_lock: File,
     notifications_enabled: bool,
+    draining: bool,
 }
 
 impl Store {
@@ -444,6 +445,7 @@ impl Store {
             db,
             _instance_lock: lock,
             notifications_enabled,
+            draining: false,
         };
         store.reconcile_console_jobs()?;
         Ok(store)
@@ -596,6 +598,17 @@ impl Store {
         Ok(limits::view(&self.db)?)
     }
 
+    /// The scheduler holds this same store lock from reservation through spawn.
+    /// A successful stop cannot race a new reservation. Never persist this gate.
+    #[cfg(windows)]
+    pub fn begin_tray_shutdown(&mut self, exit_all: bool) -> Result<bool> {
+        if !exit_all && self.execution_limit()?.occupied != 0 {
+            return Ok(false);
+        }
+        self.draining = true;
+        Ok(true)
+    }
+
     pub fn set_execution_limit(&self, limit: u32, revision: i64) -> Result<ExecutionLimit> {
         limits::update(&self.db, limit, revision)
     }
@@ -736,6 +749,9 @@ impl Store {
     }
 
     pub fn context(&self, session: &SessionRef, worker: Option<&str>) -> Result<SessionContext> {
+        if self.draining && worker.is_some() {
+            return Err(Failure::Conflict);
+        }
         if let Some(token) = worker {
             self.validate_worker(&session.ticket_id, token)?;
         }
@@ -1081,6 +1097,9 @@ impl Store {
         worker: Option<&str>,
         claim: Option<&str>,
     ) -> Result<String> {
+        if self.draining && worker.is_some() {
+            return Err(Failure::Conflict);
+        }
         let ticket = match (&binding.ticket_id, worker) {
             (Some(ticket), Some(token)) => {
                 if claim.is_none() {
@@ -1563,6 +1582,9 @@ impl Store {
     }
 
     pub fn reserve(&mut self, owned_console: bool, launch: &Launch) -> Result<Option<Run>> {
+        if self.draining {
+            return Ok(None);
+        }
         self.reconcile_console_jobs()?;
         let tx = self.db.transaction()?;
         advance_yielded(&tx)?;
@@ -1816,6 +1838,9 @@ impl Store {
     }
 
     pub fn stopped(&self, run: &Run) -> Result<bool> {
+        if self.draining {
+            return Ok(true);
+        }
         Ok(self.db.query_row(
             "SELECT state='stopped' FROM tickets WHERE id=?1",
             [&run.ticket_id],

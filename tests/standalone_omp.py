@@ -21,8 +21,14 @@ from zipfile import ZipFile
 from gateway_e2e import request
 
 HERE = Path(__file__).absolute()
+
+
+def component_folder(root):
+    return root / "app" if (root / "app").is_dir() else root
+
+
 OMP = Path("bin/omp.exe").absolute()
-APP = Path("工作台 x64").absolute()
+APP = component_folder(Path("工作台 x64").absolute())
 EXE = APP / "omp-workbench-gateway.exe"
 EXT = APP / "omp/workbench.ts"
 PROJECT = Path("test project").absolute()
@@ -427,6 +433,7 @@ def run(omp, package, folder):
     with ZipFile(package) as z:
         assert z.testzip() is None
         z.extractall(app)
+        app = component_folder(app)
         build = json.loads(z.read("BUILDINFO.json"))
         for file, digest in build["sha256"].items():
             assert hashlib.sha256(z.read(file)).hexdigest() == digest
@@ -513,7 +520,7 @@ if __name__ == "__main__":
         verify()
     elif sys.argv[1:] == ["--observe"]:
         os.chdir(Path.cwd().parent)
-        EXE = Path("工作台 x64/omp-workbench-gateway.exe").absolute()
+        EXE = component_folder(Path("工作台 x64").absolute()) / "omp-workbench-gateway.exe"
         observe()
     else:
         parser = argparse.ArgumentParser(description=__doc__)

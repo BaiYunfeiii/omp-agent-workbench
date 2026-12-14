@@ -7,7 +7,9 @@ import { withTerminals } from "../experiments/terminal/fixture.mjs";
 
 const repo = resolve(import.meta.dir, "..");
 const packageArg = process.argv.find(arg => arg.startsWith("--package="));
-const unpacked = packageArg && resolve(packageArg.slice("--package=".length));
+const packageRoot = packageArg && resolve(packageArg.slice("--package=".length));
+const unpacked = packageRoot && existsSync(join(packageRoot, "app", "omp-workbench-gateway.exe"))
+  ? join(packageRoot, "app") : packageRoot;
 const gatewayArg = process.argv.find(argument => argument.startsWith("--gateway="));
 const binary = unpacked ? join(unpacked, "omp-workbench-gateway.exe") : gatewayArg
   ? resolve(repo, gatewayArg.slice("--gateway=".length))
