@@ -48,7 +48,25 @@ pub struct Card {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    pub id: String,
+    pub session_id: String,
+    pub status: String,
+    pub saved_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Terminal {
+    pub instance: String,
+    pub viewing: bool,
+    pub can_save: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    pub saved: Option<Saved>,
     pub card: Option<Card>,
     #[serde(rename = "workingDirectory")]
     pub working_directory: Option<String>,
@@ -405,6 +423,14 @@ impl Ticket {
                 "已交付"
             };
         }
+        if let Some(saved) = &self.saved {
+            return match saved.status.as_str() {
+                "saving" => "正在保存会话",
+                "saved" => "等你回复 · 已释放名额",
+                "delivering" => "正在确认回复是否送达",
+                _ => "正在恢复会话",
+            };
+        }
         if self.questions().next().is_some() {
             if !self
                 .sessions
@@ -549,6 +575,9 @@ impl Ticket {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Session {
+    pub terminal: Option<Terminal>,
+    #[serde(rename = "waitingSince")]
+    pub waiting_since: Option<i64>,
     pub id: String,
     pub active: bool,
     pub cwd: String,
@@ -568,6 +597,19 @@ pub struct Question {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    Terminal {
+        ticket: String,
+        session: String,
+        instance: String,
+        revision: u64,
+        save: bool,
+    },
+    Reply {
+        ticket: String,
+        checkpoint: String,
+        revision: u64,
+        answer: String,
+    },
     Open {
         ticket: String,
         session: String,
@@ -608,7 +650,9 @@ pub enum Action {
 impl Action {
     pub fn ticket(&self) -> Option<&str> {
         match self {
-            Self::Open { ticket, .. }
+            Self::Terminal { ticket, .. }
+            | Self::Reply { ticket, .. }
+            | Self::Open { ticket, .. }
             | Self::Stop { ticket, .. }
             | Self::Move { ticket, .. }
             | Self::Reconcile { ticket, .. }
@@ -637,6 +681,38 @@ impl Action {
             return false;
         }
         match self {
+            Self::Terminal {
+                session,
+                instance,
+                revision,
+                save,
+                ..
+            } => {
+                ticket.revision == *revision
+                    && ticket.on_board()
+                    && ticket.sessions.iter().any(|s| {
+                        s.active
+                            && s.id == *session
+                            && s.terminal
+                                .as_ref()
+                                .is_some_and(|t| t.instance == *instance && (!save || t.can_save))
+                    })
+            }
+            Self::Reply {
+                checkpoint,
+                revision,
+                answer,
+                ..
+            } => {
+                ticket.state == "parked"
+                    && ticket.revision == *revision
+                    && ticket
+                        .saved
+                        .as_ref()
+                        .is_some_and(|p| p.id == *checkpoint && p.status == "saved")
+                    && !answer.trim().is_empty()
+                    && answer.len() <= 30000
+            }
             Self::Open {
                 session,
                 question,
@@ -733,6 +809,9 @@ enum OpenStatus {
 
 #[derive(Debug)]
 pub enum ActionResult {
+    Terminal(bool),
+    Saving,
+    Replied,
     Moved {
         location: String,
         revision: u64,
@@ -960,6 +1039,39 @@ impl Client {
 
     pub fn act(&self, action: &Action) -> Result<ActionResult, Problem> {
         match action {
+            Action::Terminal {
+                ticket,
+                session,
+                instance,
+                revision,
+                save,
+            } => {
+                let result:serde_json::Value=self.post_board(if *save{"save-session"}else{"terminal"},serde_json::json!({
+                    "ticketId":ticket,"sessionId":session,"instanceId":instance,"revision":revision
+                }))?;
+                if *save && result["saving"] == true {
+                    Ok(ActionResult::Saving)
+                } else if let Some(opened) = result["opened"].as_bool() {
+                    Ok(ActionResult::Terminal(opened))
+                } else {
+                    Err(Problem::Protocol)
+                }
+            }
+            Action::Reply {
+                ticket,
+                checkpoint,
+                revision,
+                answer,
+            } => {
+                let _: serde_json::Value = self.post_board(
+                    "reply",
+                    serde_json::json!({
+                        "ticketId":ticket,"checkpoint":checkpoint,"revision":revision,
+                        "eventId":format!("reply-{checkpoint}"),"answer":answer
+                    }),
+                )?;
+                Ok(ActionResult::Replied)
+            }
             Action::Open {
                 session,
                 question,
@@ -1122,6 +1234,8 @@ mod tests {
             kind: "ask".into(),
         };
         let session = Session {
+            terminal: None,
+            waiting_since: None,
             id: "s1".into(),
             active: true,
             cwd: "same directory".into(),
@@ -1137,6 +1251,7 @@ mod tests {
             ],
         };
         let ticket = Ticket {
+            saved: None,
             card: None,
             instruction: None,
             working_directory: None,
@@ -1242,6 +1357,7 @@ mod tests {
     #[test]
     fn owner_controls_use_their_own_current_versions() {
         let ticket = Ticket {
+            saved: None,
             card: None,
             instruction: None,
             working_directory: None,
@@ -1306,6 +1422,7 @@ mod tests {
     #[test]
     fn verification_evidence_cannot_present_a_stale_delivery() {
         let mut ticket = Ticket {
+            saved: None,
             card: None,
             instruction: None,
             working_directory: None,
@@ -1393,6 +1510,7 @@ mod tests {
     #[test]
     fn child_wait_and_resource_ownership_do_not_become_owner_actions() {
         let mut ticket = Ticket {
+            saved: None,
             card: None,
             instruction: None,
             working_directory: None,

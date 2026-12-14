@@ -1,7 +1,25 @@
+// omp-workbench-terminal-v1
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+
+function fileDigest(file: string) {
+  const fd = openSync(file, "r");
+  try {
+    const hash = createHash("sha256");
+    const buffer = Buffer.alloc(65536);
+    const length = fstatSync(fd).size;
+    if (length > 512 * 1024 * 1024) throw new Error("会话文件太大，请手动核对");
+    for (let offset = 0; offset < length;) {
+      const n = readSync(fd, buffer, 0, Math.min(length - offset, buffer.length), offset);
+      if (!n) throw new Error("会话文件已变化");
+      hash.update(buffer.subarray(0, n));
+      offset += n;
+    }
+    return "sha256:" + hash.digest("hex");
+  } finally { closeSync(fd); }
+}
 
 // A read-only open does not acquire OMP's writer lease. A first write under
 // contention may fork the journal. Confirm the actual, persisted leaf before
@@ -21,7 +39,13 @@ async function checkBoardSession(pi: ExtensionAPI, ctx: ExtensionContext) {
   if (expected) {
     const last = branch.findLast(e => e.type === "message" || (e.type === "custom" && e.customType === "session_exit"));
     const exit = last?.type === "custom" ? last.data as { kind?: string; pendingToolCalls?: unknown[] } : undefined;
-    if (!stamp || statSync(file).mtime.toISOString() !== stamp ||
+    const saved = process.env.OMP_WORKBENCH_PARK_ID;
+    if (saved && (file !== process.env.OMP_WORKBENCH_PARK_FILE ||
+        !branch.some(e => e.type === "custom" && e.customType === "omp-workbench-saved" &&
+          (e.data as { id?:string })?.id === saved))) {
+      throw new Error("找不到保存时的会话分支");
+    }
+    if (!stamp || (saved ? fileDigest(file) : statSync(file).mtime.toISOString()) !== stamp ||
         exit?.kind !== "normal" || exit.pendingToolCalls?.length) {
       throw new Error("原会话已变化或未正常退出，请先核对");
     }
@@ -112,6 +136,10 @@ class GatewayRejection extends Error {
 export default function workbench(pi: ExtensionAPI) {
   const claim = process.env.OMP_WORKBENCH_CLAIM;
   const managed = claim || process.env.OMP_WORKBENCH_RUN;
+  const hosted = !!managed && process.env.OMP_WORKBENCH_PTY === "1";
+  const runningTools = new Set<string>();
+  let saving = false;
+  let expectedAnswer: string | undefined;
   const childId = process.env.OMP_WORKBENCH_CHILD_ID;
   let implementation = Boolean(managed && !childId && process.env.OMP_WORKBENCH_SCOPE === "implement");
   let token = managed || process.env.OMP_WORKBENCH_TOKEN;
@@ -187,6 +215,49 @@ export default function workbench(pi: ExtensionAPI) {
     });
   }
 
+  function safeToSave(binding: Binding, question: Question) {
+    const ctx = binding.context;
+    const jobs = ctx.getAsyncJobSnapshot();
+    return !!claim && hosted && getBinding(ctx) === binding && !handedOff && !implementation &&
+      ctx.isIdle() && !ctx.hasPendingMessages() && !ctx.getPendingPlanReview() &&
+      !ctx.ui.getEditorText() && !runningTools.size && !binding.native.size &&
+      !jobs?.running.length && !jobs?.delivery.delivering && !jobs?.delivery.queued &&
+      !jobs?.delivery.pendingJobIds.length && question.kind === "discussion" && hasNode(ctx, question);
+  }
+
+  async function saveDiscussion(binding: Binding, marker: {id:string;questionId:string;nodeId:string;version:number}) {
+    const deny = () => Response.json({ saved: false });
+    const question = binding.questions.get(marker.questionId);
+    if (saving || !question || question.nodeId !== marker.nodeId || marker.version !== question.version ||
+        !safeToSave(binding, question)) return deny();
+    saving = true;
+    try {
+      const manager = binding.context.sessionManager;
+      const file = manager.getSessionFile();
+      if (!file) throw new Error("请先把当前会话保存到磁盘");
+      pi.appendEntry("omp-workbench-saved", { ...marker, previousLeaf: manager.getLeafEntry()?.id });
+      await manager.ensureOnDisk();
+      for (let attempt=0; attempt<30; attempt++) {
+        const leaf = manager.getLeafEntry();
+        if (leaf?.type !== "custom" || leaf.customType !== "omp-workbench-saved" ||
+            (leaf.data as {id?:string})?.id !== marker.id || !safeToSave(binding, question)) break;
+        const fd = openSync(file, "r");
+        try {
+          const size = fstatSync(fd).size;
+          const tail = Buffer.alloc(Math.min(4096,size));
+          readSync(fd,tail,0,tail.length,size-tail.length);
+          if (tail.toString("utf8").trimEnd().split("\n").at(-1)?.includes(marker.id)) {
+            binding.context.shutdown();
+            return Response.json({saved:marker.id});
+          }
+        } finally { closeSync(fd); }
+        await Bun.sleep(40);
+      }
+    } catch (error) { notifyError(binding.context, error); }
+    saving = false;
+    return deny();
+  }
+
   function startMailbox() {
     mailbox ??= Bun.serve({
       hostname: "127.0.0.1", port: 0, maxRequestBodySize: 8192,
@@ -205,6 +276,10 @@ export default function workbench(pi: ExtensionAPI) {
             supplied.instanceId !== binding.instanceId) {
           return Response.json({ status: "unavailable", reason: "当前原生会话的身份已变化" });
         }
+        if (supplied.operation === "terminal") return Response.json({ verified: hosted && !saving });
+        if (supplied.operation === "save" && supplied.checkpoint) {
+          return saveDiscussion(binding, supplied.checkpoint);
+        }
         let question = binding.questions.get(supplied.questionId);
         if (supplied.nodeId == null || !question) {
           // Gateway holds the question action lock during open. This endpoint is read-only.
@@ -216,6 +291,7 @@ export default function workbench(pi: ExtensionAPI) {
             (supplied.nodeId != null && supplied.nodeId !== question.nodeId) || !hasNode(binding.context, question)) {
           return Response.json({ status: "unavailable", reason: "当前分支已没有这个问题版本" });
         }
+        if (hosted && !saving) return Response.json({ status: "attached" });
         const target = question;
         return Response.json(activateConsole(() =>
           getBinding(binding.context) === binding && binding.questions.get(target.questionId) === target &&
@@ -264,10 +340,14 @@ export default function workbench(pi: ExtensionAPI) {
       }
       token = linked.token;
       implementation = linked.verificationRequired === true;
-      boardPrompt = "You are the Worker for a local workbench ticket. Determine your steps from the owner's exact instruction, project rules and workbench context. Respect stop points and approvals. Do not replay past work. " +
+      const role = linked.reply
+        ? "You are continuing a saved workbench discussion. Check the files before continuing. The owner has replied. "
+        : "You are the Worker for a local workbench ticket. ";
+      boardPrompt = role + "Follow the owner's instruction and project rules. Respect stop points and approvals. Do not replay past work. " +
         (linked.restricted ? "Only research tools are authorized. Report missing capabilities instead of modifying files. " : "") +
         (implementation ? "Independent verification is required. Use workbench_verify before delivery. " : "") +
-        "Use workbench_report to report progress, questions and delivery. Current owner instruction:\n" + linked.request;
+        "Use workbench_report for progress, questions and delivery.\n" + linked.request;
+      if (linked.reply) expectedAnswer = boardPrompt;
     }
     const binding: Binding = {
       ...identified, ticketId: linked.ticketId, context: ctx, questions: new Map(), native: new Map(),
@@ -695,6 +775,18 @@ export default function workbench(pi: ExtensionAPI) {
     clearNative(binding);
     binding.nativeAbort = new AbortController();
   });
+  pi.on("message_end", async (event, ctx) => {
+    if (!expectedAnswer || event.message.role !== "user") return;
+    const binding = getBinding(ctx);
+    if (!binding) return;
+    const value = event.message.content;
+    const body = typeof value === "string" ? value : value.filter(part => part.type === "text").map(part => part.text).join("");
+    if (!body.includes(expectedAnswer)) return;
+    try {
+      await post("answer-delivered", sessionRef(binding), true);
+      expectedAnswer = undefined;
+    } catch (error) { notifyError(ctx, error); }
+  });
   pi.on("agent_end", (_event, ctx) => {
     if (handedOff && getBinding(ctx) === handedOff) ctx.shutdown();
   });
@@ -703,7 +795,9 @@ export default function workbench(pi: ExtensionAPI) {
     await mailbox?.stop(true);
   });
 
+  pi.on("tool_execution_end", event => { runningTools.delete(event.toolCallId); });
   pi.on("tool_execution_start", (event, ctx) => {
+    if (managed) runningTools.add(event.toolCallId);
     if (event.toolName === "ask") {
       observeStart(ctx, event.toolCallId, "ask", "原生 OMP 正在请求输入");
     }

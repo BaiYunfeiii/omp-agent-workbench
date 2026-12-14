@@ -19,6 +19,8 @@ mod setup;
 mod store;
 #[cfg(windows)]
 mod supervisor;
+#[cfg(windows)]
+mod terminal;
 mod verification;
 mod verification_store;
 #[cfg(windows)]
@@ -38,6 +40,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         [] => false,
         #[cfg(windows)]
         [command] if command == "--tray-child" => true,
+        #[cfg(windows)]
+        [command, label] if command == "terminal-view" => return Ok(terminal::viewer(label)?),
         [command, args @ ..] if command == "configure" => return setup::configure(args),
         [command] if command == "listener" => return loopback::listen().await,
         [command] if command == "activate" => return Ok(loopback::activate().await),

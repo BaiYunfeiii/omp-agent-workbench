@@ -1,0 +1,385 @@
+//! An owner can set aside one idle, persistent, text-only discussion.
+//! A request to exit is not proof of exit. Only finish() can publish a save.
+use super::*;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionAction {
+    pub ticket_id: String,
+    pub session_id: String,
+    pub instance_id: String,
+    pub revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Answer {
+    pub ticket_id: String,
+    pub checkpoint: String,
+    pub revision: i64,
+    pub event_id: String,
+    pub answer: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Controls {
+    pub instance: String,
+    pub viewing: bool,
+    pub can_save: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    pub id: String,
+    pub status: String,
+    pub session_id: String,
+    pub saved_at: Option<i64>,
+}
+
+pub fn saved(db: &Connection, ticket: &str) -> Result<Option<Saved>> {
+    Ok(db
+        .query_row(
+            "SELECT id,status,session_id,saved_at FROM session_parks
+        WHERE ticket_id=?1 AND status IN ('saving','saved','queued','opening','delivering')",
+            [ticket],
+            |r| {
+                Ok(Saved {
+                    id: r.get(0)?,
+                    status: r.get(1)?,
+                    session_id: r.get(2)?,
+                    saved_at: r.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub struct Endpoint {
+    pub run: String,
+    pub activation: String,
+    pub identity: Value,
+}
+
+fn eligible(db: &Connection, run: &str) -> rusqlite::Result<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM sessions s
+        JOIN runs r ON r.token=s.run AND r.ticket_id=s.ticket_id
+        JOIN tickets t ON t.id=s.ticket_id JOIN board_targets b ON b.ticket_id=t.id
+        JOIN questions q ON q.ticket_id=t.id AND q.session_id=s.id
+        WHERE s.run=?1 AND r.role='worker' AND r.state='active' AND t.state='working'
+          AND t.visibility='board' AND NOT t.paused AND NOT b.verification_required
+          AND s.seen>=?2 AND s.file IS NOT NULL AND q.pending AND q.kind='discussion' AND q.node IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending AND id<>q.id)
+          AND NOT EXISTS(SELECT 1 FROM ticket_children WHERE ticket_id=t.id AND state NOT IN ('completed','stopped'))
+          AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND token<>r.token AND state<>'done')
+          AND NOT EXISTS(SELECT 1 FROM sessions WHERE ticket_id=t.id AND id<>s.id AND seen>=?2)
+          AND NOT EXISTS(SELECT 1 FROM session_parks WHERE ticket_id=t.id AND status IN ('saving','saved','queued','opening','delivering')))",
+        params![run,now()-LEASE_SECONDS],|r|r.get(0))
+}
+
+pub fn controls(
+    db: &Connection,
+    run: Option<&str>,
+    instance: String,
+    active: bool,
+) -> Result<Option<Controls>> {
+    #[cfg(windows)]
+    if active
+        && let Some(run) = run
+        && let Some(host) = crate::terminal::find(run)
+    {
+        let viewing = host.viewing();
+        return Ok(Some(Controls {
+            instance,
+            viewing,
+            can_save: !viewing && eligible(db, run)?,
+        }));
+    }
+    Ok(None)
+}
+
+impl Store {
+    pub fn endpoint(&self, req: &SessionAction) -> Result<Endpoint> {
+        self.db.query_row("SELECT s.run,s.activation,s.cwd,s.file FROM sessions s
+            JOIN runs r ON r.token=s.run AND r.ticket_id=s.ticket_id JOIN tickets t ON t.id=r.ticket_id
+            WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND t.revision=?4
+            AND s.seen>=?5 AND s.activation IS NOT NULL AND r.state='active'
+            AND t.visibility='board' AND t.state<>'stopped'",
+            params![req.ticket_id,req.session_id,req.instance_id,req.revision,now()-LEASE_SECONDS],
+            |r|Ok(Endpoint{run:r.get(0)?,activation:r.get(1)?,identity:json!({
+                "ticketId":req.ticket_id,"sessionId":req.session_id,"instanceId":req.instance_id,
+                "cwd":r.get::<_,String>(2)?,"sessionFile":r.get::<_,Option<String>>(3)?
+            })})).optional()?.ok_or(Failure::Conflict)
+    }
+
+    pub fn begin_save(&mut self, req: &SessionAction, endpoint: &Endpoint) -> Result<Value> {
+        if self.endpoint(req)?.run != endpoint.run
+            || !eligible(&self.db, &endpoint.run)?
+            || self.draining
+        {
+            return Err(Failure::Conflict);
+        }
+        let tx = self.db.transaction()?;
+        let marker = id();
+        let (question, version, node): (String, i64, String) = tx.query_row(
+            "SELECT id,version,node FROM questions WHERE ticket_id=?1 AND pending",
+            [&req.ticket_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let n=tx.execute("INSERT INTO session_parks(id,ticket_id,run,session_id,instance,file,question,version,node,decision_revision,status)
+            SELECT ?1,t.id,s.run,s.id,s.instance,s.file,?2,?3,?4,t.decision_revision,'saving'
+            FROM tickets t JOIN sessions s ON t.id=s.ticket_id WHERE s.run=?5",
+            params![marker,question,version,node,endpoint.run])?;
+        if n != 1 {
+            return Err(Failure::Conflict);
+        }
+        tx.execute(
+            "UPDATE tickets SET revision=revision+1 WHERE id=?1",
+            [&req.ticket_id],
+        )?;
+        tx.commit()?;
+        Ok(json!({"id":marker,"questionId":question,"version":version,"nodeId":node}))
+    }
+
+    pub fn is_saved(&self, run: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_parks WHERE run=?1 AND status='saved')",
+            [run],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn cancel_save(&mut self, run: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE session_parks SET status='cancelled' WHERE run=?1 AND status='saving'",
+            [run],
+        )?;
+        Ok(())
+    }
+
+    pub fn checkpoint(&self, run: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT id,file FROM session_parks WHERE run=?1 AND status='saving'",
+                [run],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn saved_file(&self, a: &Answer) -> Result<Option<(String, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT file,digest FROM session_parks
+            WHERE ticket_id=?1 AND id=?2 AND status='saved'",
+                params![a.ticket_id, a.checkpoint],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn queue_answer(&mut self, a: &Answer, launch: &Launch) -> Result<()> {
+        if self.draining {
+            return Err(Failure::Conflict);
+        }
+        let tx = self.db.transaction()?;
+        let prior: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT id,ticket_id,answer FROM session_parks WHERE reply_id=?1",
+                [&a.event_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((id, ticket, answer)) = prior {
+            return if (id, ticket, answer)
+                == (a.checkpoint.clone(), a.ticket_id.clone(), a.answer.clone())
+            {
+                Ok(())
+            } else {
+                Err(Failure::Conflict)
+            };
+        }
+        let target = board::target(&tx, &a.ticket_id, launch)?.ok_or(Failure::Conflict)?;
+        if !launch.hosted_worker(Scope::Agent, None) || target.resume_id.is_some() {
+            return Err(Failure::Conflict);
+        }
+        let (sid,digest):(String,String)=tx.query_row(
+            "SELECT p.session_id,p.digest FROM session_parks p JOIN tickets t ON p.ticket_id=t.id
+             JOIN questions q ON q.id=p.question JOIN sessions s ON s.run=p.run AND s.ticket_id=t.id
+             JOIN runs r ON r.token=p.run
+             WHERE p.id=?1 AND t.id=?2 AND t.revision=?3 AND p.status='saved' AND r.state='done'
+             AND t.visibility='board' AND t.state='parked' AND t.paused=0 AND p.decision_revision=t.decision_revision
+             AND q.pending AND q.version=p.version AND q.session_id=p.session_id AND q.node=p.node
+             AND s.file=p.file AND s.instance=p.instance AND s.seen<0
+             AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
+             AND NOT EXISTS(SELECT 1 FROM run_effect_claims WHERE run_token=p.run AND state<>'held')",
+             params![a.checkpoint,a.ticket_id,a.revision],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Failure::Conflict)?;
+        if tx.execute("UPDATE board_targets SET resume_id=?1,stamp=?2 WHERE ticket_id=?3 AND resume_id IS NULL
+             AND NOT EXISTS(SELECT 1 FROM board_targets WHERE resume_id=?1)",
+             params![sid,format!("sha256:{digest}"),a.ticket_id])?!=1{return Err(Failure::Conflict)}
+        tx.execute(
+            "UPDATE session_parks SET status='queued',reply_id=?1,answer=?2 WHERE id=?3",
+            params![a.event_id, a.answer, a.checkpoint],
+        )?;
+        tx.execute("UPDATE tickets SET state='ready',waiting='等待恢复会话',revision=revision+1 WHERE id=?1",[&a.ticket_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Check the actual file left by OMP, not just the extension's acknowledgement.
+/// Stream the digest off the database thread and retain only the journal tail.
+pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut journal = File::open(&file).ok()?;
+    let meta = journal.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 512 * 1024 * 1024 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let mut buf = [0; 65536];
+    loop {
+        let n = journal.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    journal
+        .seek(SeekFrom::Start(meta.len().saturating_sub(256 * 1024)))
+        .ok()?;
+    let mut tail = Vec::new();
+    journal
+        .by_ref()
+        .take(256 * 1024)
+        .read_to_end(&mut tail)
+        .ok()?;
+    let after = journal.metadata().ok()?;
+    if meta.len() != after.len() || meta.modified().ok()? != after.modified().ok()? {
+        return None;
+    }
+    let mut exit = false;
+    for line in tail.rsplit(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let entry: Value = serde_json::from_slice(line).ok()?;
+        match entry["customType"].as_str() {
+            Some("session_exit") if !exit => {
+                if entry["data"]["kind"] != "normal"
+                    || entry["data"]["pendingToolCalls"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty())
+                {
+                    return None;
+                }
+                exit = true;
+            }
+            Some("omp-workbench-saved") if exit && entry["data"]["id"] == marker => {
+                return Some((marker, format!("{:x}", hash.finalize())));
+            }
+            _ if entry["type"] == "message" => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+pub fn settle_save(db: &Connection, run: &Run, proof: Option<&(String, String)>) -> Result<bool> {
+    if let Some((nonce, digest)) = proof {
+        let saved=db.execute("UPDATE session_parks SET status='saved',digest=?1,saved_at=unixepoch()
+            WHERE run=?2 AND id=?3 AND status='saving'
+            AND EXISTS(SELECT 1 FROM tickets t JOIN questions q ON q.ticket_id=t.id
+                WHERE t.id=session_parks.ticket_id AND t.state='working' AND t.visibility='board'
+                AND t.decision_revision=session_parks.decision_revision AND q.id=session_parks.question
+                AND q.pending AND q.node=session_parks.node AND q.version=session_parks.version)
+            AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=session_parks.ticket_id AND pending AND id<>session_parks.question)
+            AND NOT EXISTS(SELECT 1 FROM ticket_children WHERE ticket_id=session_parks.ticket_id AND state NOT IN ('completed','stopped'))",
+            params![digest,run.token,nonce])?;
+        if saved == 1 {
+            db.execute("UPDATE tickets SET state='parked',waiting='已保存，等你回复',revision=revision+1 WHERE id=?1",[&run.ticket_id])?;
+            return Ok(true);
+        }
+    }
+    db.execute(
+        "UPDATE session_parks SET status='failed' WHERE run=?1 AND status='saving'",
+        [&run.token],
+    )?;
+    Ok(false)
+}
+
+pub fn stop(db: &Connection, ticket: &str) -> Result<()> {
+    db.execute("UPDATE run_effect_claims SET state='uncertain' WHERE run_token IN
+        (SELECT run FROM session_parks WHERE ticket_id=?1 AND status IN ('saved','queued','failed'))",[ticket])?;
+    db.execute("UPDATE session_parks SET status='cancelled' WHERE ticket_id=?1 AND status IN ('saving','saved','queued','opening','delivering')",[ticket])?;
+    Ok(())
+}
+
+/// Only a freshly reserved Worker, replacing the exact saved run, can take over.
+/// A bind alone does not prove that the answer reached the OMP message stream.
+pub fn consume(db: &Connection, ticket: &str, old: &str, token: &str, b: &Binding) -> Result<bool> {
+    let valid:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_parks p JOIN runs r ON r.token=p.run
+        JOIN sessions s ON s.ticket_id=p.ticket_id AND s.id=p.session_id
+        JOIN tickets t ON t.id=p.ticket_id
+        WHERE p.ticket_id=?1 AND p.run=?2 AND r.state='done' AND s.run=p.run AND s.instance=p.instance AND s.seen<0
+        AND p.resume_run=?3 AND p.status='opening' AND p.file=?4 AND p.session_id=?5
+        AND p.decision_revision=t.decision_revision AND t.state='working' AND t.visibility='board')",
+        params![ticket,old,token,b.session_file,b.session_id],|r|r.get(0))?;
+    if !valid {
+        return Ok(false);
+    }
+    db.execute(
+        "UPDATE session_parks SET status='delivering' WHERE resume_run=?1",
+        [token],
+    )?;
+    Ok(true)
+}
+
+impl Store {
+    pub fn delivered_answer(&mut self, session: &SessionRef, token: &str) -> Result<()> {
+        self.validate_worker(&session.ticket_id, token)?;
+        let tx = self.db.transaction()?;
+        let status: String = tx
+            .query_row(
+                "SELECT p.status FROM session_parks p JOIN sessions s
+            ON p.ticket_id=s.ticket_id AND s.id=p.session_id AND s.run=p.resume_run
+            JOIN tickets t ON t.id=p.ticket_id WHERE p.resume_run=?1 AND p.ticket_id=?2
+            AND s.id=?3 AND s.instance=?4 AND t.state='working' AND t.visibility='board'",
+                params![
+                    token,
+                    session.ticket_id,
+                    session.session_id,
+                    session.instance_id
+                ],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Failure::Conflict)?;
+        if status == "resumed" {
+            return Ok(());
+        }
+        if status != "delivering" {
+            return Err(Failure::Conflict);
+        }
+        let n=tx.execute("UPDATE questions SET pending=0,version=version+1,outcome='answered'
+            WHERE ticket_id=?1 AND pending AND EXISTS(SELECT 1 FROM session_parks p WHERE p.resume_run=?2
+            AND p.question=questions.id AND p.version=questions.version AND p.node=questions.node AND p.session_id=questions.session_id)",
+            params![session.ticket_id,token])?;
+        if n != 1 {
+            return Err(Failure::Conflict);
+        }
+        tx.execute(
+            "UPDATE session_parks SET status='resumed' WHERE resume_run=?1",
+            [token],
+        )?;
+        tx.execute(
+            "UPDATE tickets SET revision=revision+1 WHERE id=?1",
+            [&session.ticket_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}

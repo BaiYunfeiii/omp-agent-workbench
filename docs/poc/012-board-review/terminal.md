@@ -1,5 +1,7 @@
 # Worker 为什么会打开终端
 
+> **本地版本更新。** 2026-12-15 已实现[后台接入及文字问题保存](../../releases/background-sessions.md)。以下保留改动前的分析和取舍。
+
 > 2026-12-15 进展见[按需接入与释放资源的对比](sessions.md)。下文保留评审时的版本和行号。
 
 2026-12-14 · [回到评审](README.md) · [终端交互演示](interaction.html#terminal)

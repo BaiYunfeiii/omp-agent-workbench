@@ -86,6 +86,7 @@ pub struct BoardRun {
     pub resume_id: Option<String>,
     pub stamp: Option<String>,
     pub claim: Option<String>,
+    pub checkpoint: Option<(String, String)>,
 }
 
 impl BoardRun {
@@ -153,9 +154,19 @@ impl Store {
             .ok_or(Failure::Unauthorized)?;
         let session = binding.session_id.clone();
         let ticket = self.bind_inner(binding, Some(&token), Some(claim))?;
+        let answer: Option<String> = self
+            .db
+            .query_row(
+                "SELECT answer FROM session_parks WHERE resume_run=?1 AND status='delivering'",
+                [&token],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let reply = answer.is_some();
+        let text = answer.unwrap_or(text);
         Ok(
             serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,
-           "request":text,"verificationRequired":verification}),
+           "request":text,"verificationRequired":verification,"reply":reply}),
         )
     }
 
@@ -212,12 +223,21 @@ impl Store {
 
 pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<BoardRun>> {
     let result=db.query_row("SELECT cwd,location_key,config_key,resume_id,stamp FROM board_targets WHERE ticket_id=?1",
-        [ticket],|r| Ok((BoardRun{cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None},r.get::<_,Option<String>>(2)?))).optional()?;
-    let Some((run, config)) = result else {
+        [ticket],|r| Ok((BoardRun{cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None,checkpoint:None},r.get::<_,Option<String>>(2)?))).optional()?;
+    let Some((mut run, config)) = result else {
         return Ok(None);
     };
     if config.as_ref() != Some(&launch.config_key) || !run.check() {
         return Err(Failure::Conflict);
+    }
+    if run
+        .stamp
+        .as_ref()
+        .is_some_and(|stamp| stamp.starts_with("sha256:"))
+    {
+        let proof=db.query_row("SELECT id,file FROM session_parks WHERE ticket_id=?1 AND status='queued' AND session_id=?2 AND 'sha256:' || digest=?3",
+            params![ticket,run.resume_id,run.stamp],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Failure::Conflict)?;
+        run.checkpoint = Some(proof);
     }
     launch.board_profile(&run.cwd)?;
     Ok(Some(run))

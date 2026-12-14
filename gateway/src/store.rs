@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod board;
+pub mod handoff;
 pub mod visibility;
 
 use crate::{
@@ -176,6 +177,8 @@ pub struct QuestionRef {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
+    #[serde(skip)]
+    pub run: Option<String>,
     pub ticket_id: String,
     pub session_id: String,
     pub session_file: Option<String>,
@@ -201,6 +204,8 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved: Option<handoff::Saved>,
     card: visibility::Card,
     #[serde(skip_serializing_if = "Option::is_none")]
     working_directory: Option<String>,
@@ -228,7 +233,12 @@ pub struct TicketView {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SessionView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal: Option<handoff::Controls>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_since: Option<i64>,
     id: String,
     cwd: String,
     active: bool,
@@ -442,6 +452,10 @@ impl Store {
              UPDATE sessions SET seen=0 WHERE seen>0;",
         )?;
         resources::mark_interrupted(&tx)?;
+        tx.execute(
+            "UPDATE session_parks SET status='failed' WHERE status IN ('saving','opening','delivering')",
+            [],
+        )?;
         child_work::mark_interrupted(&tx)?;
         tx.commit()?;
         let mut store = Self {
@@ -626,7 +640,10 @@ impl Store {
             )
             .optional()?
             .ok_or(Failure::Missing)?;
-        if matches!(state.as_str(), "stopped" | "delivered") || revision != actual {
+        if matches!(state.as_str(), "stopped" | "delivered" | "parked")
+            || revision != actual
+            || handoff::saved(&self.db, ticket)?.is_some()
+        {
             return Err(Failure::Conflict);
         }
         if current != paused {
@@ -700,6 +717,9 @@ impl Store {
 
     pub fn owner_decision(&mut self, decision: &DecisionInput) -> Result<()> {
         visibility::visible(&self.db, &decision.ticket_id)?;
+        if handoff::saved(&self.db, &decision.ticket_id)?.is_some() {
+            return Err(Failure::Conflict);
+        }
         let tx = self.db.transaction()?;
         let (state, scope, current): (String, String, u64) = tx.query_row(
             "SELECT t.state,t.scope,t.decision_revision FROM tickets t JOIN sessions s ON s.ticket_id=t.id
@@ -801,6 +821,9 @@ impl Store {
 
     pub fn owner_continuation(&mut self, input: &ContinuationInput) -> Result<()> {
         visibility::visible(&self.db, &input.ticket_id)?;
+        if handoff::saved(&self.db, &input.ticket_id)?.is_some() {
+            return Err(Failure::Conflict);
+        }
         let tx = self.db.transaction()?;
         let (state, scope, revision, decisions, paused): (String, String, i64, u64, bool) = tx
             .query_row(
@@ -1133,6 +1156,9 @@ impl Store {
             })
             .optional()?
             .ok_or(Failure::Missing)?;
+        if claim.is_none() && handoff::saved(&tx, &ticket)?.is_some() {
+            return Err(Failure::Conflict);
+        }
         if state == "stopped" || (state == "delivered" && worker.is_some()) {
             return Err(Failure::Conflict);
         }
@@ -1167,8 +1193,14 @@ impl Store {
             )
             .optional()?;
         if let Some((instance, cwd, file, run, seen)) = previous {
+            let parked = match (&run, worker, converting) {
+                (Some(old), Some(new), true) if old != new => {
+                    handoff::consume(&tx, &ticket, old, new, &binding)?
+                }
+                _ => false,
+            };
             if cwd != binding.cwd
-                || (run.as_deref() != worker && !(converting && run.is_none()))
+                || (run.as_deref() != worker && !(converting && (run.is_none() || parked)))
                 || (file.is_some() && file != binding.session_file)
                 || (instance != binding.instance_id && seen >= now() - LEASE_SECONDS)
             {
@@ -1419,7 +1451,7 @@ impl Store {
         let ticket_state = self
             .db
             .query_row(
-                "SELECT q.ticket_id,s.file,s.cwd,s.instance,s.activation,q.node,s.seen,t.state
+                "SELECT q.ticket_id,s.file,s.cwd,s.instance,s.activation,q.node,s.seen,t.state,s.run
              FROM questions q JOIN sessions s ON s.id=q.session_id AND s.ticket_id=q.ticket_id
              JOIN tickets t ON t.id=q.ticket_id
              WHERE t.visibility='board' AND q.id=?1 AND q.pending=1 AND q.version=?2 AND q.session_id=?3",
@@ -1427,7 +1459,8 @@ impl Store {
                 |row| {
                     Ok((
                         Target {
-                            ticket_id: row.get(0)?,
+                    run:row.get(8)?,
+                    ticket_id: row.get(0)?,
                             session_id: reference.session_id.clone(),
                             session_file: row.get(1)?,
                             cwd: row.get(2)?,
@@ -1452,6 +1485,9 @@ impl Store {
 
     pub fn transfer(&mut self, id: &str, reference: &QuestionRef, next: &str) -> Result<i64> {
         let target = self.target(id, reference)?;
+        if handoff::saved(&self.db, &target.ticket_id)?.is_some() {
+            return Err(Failure::Conflict);
+        }
         if next == target.session_id {
             return Err(Failure::Invalid);
         }
@@ -1504,6 +1540,7 @@ impl Store {
                 return Err(Failure::Conflict);
             }
         }
+        handoff::stop(&tx, ticket)?;
         child_work::stop_queued(&tx, ticket)?;
         mark_yield_uncertain(&tx, ticket)?;
         tx.execute(
@@ -1546,7 +1583,9 @@ impl Store {
         )?;
         let mut sessions = self
             .db
-            .prepare("SELECT id,cwd,seen,run,execution,waiting FROM sessions WHERE ticket_id=?1 ORDER BY rowid")?;
+            .prepare("SELECT id,cwd,seen,run,execution,waiting,instance,
+            (SELECT min(opened_at) FROM questions WHERE ticket_id=?1 AND session_id=s.id AND pending=1)
+            FROM sessions s WHERE ticket_id=?1 ORDER BY rowid")?;
         let mut questions = self.db.prepare(
             "SELECT id,version,summary,kind FROM questions WHERE ticket_id=?1 AND session_id=?2
                 AND pending=1 ORDER BY rowid",
@@ -1581,6 +1620,13 @@ impl Store {
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 linked.push(SessionView {
+                    terminal: handoff::controls(
+                        &self.db,
+                        entry.get::<_, Option<String>>(3)?.as_deref(),
+                        entry.get(6)?,
+                        entry.get::<_, i64>(2)? >= now() - LEASE_SECONDS,
+                    )?,
+                    waiting_since: entry.get(7)?,
                     id: session,
                     cwd: entry.get(1)?,
                     active: entry.get::<_, i64>(2)? >= now() - LEASE_SECONDS,
@@ -1600,6 +1646,7 @@ impl Store {
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
             cards.push(TicketView {
+                saved: handoff::saved(&self.db, &ticket)?,
                 card: visibility::card(&self.db, &ticket, launch)?.0,
                 decision_revision: row.get(11)?,
                 project_id: row.get(12)?,
@@ -1776,7 +1823,9 @@ impl Store {
             return Ok(child);
         };
         let token = id();
-        let console_job = (owned_console && role == Role::Worker).then(id);
+        let console_job = (role == Role::Worker
+            && (owned_console || launch.hosted_worker(scope, project.as_ref())))
+        .then(id);
         tx.execute(
             "INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,?3,'active',?4)",
             params![token, ticket_id, role.name(), console_job],
@@ -1791,6 +1840,7 @@ impl Store {
                 params![token, claim],
             )?;
             target.claim = Some(claim);
+            if target.checkpoint.is_some() && tx.execute("UPDATE session_parks SET resume_run=?1,status='opening' WHERE ticket_id=?2 AND status='queued'",params![token,ticket_id])?!=1{return Err(Failure::Conflict)}
         }
         if !resources::try_claim(&tx, &token, &effects)? {
             return Err(Failure::Conflict);
@@ -1903,7 +1953,12 @@ impl Store {
         )?)
     }
 
-    pub fn finish(&mut self, run: &Run, result: Completion) -> Result<()> {
+    pub fn finish(
+        &mut self,
+        run: &Run,
+        result: Completion,
+        proof: Option<(String, String)>,
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
         let run_state = if matches!(result, Completion::Unconfirmed) {
             "unknown"
@@ -1918,6 +1973,31 @@ impl Store {
             return Err(Failure::Conflict);
         }
         tx.execute("UPDATE sessions SET seen=-1 WHERE run=?1", [&run.token])?;
+        if run.role == Role::Worker && run.board.is_some() {
+            if handoff::settle_save(&tx, run, proof.as_ref())? {
+                tx.commit()?;
+                return Ok(());
+            }
+            if tx.execute("UPDATE session_parks SET status='failed' WHERE resume_run=?1 AND status='delivering'",[&run.token])?!=0{
+                resources::mark_uncertain(&tx,&run.token)?;
+                tx.execute("UPDATE tickets SET state='review',waiting='未确认回复是否送达，请检查原会话',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
+                tx.commit()?;
+                return Ok(())
+            }
+            // Failure before a resumed claim cannot discard the previous run's effects.
+            if run.board.as_ref().is_some_and(|b| b.checkpoint.is_some())
+                && tx.execute("DELETE FROM board_claims WHERE token=?1", [&run.token])? != 0
+            {
+                resources::mark_uncertain(&tx, &run.token)?;
+                tx.execute(
+                    "UPDATE session_parks SET status='failed' WHERE resume_run=?1",
+                    [&run.token],
+                )?;
+                tx.execute("UPDATE tickets SET state='review',waiting='恢复未通过检查，没有发送回复',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
+                tx.commit()?;
+                return Ok(());
+            }
+        }
         if matches!(result, Completion::NotStarted) {
             resources::release_confirmed(&tx, &run.token, &run.effects)?;
         }
@@ -2186,7 +2266,7 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
                 continue;
             }
             let token = id();
-            let console_job = owned_console.then(id);
+            let console_job = (owned_console || launch.hosted_worker(scope, project)).then(id);
             db.execute(
                 "INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,'child','active',?3)",
                 params![token,child.ticket_id,console_job],

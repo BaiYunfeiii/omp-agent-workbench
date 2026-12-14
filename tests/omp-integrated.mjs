@@ -18,9 +18,19 @@ const boardArg = process.argv.find(argument => argument.startsWith("--board-fixt
 const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
 const restartManual = process.argv.includes("--restart-manual");
 const boardApproval = process.argv.includes("--board-approval");
-const boardSubmit = boardApproval || process.argv.includes("--board-submit");
+const lifecycle = process.argv.includes("--session-lifecycle");
+const viewerTest = process.argv.includes("--viewer-test");
+const manualViewer=process.argv.includes("--drive-window");
+const guiProof=process.argv.includes("--drive-board");
+const fixtureSignal=resolve(process.argv.find(a=>a.startsWith("--signals="))?.slice(10)??".");
+function eventFile(name,data={}) {
+  const out=join(fixtureSignal,name);
+  writeFileSync(out+".tmp",JSON.stringify(data));
+  renameSync(out+".tmp",out);
+}
+const boardSubmit = lifecycle || boardApproval || process.argv.includes("--board-submit");
 const nativeBoard = boardSubmit && Boolean(unpacked);
-assert.ok(!boardApproval || unpacked, "Use --package for the native board approval check");
+assert.ok(!(lifecycle || boardApproval) || unpacked, "Use --package for the native board approval check");
 const dispatchOwner = process.argv.includes("--dispatch-owner");
 const decisionOwner = process.argv.includes("--decision-owner");
 const nativeParallel = process.argv.includes("--native-parallel");
@@ -103,8 +113,17 @@ await withTerminals(import.meta.path, root => {
     const last = messages.at(-1);
     const content = JSON.stringify(last?.content ?? "");
     const names = tools.map(t => t.function.name);
+    if (lifecycle && last.role === "user" && content.includes("You are continuing a saved workbench discussion")) {
+      modelEvidence.push({ reply:true, history:context.includes("board-new-unique"),
+        fresh:content.includes("owner-reply-unique") && !content.split("Scoped ticket context")[0].includes("board-new-unique") });
+      return callTool("ask", { html: form });
+    }
     if (boardSubmit && content.includes("previous-owner-conversation") && !content.includes("You are the Worker")) {
       modelEvidence.push({original:true, names});
+    }
+    if (lifecycle && last.role === "tool" && last.tool_call_id === "board-probe-workbench_report") {
+      modelEvidence.push({ idle:true });
+      return completion({content:"Waiting for the owner to choose the report format."},"stop");
     }
     if (nativeBoard && last.role === "tool" && last.tool_call_id?.startsWith("board-probe-")) {
       const index = toolProbe.findIndex(([name]) => last.tool_call_id === "board-probe-" + name);
@@ -135,6 +154,7 @@ await withTerminals(import.meta.path, root => {
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
       modelEvidence.push({ worker: true, ...(boardSubmit ? {history:context.includes("previous-owner-conversation"), names,
         restricted:content.includes("Only research tools are authorized")} : {}) });
+      if (lifecycle) return callTool("workbench_report", { kind:"discussion",summary:"Choose the report format" });
       if (nativeBoard) {
         if (boardApproval) return callTool("write", {path:"must-not-write.txt", content:"fixture"});
         return callTool(toolProbe[0][0], toolProbe[0][1]);
@@ -216,7 +236,7 @@ await withTerminals(import.meta.path, root => {
   if (unpacked) {
     assert.ok(!verifyNative && !boardFixture && !restartOwned);
     assert.equal(Bun.which("bun"), null, "remove standalone Bun from PATH for this test");
-    const shim = join(resolve(process.argv[2]), ".bin", "omp.cmd");
+    const shim = process.argv.find(arg=>arg.startsWith("--omp="))?.slice(6) ?? join(resolve(process.argv[2]), ".bin", "omp.cmd");
     const setup = Bun.spawnSync([binary, "configure", launch, cwd, shim, "fixture/unused"]);
     assert.equal(setup.exitCode, 0, setup.stderr.toString());
     const generated = await Bun.file(launch).json();
@@ -271,6 +291,121 @@ await withTerminals(import.meta.path, root => {
       assert.equal(saved.status, 200);
       const input = { instance: settings.instance, revision: saved.body.revision, config: settings.config,
         text: "board-new-unique", oneTime:false, cwd:child, eventId:"new-on-board" };
+      if (lifecycle) {
+        const post = (op,body) => receive("/v2/board/"+op,body);
+        const accepted = await post("submit",input);
+        assert.equal(accepted.status,202);
+        first=accepted.body.ticketId;
+        const read = async () => (await snapshot()).tickets.find(t => t.id===first);
+        const ready = async () => {
+          const t = await read();
+          return t.sessions.some(s=>s.terminal?.canSave) && modelEvidence.some(m=>m.idle) && t;
+        };
+        const old = await until(ready,read);
+        const original=old.sessions[0];
+        assert.equal(original.questions[0].kind,"discussion");
+        assert.ok(original.waitingSince);
+        const req={ticketId:first, sessionId:original.id, instanceId:original.terminal.instance, revision:old.revision};
+        assert.equal((await post("terminal",{...req,instanceId:"stale"})).status,409);
+        assert.equal((await receive("/v2/board/save-session",req,source)).status,403);
+        await Bun.sleep(1200);
+        if(viewerTest){
+          const opened=await post("terminal",req);
+          assert.equal(opened.status,200,JSON.stringify(opened));
+          assert.equal(opened.body.opened,true);
+          assert.equal((await post("terminal",req)).body.opened,false);
+          assert.equal((await post("save-session",req)).status,409);
+          const q=original.questions[0];
+          const active=await receive("/v2/questions/"+q.id+"/open",{sessionId:original.id,version:q.version});
+          assert.equal(active.body.status,"attached",JSON.stringify(active));
+          console.log("PASS single viewer, verified question and no parking while attached");
+          if (manualViewer) {
+            eventFile("first.json",{id:original.id});
+            await until(()=>existsSync(join(fixtureSignal,"detached")),read,360);
+            await until(async()=>!(await read()).sessions[0].terminal?.viewing,read);
+            assert.equal((await read()).sessions[0].terminal.instance,req.instanceId);
+            assert.equal((await snapshot()).executionLimit.occupied,1);
+            assert.equal((await post("save-session",req)).status,409,"must not park unsent draft");
+            const second=await read();
+            assert.equal((await post("terminal",{...req,revision:second.revision})).body.opened,true);
+            eventFile("second.json");
+            await until(()=>existsSync(join(fixtureSignal,"checked")),read,300);
+            assert.equal((await read()).sessions[0].terminal.instance,req.instanceId);
+          }
+          return;
+        }
+        if(guiProof) eventFile("ready.json",{address,control,question:original.questions[0].summary});
+        else {
+          const saved=await post("save-session",req);
+          assert.equal(saved.status,200,JSON.stringify({saved,t:await read()}));
+        }
+        const parked=await until(async()=>{const t=await read();return t.state==="parked" && t;},read,guiProof?480:200);
+        assert.equal(parked.sessions[0].active,false);
+        assert.equal(parked.sessions[0].terminal,undefined);
+        assert.equal((await receive("/v2/tickets/"+first+"/visibility",{
+            action:"archive",revision:parked.revision,eventId:"cannot-hide-saved"})).status,409);
+        if (process.argv.includes("--stop-saved")) {
+          assert.equal((await receive("/v2/tickets/"+first+"/stop",{})).status,200);
+          const stopped=await read();
+          assert.equal(stopped.state,"stopped");
+          assert.equal(stopped.saved,undefined);
+          assert.ok(stopped.card.canReconcile);
+          assert.equal((await post("reply",{ticketId:first,checkpoint:parked.saved.id,revision:parked.revision,
+            eventId:"after-stop",answer:"do not start"})).status,409);
+          console.log("PASS stopping a parked session preserves a resource check and forbids a late reply");
+          return;
+        }
+        assert.equal(parked.sessions[0].questions.length,1);
+        assert.equal((await snapshot()).executionLimit.occupied,0);
+        assert.ok(parked.resourceClaims.some(c=>!c.uncertain));
+        console.log("PASS saved discussion and released slot");
+        if (guiProof) eventFile("parked.json");
+        else {
+          const port=address.split(":").at(-1);
+          gateway.kill();await gateway.exited;
+          gateway=startGateway(port);
+          assert.equal(await gatewayAddress(gateway),address);
+        }
+        const after=await read();
+        assert.equal(after.saved.id,parked.saved.id);
+        const answer={ticketId:first,checkpoint:after.saved.id,revision:after.revision,
+          eventId:"reply-1",answer:"owner-reply-unique"};
+        assert.equal((await post("reply",{...answer,revision:1})).status,409);
+        if(!guiProof){
+          const folder = process.env.PI_CODING_AGENT_DIR;
+          assert.ok(folder.startsWith(root));
+          const journal=Array.from(new Bun.Glob("sessions/**/*"+original.id+".jsonl").scanSync({cwd:folder, absolute:true}));
+          assert.equal(journal.length,1);
+          const prior=await Bun.file(journal[0]).arrayBuffer();
+          try {
+            writeFileSync(journal[0],Buffer.concat([Buffer.from(prior),Buffer.from("\n")]));
+            assert.equal((await post("reply",answer)).status,409);
+            assert.equal((await read()).state,"parked");
+            assert.equal((await snapshot()).executionLimit.occupied,0);
+          } finally { writeFileSync(journal[0],Buffer.from(prior)); }
+          assert.equal((await post("reply",answer)).status,200);
+          assert.equal((await post("reply",answer)).status,200);
+          assert.equal((await post("reply",{...answer,answer:"conflicting answer"})).status,409);
+        }
+        const live=await until(async()=>{const t=await read();return t.sessions.some(s=>s.active && s.questions.some(q=>q.kind==="ask")) && t},read,guiProof?480:200);
+        assert.equal(live.sessions.length,1);
+        const resumed=live.sessions[0];
+        assert.equal(resumed.id,original.id);
+        assert.notEqual(resumed.terminal.instance,original.terminal.instance);
+        assert.ok(!resumed.terminal.canSave);
+        assert.equal(live.saved,undefined);
+        assert.ok(modelEvidence.find(m=>m.reply&&m.history&&m.fresh),JSON.stringify(modelEvidence));
+        assert.equal(modelEvidence.filter(m=>m.reply).length,1);
+        assert.equal(modelEvidence.filter(m=>m.router).length,1);
+        assert.equal((await post("save-session",{...req,revision:live.revision,instanceId:resumed.terminal.instance})).status,409);
+        assert.equal((await post("terminal",req)).status,409);
+        if(guiProof) {
+          eventFile("answered.json");
+          await until(()=>existsSync(join(fixtureSignal,"checked")),read,300);
+        }
+        console.log("PASS same session and history, answer once, stale requests and pending ask rejected");
+        return;
+      }
       const tui = await open(join("project","session fixture"), undefined, env);
       tui.write("/workbench new previous-owner-conversation");
       const original = await until(async () => (await snapshot()).tickets.find(t =>

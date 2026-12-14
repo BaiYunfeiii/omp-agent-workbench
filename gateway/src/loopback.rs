@@ -148,7 +148,7 @@ async fn event(State(listener): State<Listener>, headers: HeaderMap, body: Bytes
     }
 }
 
-async fn open(mut target: Value) -> Result<Value> {
+pub async fn contact(mut target: Value) -> Result<Value> {
     let activation = target
         .as_object_mut()
         .and_then(|o| o.remove("activation"))
@@ -171,7 +171,11 @@ async fn open(mut target: Value) -> Result<Value> {
     if !status.is_success() {
         return Err("session unavailable".into());
     }
-    let outcome: super::launch::ActivationOutcome = serde_json::from_slice(&body)?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+async fn open(target: Value) -> Result<Value> {
+    let outcome: super::launch::ActivationOutcome = serde_json::from_value(contact(target).await?)?;
     Ok(serde_json::to_value(outcome)?)
 }
 

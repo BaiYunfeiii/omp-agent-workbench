@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     path::Path as FsPath,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use axum::{
@@ -16,7 +17,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 
-use crate::store::{board, visibility};
+use crate::store::{board, handoff, visibility};
 use crate::{
     deployment_events::{DeploymentEvent, DeploymentReceipt},
     launch::Launch,
@@ -141,6 +142,9 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/owner/receipts/{id}", get(owner_receipt))
         .route("/v2/snapshot", get(snapshot))
         .route("/v2/board/history", post(history))
+        .route("/v2/board/terminal", post(terminal))
+        .route("/v2/board/save-session", post(save_session))
+        .route("/v2/board/reply", post(reply_saved))
         .route("/v2/tickets/{id}/visibility", post(move_card))
         .route(
             "/v2/board/settings",
@@ -154,6 +158,7 @@ pub fn routes(app: Shared) -> Router {
             get(execution_limit).post(set_execution_limit),
         )
         .route("/v2/session/bind", post(bind))
+        .route("/v2/session/answer-delivered", post(answer_delivered))
         .route("/v2/session/report", post(report))
         .route("/v2/session/questions", post(assigned))
         .route("/v2/session/context", post(context))
@@ -303,6 +308,148 @@ async fn board_submit(
     )
         .into_response())
 }
+async fn terminal(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<handoff::SessionAction>,
+) -> Result<Json<serde_json::Value>> {
+    app.control(&headers)?;
+    #[cfg(windows)]
+    {
+        let _action = app.question_action.lock().await;
+        let endpoint = app.db().endpoint(&req)?;
+        let host = crate::terminal::find(&endpoint.run).ok_or(Failure::Conflict)?;
+        let mut target = endpoint.identity;
+        target["operation"] = json!("terminal");
+        target["activation"] = json!(endpoint.activation);
+        let reply = tokio::time::timeout(Duration::from_secs(2), crate::loopback::contact(target))
+            .await
+            .map_err(|_| Failure::Conflict)?
+            .map_err(|_| Failure::Conflict)?;
+        if reply["verified"] != true || app.db().endpoint(&req)?.run != endpoint.run {
+            return Err(Failure::Conflict);
+        }
+        let opened = tokio::task::spawn_blocking(move || host.show(&req.session_id))
+            .await
+            .map_err(|_| Failure::Conflict)??;
+        return Ok(Json(json!({"opened":opened})));
+    }
+    #[cfg(not(windows))]
+    Err(Failure::Conflict)
+}
+
+async fn answer_delivered(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(session): Json<SessionRef>,
+) -> Result<StatusCode> {
+    let token = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
+    app.db().delivered_answer(&session, token)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn save_session(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<handoff::SessionAction>,
+) -> Result<Json<serde_json::Value>> {
+    app.control(&headers)?;
+    #[cfg(windows)]
+    {
+        // A lost UI connection must not cancel cleanup after we've frozen input.
+        return tokio::spawn(save_until_ack(app, req))
+            .await
+            .map_err(|_| Failure::Conflict)?;
+    }
+    #[cfg(not(windows))]
+    Err(Failure::Conflict)
+}
+
+#[cfg(windows)]
+async fn save_until_ack(
+    app: Shared,
+    req: handoff::SessionAction,
+) -> Result<Json<serde_json::Value>> {
+    let _action = app.question_action.lock().await;
+    let endpoint = app.db().endpoint(&req)?;
+    let host = crate::terminal::find(&endpoint.run).ok_or(Failure::Conflict)?;
+    host.set_saving(true)?;
+    let marker = match app.db().begin_save(&req, &endpoint) {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = host.set_saving(false);
+            return Err(e);
+        }
+    };
+    let mut target = endpoint.identity;
+    target["activation"] = json!(endpoint.activation);
+    target["operation"] = json!("save");
+    target["checkpoint"] = marker.clone();
+    drop(_action);
+    let response =
+        tokio::time::timeout(Duration::from_secs(6), crate::loopback::contact(target)).await;
+    if let Ok(Ok(ref reply)) = response
+        && reply["saved"] == false
+    {
+        app.db().cancel_save(&endpoint.run)?;
+        let _ = host.set_saving(false);
+        return Err(Failure::Conflict);
+    }
+    // Do not assume submission or exit on a lost response. Let the journal
+    // and the Worker/job supervisor decide. Keep the notifier bounded.
+    let acknowledged = matches!(response,Ok(Ok(ref reply)) if reply["saved"]==marker["id"]);
+    let run = endpoint.run;
+    let check = async move {
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if app.db().checkpoint(&run)?.is_none() {
+                return Ok(app.db().is_saved(&run)?);
+            }
+        }
+        let _ = host.set_saving(false);
+        app.db().cancel_save(&run)?;
+        Ok::<bool, Failure>(false)
+    };
+    if acknowledged {
+        tokio::spawn(check);
+        Ok(Json(json!({"saving":true})))
+    } else if check.await? {
+        Ok(Json(json!({"saving":true})))
+    } else {
+        Err(Failure::Conflict)
+    }
+}
+
+async fn reply_saved(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(a): Json<handoff::Answer>,
+) -> Result<Json<serde_json::Value>> {
+    app.control(&headers)?;
+    if !key(&a.ticket_id)
+        || !key(&a.checkpoint)
+        || !key(&a.event_id)
+        || !acceptable(&a.answer, 30000)
+    {
+        return Err(Failure::Invalid);
+    }
+    let launch = app.launch.as_ref().ok_or(Failure::Conflict)?;
+    // Do not start even a recovery process for a changed file. The extension
+    // rechecks the exact same content once the writer lease is acquired.
+    let prior = app.db().saved_file(&a)?;
+    if let Some((file, hash)) = prior {
+        let marker = a.checkpoint.clone();
+        let actual = tokio::task::spawn_blocking(move || handoff::proof((marker, file)))
+            .await
+            .map_err(|_| Failure::Conflict)?;
+        if actual.is_none_or(|(_, digest)| digest != hash) {
+            return Err(Failure::Conflict);
+        }
+    }
+    app.db().queue_answer(&a, launch)?;
+    Ok(Json(json!({"queued":true})))
+}
+
 async fn board_claim(
     State(app): State<Shared>,
     headers: HeaderMap,
@@ -782,7 +929,23 @@ async fn open(
                         reply.status = "attached";
                     }
                     reply.reason = outcome.reason;
-                    app.db().target(&id, &target).map_err(|err| err.status())?;
+                    let checked = app.db().target(&id, &target).map_err(|err| err.status())?;
+                    if checked.instance_id != current.instance_id
+                        || checked.run != current.run
+                        || !checked.active
+                    {
+                        return Err(StatusCode::CONFLICT);
+                    }
+                    #[cfg(windows)]
+                    if reply.status == "attached"
+                        && let Some(token) = checked.run.as_deref()
+                        && let Some(host) = crate::terminal::find(token)
+                    {
+                        tokio::task::spawn_blocking(move || host.show(&checked.session_id))
+                            .await
+                            .map_err(|_| StatusCode::CONFLICT)?
+                            .map_err(|e| e.status())?;
+                    }
                     return Ok(reply);
                 }
                 "终端未确认已切到原生会话"

@@ -25,6 +25,7 @@ use crate::windows_job::ConsoleJob;
 pub struct ConsoleChild {
     process: OwnedHandle,
     job: Option<ConsoleJob>,
+    _terminal: Option<crate::terminal::Registration>,
 }
 
 impl ConsoleChild {
@@ -34,6 +35,7 @@ impl ConsoleChild {
         omit: &[&str],
         settings: &[(&str, &str)],
         console_job: Option<&str>,
+        terminal: Option<&str>,
     ) -> io::Result<Self> {
         let executable = wide(OsStr::new(&args[0]));
         let cwd = wide(cwd.as_os_str());
@@ -67,9 +69,24 @@ impl ConsoleChild {
         // With a fresh console, Windows must supply the child standard handles.
         // Passing the Gateway's inherited pipes prevents OMP from detecting a TTY.
         let job = console_job.map(ConsoleJob::create).transpose()?;
-        let mut attributes = job.as_ref().map(ConsoleJob::attributes).transpose()?;
+        let host = terminal
+            .map(crate::terminal::Registration::create)
+            .transpose()?;
+        let pty = host.as_ref().map(|h| h.handle());
+        if pty.is_some() && job.is_none() {
+            return Err(io::Error::other("Terminal requires a supervised job"));
+        }
+        let mut attributes = job.as_ref().map(|job| job.attributes(pty)).transpose()?;
         let mut startup = STARTUPINFOEXW::default();
-        let mut flags = CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT;
+        let mut flags = CREATE_UNICODE_ENVIRONMENT;
+        if pty.is_none() {
+            flags |= CREATE_NEW_CONSOLE;
+        } else {
+            // Null startup handles request the ConPTY streams instead of copying
+            // redirected supervisor pipes. Never mutate the Gateway's own handles.
+            startup.StartupInfo.dwFlags |=
+                windows_sys::Win32::System::Threading::STARTF_USESTDHANDLES;
+        }
         if let Some(attributes) = attributes.as_mut() {
             // Membership at creation prevents work before tree supervision.
             startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
@@ -99,7 +116,11 @@ impl ConsoleChild {
         let _thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
         let process = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
         drop(attributes);
-        Ok(Self { process, job })
+        Ok(Self {
+            process,
+            job,
+            _terminal: host,
+        })
     }
 
     pub fn exited(&self) -> io::Result<bool> {
@@ -199,6 +220,7 @@ mod tests {
             let child = ConsoleChild {
                 process: process.into(),
                 job: None,
+                _terminal: None,
             };
             assert_eq!(
                 unsafe { WaitForSingleObject(child.process.as_raw_handle(), 5_000) },

@@ -58,15 +58,16 @@ impl ConsoleJob {
         Ok(job)
     }
 
-    pub fn attributes(&self) -> io::Result<JobAttributes<'_>> {
+    pub fn attributes(&self, pty: Option<isize>) -> io::Result<JobAttributes<'_>> {
+        let count = if pty.is_some() { 2 } else { 1 };
         let mut bytes = 0;
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
         if bytes == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
         let attributes = storage.as_mut_ptr().cast();
-        if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut bytes) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(attributes, count, 0, &mut bytes) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let list = JobAttributes {
@@ -85,6 +86,22 @@ impl ConsoleJob {
                 null(),
             )
         } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if let Some(handle) = pty
+            && unsafe {
+                UpdateProcThreadAttribute(
+                    attributes,
+                    0,
+                    windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+                        as usize,
+                    handle as *const std::ffi::c_void,
+                    std::mem::size_of::<isize>(),
+                    null_mut(),
+                    null(),
+                )
+            } == 0
         {
             return Err(io::Error::last_os_error());
         }

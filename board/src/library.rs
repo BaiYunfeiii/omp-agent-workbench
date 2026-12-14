@@ -4,6 +4,8 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sheet {
     Options,
+    Save(u64),
+    Reply(u64),
     Trash(u64, bool),
     Check(u64),
     DiscardTags(bool),
@@ -16,6 +18,8 @@ pub(super) struct Library {
     pub cursors: Vec<i64>,
     pub search: Entity<TagInput>,
     pub proof: Entity<TagInput>,
+    pub answer: Entity<TagInput>,
+    pub answer_id: Option<String>,
     pub sheet: Option<Sheet>,
     pub from_card: bool,
     pub undo: Option<Action>,
@@ -27,6 +31,8 @@ pub(super) struct Library {
 impl Library {
     pub fn new(cx: &mut Context<Board>) -> Self {
         let proof = cx.new(|cx| TagInput::editor(cx, "填写检查结果", 3));
+        let answer = cx.new(|cx| TagInput::editor(cx, "填写回复，继续原来的任务…", 4));
+        cx.observe(&answer, |_, _, cx| cx.notify()).detach();
         cx.observe(&proof, |_, _, cx| cx.notify()).detach();
         Self {
             view: "board",
@@ -34,6 +40,8 @@ impl Library {
             cursors: vec![],
             search: cx.new(|cx| TagInput::editor(cx, "搜索标题、任务编号或标签", 1)),
             proof,
+            answer,
+            answer_id: None,
             sheet: None,
             from_card: false,
             undo: None,
@@ -449,6 +457,8 @@ impl Board {
         let mut actions = row().gap(px(8.)).flex_wrap().justify_end();
         let title = match sheet {
             Sheet::Options => "任务操作",
+            Sheet::Save(_) => "保存进度并退出？",
+            Sheet::Reply(_) => "回复并继续",
             Sheet::Check(_) => "释放占用前，请先检查",
             Sheet::Trash(_, true) => "取消任务并移入回收站？",
             Sheet::Trash(_, false) => "移入回收站？",
@@ -479,6 +489,92 @@ impl Board {
             let rev = t.revision;
             panel = panel.child(text(t.title.clone(), 16., INK).truncate());
             match sheet {
+                Sheet::Save(v) if v == rev => {
+                    if let Some(session) = t
+                        .sessions
+                        .iter()
+                        .find(|s| s.terminal.as_ref().is_some_and(|u| u.can_save))
+                    {
+                        let action = terminal_action(t, session, true);
+                        panel = panel
+                            .child(
+                                text(
+                                    "退出后会释放名额。任务已占用的目录会保留，稍后可回来回复。",
+                                    14.,
+                                    INK,
+                                )
+                                .whitespace_normal(),
+                            )
+                            .child(
+                                text(
+                                    "只在没有工具运行、没有待处理的表单或审批时保存。",
+                                    13.,
+                                    MUTED,
+                                )
+                                .whitespace_normal(),
+                            );
+                        actions = actions.child(
+                            button("save-session", "保存并退出", Some(TEAL), enabled).on_click(
+                                cx.listener(move |b, e: &ClickEvent, _, cx| {
+                                    if enabled && e.click_count() == 1 {
+                                        b.library.sheet = None;
+                                        b.run(action.clone(), cx);
+                                        cx.notify()
+                                    }
+                                }),
+                            ),
+                        );
+                    } else {
+                        panel = panel.child(text(
+                            "当前会话还不能退出，请先处理终端中的操作。",
+                            14.,
+                            AMBER,
+                        ))
+                    }
+                }
+                Sheet::Reply(v) if v == rev && t.state == "parked" => {
+                    if let Some(saved) = t.saved.as_ref().filter(|p| p.status == "saved") {
+                        if let Some(q) = t.questions().next() {
+                            panel =
+                                panel.child(text(q.summary.clone(), 14., INK).whitespace_normal());
+                        }
+                        if let Some(path) = &t.working_directory {
+                            panel = panel.child(text(path.clone(), 12., MUTED).whitespace_normal());
+                        }
+                        let action = Action::Reply {
+                            ticket: t.id.clone(),
+                            revision: v,
+                            checkpoint: saved.id.clone(),
+                            answer: self
+                                .library
+                                .answer
+                                .read(cx)
+                                .value()
+                                .unwrap_or_default()
+                                .to_owned(),
+                        };
+                        let valid = enabled && action.available_for(t);
+                        panel = panel.child(self.library.answer.clone()).child(
+                            text(
+                                "请确认项目没有意外变更。发送后会重新排队，在原会话继续。",
+                                13.,
+                                MUTED,
+                            )
+                            .whitespace_normal(),
+                        );
+                        actions = actions.child(
+                            button("send-answer", "发送并继续", Some(TEAL), valid).on_click(
+                                cx.listener(move |b, e: &ClickEvent, _, cx| {
+                                    if valid && e.click_count() == 1 {
+                                        b.library.sheet = None;
+                                        b.run(action.clone(), cx);
+                                        cx.notify()
+                                    }
+                                }),
+                            ),
+                        );
+                    }
+                }
                 Sheet::DiscardTags(detail) => {
                     actions = actions.child(
                         button("discard-tags", "放弃修改", Some(AMBER), true).on_click(
@@ -657,5 +753,29 @@ impl Board {
                     .on_click(cx.listener(move |b, _, w, cx| close(b, w, cx))),
             )
             .child(panel)
+    }
+}
+
+pub(super) fn terminal_action(t: &Ticket, session: &Session, save: bool) -> Action {
+    Action::Terminal {
+        ticket: t.id.clone(),
+        session: session.id.clone(),
+        revision: t.revision,
+        save,
+        instance: session
+            .terminal
+            .as_ref()
+            .expect("visible terminal")
+            .instance
+            .clone(),
+    }
+}
+pub(super) fn wait_label(since: i64) -> String {
+    let mins = (chrono::Utc::now().timestamp() - since).max(0) / 60;
+    match mins {
+        0 => "刚刚".into(),
+        1..=59 => format!("已等 {mins} 分钟"),
+        60..=1439 => format!("已等 {} 小时", mins / 60),
+        _ => format!("已等 {} 天", mins / 1440),
     }
 }

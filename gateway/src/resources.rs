@@ -65,7 +65,9 @@ pub fn blocked(connection: &Connection, resources: &[Resource]) -> rusqlite::Res
 }
 
 pub fn blocked_except(
-    connection: &Connection, resources: &[Resource], transferable: &[String],
+    connection: &Connection,
+    resources: &[Resource],
+    transferable: &[String],
 ) -> rusqlite::Result<bool> {
     connection.query_row(
         "SELECT EXISTS(
@@ -74,7 +76,10 @@ pub fn blocked_except(
              AND held.resource_key=json_extract(requested.value,'$.key')
              WHERE held.state='uncertain' OR held.run_token NOT IN (SELECT value FROM json_each(?2))
          )",
-        params![encode(resources), serde_json::to_string(transferable).expect("owners serialize")],
+        params![
+            encode(resources),
+            serde_json::to_string(transferable).expect("owners serialize")
+        ],
         |row| row.get(0),
     )
 }
@@ -84,6 +89,7 @@ pub fn transferable(db: &Connection, ticket: &str) -> rusqlite::Result<Vec<Strin
         "SELECT r.token FROM runs r JOIN tickets t ON t.id=r.ticket_id
          WHERE r.ticket_id=?1 AND r.state='done' AND (
              (t.state IN ('waiting_children','ready') AND t.yielding_run=r.token)
+             OR EXISTS(SELECT 1 FROM session_parks p WHERE p.run=r.token AND p.ticket_id=t.id AND p.status='queued' AND t.state='ready')
              OR EXISTS(SELECT 1 FROM ticket_children c WHERE c.run_token=r.token AND c.state='completed'
                  AND c.decision_revision=t.decision_revision))",
     )?;
@@ -91,7 +97,10 @@ pub fn transferable(db: &Connection, ticket: &str) -> rusqlite::Result<Vec<Strin
 }
 
 pub fn transfer_yielded(
-    db: &Connection, old_runs: &[String], next_run: &str, resources: &[Resource],
+    db: &Connection,
+    old_runs: &[String],
+    next_run: &str,
+    resources: &[Resource],
 ) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE run_effect_claims SET run_token=?2 WHERE run_token IN (SELECT value FROM json_each(?1)) AND state='held'

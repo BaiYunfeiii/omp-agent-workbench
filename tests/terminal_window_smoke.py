@@ -1,0 +1,297 @@
+"""Drive only the native viewer launched in the isolated test job. No global window input."""
+from pathlib import Path
+import ctypes as C
+from ctypes import wintypes as W
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+from board_window_smoke import desktop, click, close, POST, CAPTURES, board_env, filled_rows, TEAL
+
+ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve()
+
+
+def wait(check, description, timeout=35):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.12)
+    raise RuntimeError(description)
+
+
+def drive_console(pid, second):
+    class Info(C.Structure):
+        _fields_ = [
+            ("size", W._COORD),
+            ("pos", W._COORD),
+            ("attr", W.WORD),
+            ("rect", W.SMALL_RECT),
+            ("max", W._COORD),
+        ]
+
+    class Key(C.Structure):
+        _fields_ = [
+            ("type", W.WORD),
+            ("down", W.BOOL),
+            ("repeat", W.WORD),
+            ("key", W.WORD),
+            ("scan", W.WORD),
+            ("char", W.WCHAR),
+            ("mod", W.DWORD),
+        ]
+
+    k = desktop.K
+    k.FreeConsole()
+    desktop.check(desktop.api(k, "AttachConsole", W.BOOL, W.DWORD)(pid))
+    try:
+        create = desktop.api(
+            k,
+            "CreateFileW",
+            W.HANDLE,
+            W.LPCWSTR,
+            W.DWORD,
+            W.DWORD,
+            C.c_void_p,
+            W.DWORD,
+            W.DWORD,
+            W.HANDLE,
+        )
+        hi = desktop.check(create("CONIN$", 0xC0000000, 3, None, 3, 0, None))
+        ho = desktop.check(create("CONOUT$", 0xC0000000, 3, None, 3, 0, None))
+        try:
+            info = Info()
+            query = desktop.api(k, "GetConsoleScreenBufferInfo", W.BOOL, W.HANDLE, C.POINTER(Info))
+            desktop.check(query(ho, C.byref(info)))
+            read = desktop.api(
+                k,
+                "ReadConsoleOutputCharacterW",
+                W.BOOL,
+                W.HANDLE,
+                W.LPWSTR,
+                W.DWORD,
+                W.DWORD,
+                C.POINTER(W.DWORD),
+            )
+            write = desktop.api(
+                k, "WriteConsoleInputW", W.BOOL, W.HANDLE, C.POINTER(Key), W.DWORD, C.POINTER(W.DWORD)
+            )
+            n = W.DWORD()
+
+            def screen():
+                desktop.check(query(ho, C.byref(info)))
+                r = info.rect
+                text = C.create_unicode_buffer(info.size.X * (r.Bottom - r.Top + 1) + 1)
+                desktop.check(read(ho, text, len(text) - 1, r.Top << 16, C.byref(n)))
+                return "".join(text[: n.value]).replace("\0", "")
+
+            def type_key(c, vk, mods=0):
+                pair = (Key * 2)(*[Key(1, down, 1, vk, 0, c, mods) for down in (1, 0)])
+                desktop.check(write(hi, pair, 2, C.byref(n)))
+
+            wait(lambda: "report format" in screen(), "waiting for the original OMP screen", 8)
+            if not second:
+                rect = W.SMALL_RECT(0, 0, min(info.rect.Right, 96), min(info.rect.Bottom, 23))
+                desktop.check(
+                    desktop.api(
+                        k, "SetConsoleWindowInfo", W.BOOL, W.HANDLE, W.BOOL, C.POINTER(W.SMALL_RECT)
+                    )(ho, True, C.byref(rect))
+                )
+                time.sleep(0.7)
+                for c in "中文abc":
+                    type_key(c, ord(c.upper()) if c.isascii() else 0xE7)
+            wait(lambda: "中文abc" in screen().replace(" ", ""), "unsent Chinese input missing", 6)
+            type_key(chr(29), 0xDD, 8)
+        finally:
+            desktop.close(hi)
+            desktop.close(ho)
+    finally:
+        k.FreeConsole()
+
+
+def host(folder, package, standalone, gui):
+    args = [
+        ROOT / ".runtime/node_modules/bun/bin/bun.exe",
+        ROOT / "tests/omp-integrated.mjs",
+        ROOT / ".runtime/node_modules",
+        "--package=" + str(package),
+        "--session-lifecycle",
+        "--signals=" + str(folder),
+    ]
+    args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
+    if standalone:
+        args += ["--omp=" + str(standalone)]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper()
+        in ("PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PATHEXT", "COMSPEC")
+    }
+    for key in env:
+        if key.upper() == "PATH":
+            env[key] = os.pathsep.join(
+                p
+                for p in env[key].split(os.pathsep)
+                if p and not (Path(p) / "bun.exe").exists() and not (Path(p) / "bun.cmd").exists()
+            )
+    with (folder / "test.log").open("wb") as log:
+        r = subprocess.run(args, env=env, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=150)
+    (folder / "result").write_text(str(r.returncode))
+
+
+def drive_board(folder, package, name, desk, ready, signal):
+    from PIL import Image
+
+    ui = package / "app/omp-workbench-board.exe"
+    env = board_env(ready["address"], ready["control"])
+    env["LOCALAPPDATA"] = str(folder)
+    with patch.dict(os.environ, env, clear=True), desktop.launch(name, [ui], folder, False) as (
+        job,
+        pid,
+        _,
+    ):
+        hwnd = desktop.wait_for(lambda: desktop.first_window(desk, pid), "board")
+        dpi = desktop.fit(hwnd, "gpui")["dpi"]
+
+        def capture(label):
+            time.sleep(0.5)
+            path = CAPTURES / ("session-" + label + ".png")
+            CAPTURES.mkdir(exist_ok=True, parents=True)
+            assert desktop.screenshot(hwnd, path, sparse=True) == "saved"
+            with Image.open(path) as image:
+                image.thumbnail((1366, 768))
+                image.save(ROOT / (".runtime/d48-" + label + ".png"))
+            return path
+
+        def button(label, x):
+            path = capture(label)
+            ys = filled_rows(path, x, dpi, TEAL)
+            assert ys, (label, x)
+            return ys[-1]
+
+        def press(x, y):
+            click(hwnd, x, y, dpi)
+            time.sleep(0.5)
+
+        time.sleep(1.6)
+        press(120, 174)
+        try:
+            press(916, button("idle", 1030) - 45)
+            press(808, button("confirm-save", 808))
+            signal("parked.json")
+            time.sleep(1.6)
+            press(940, button("saved", 940))
+            capture("answer")
+            for c in "owner-reply-unique":
+                desktop.check(POST(hwnd, 0x102, ord(c), 1))
+            time.sleep(0.5)
+            press(805, button("reply", 805))
+            signal("answered.json")
+            time.sleep(1.5)
+            capture("resumed")
+            (folder / "checked").touch()
+            print("PASS GPUI save, release slot, reply, resume and ask")
+        finally:
+            close(job, hwnd)
+
+
+def exercise(folder, package, standalone, gui):
+    import psutil
+
+    desktop.api(desktop.U, "SetProcessDpiAwarenessContext", W.BOOL, desktop.H)(-4)
+    command = [sys.executable, "-B", HERE, "--inner", package, standalone or "-", str(int(gui))]
+    with desktop.desktop() as (name, desk), desktop.launch(name, command, folder, False) as (_, pid, _):
+
+        def signal(key):
+            def poll():
+                if (folder / key).exists():
+                    return True
+                if (folder / "result").exists():
+                    raise RuntimeError("Fixture ended before " + key)
+
+            wait(poll, key)
+
+        if gui:
+            signal("ready.json")
+            ready = json.loads((folder / "ready.json").read_text())
+            drive_board(folder, package, name, desk, ready, signal)
+        else:
+            parent = psutil.Process(pid)
+
+            def processes():
+                result = {}
+                for p in parent.children(recursive=True):
+                    try:
+                        if p.name().lower() not in ("omp-workbench-gateway.exe", "bun.exe", "omp.exe"):
+                            continue
+                        args = p.cmdline()
+                        if "terminal-view" in args:
+                            result["viewer"] = p
+                        if "--extension" in args and "fixture/unused" in args:
+                            result["worker"] = p
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                return result
+
+            first = None
+            for step in (1, 2):
+                signal("first.json" if step == 1 else "second.json")
+                live = processes()
+                viewer, worker = live["viewer"], live["worker"]
+                if first:
+                    assert first == worker, "Worker changed when the viewer closed"
+                first = worker
+                child = [sys.executable, "-B", HERE, "--console", str(viewer.pid), str(step)]
+                result = subprocess.run(
+                    child, cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW, timeout=20
+                )
+                if result.returncode:
+                    raise RuntimeError(
+                        (folder / "console-error").read_text("utf8")
+                        if (folder / "console-error").is_file()
+                        else str(result.returncode)
+                    )
+                wait(lambda: not viewer.is_running(), "viewer detach", 6)
+                assert worker.is_running()
+                (folder / ("detached" if step == 1 else "checked")).touch()
+            print("PASS Chinese input, resize, Ctrl+], same process, reattached draft")
+        wait(lambda: (folder / "result").exists(), "fixture completion")
+        assert (folder / "result").read_text() == "0"
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--inner":
+        host(
+            Path.cwd(),
+            Path(sys.argv[2]),
+            None if sys.argv[3] == "-" else Path(sys.argv[3]),
+            sys.argv[4] == "1",
+        )
+    elif sys.argv[1] == "--console":
+        try:
+            drive_console(int(sys.argv[2]), sys.argv[3] == "2")
+        except Exception:
+            import traceback
+
+            Path("console-error").write_text(traceback.format_exc(), encoding="utf8")
+            os._exit(1)
+        os._exit(0)
+    else:
+        package = Path(sys.argv[1]).resolve(strict=True)
+        standalone = next(
+            (Path(a[6:]).resolve(strict=True) for a in sys.argv[2:] if a.startswith("--omp=")), None
+        )
+        with tempfile.TemporaryDirectory(prefix="workbench-view-") as tmp:
+            folder = Path(tmp)
+            try:
+                exercise(folder, package, standalone, "--board" in sys.argv)
+            finally:
+                if (folder / "test.log").exists():
+                    print((folder / "test.log").read_text("utf8", errors="replace")[-1900:])
+                time.sleep(0.55)

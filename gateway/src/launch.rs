@@ -37,6 +37,9 @@ const WORKBENCH_ENV: &[&str] = &[
     "OMP_WORKBENCH_EXPECTED_CWD",
     "OMP_WORKBENCH_EXPECTED_SESSION",
     "OMP_WORKBENCH_EXPECTED_STAMP",
+    "OMP_WORKBENCH_PTY",
+    "OMP_WORKBENCH_PARK_ID",
+    "OMP_WORKBENCH_PARK_FILE",
 ];
 
 enum Spawned {
@@ -75,8 +78,17 @@ pub struct Launch {
     new_console: bool,
     #[serde(default)]
     owned_console_job: bool,
+    #[serde(default)]
+    terminal_mode: TerminalMode,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum TerminalMode {
+    #[default]
+    Auto,
+    Console,
+}
 fn default_console() -> bool {
     cfg!(windows)
 }
@@ -164,6 +176,45 @@ impl Launch {
             };
         launch.projects = Projects::compile(std::mem::take(&mut launch.project_config))?;
         Ok(launch)
+    }
+
+    pub fn host_omp(&self) -> bool {
+        cfg!(windows)
+            && self.new_console
+            && self.terminal_mode == TerminalMode::Auto
+            && self.omp_router.is_some()
+    }
+
+    pub fn hosted_worker(&self, scope: Scope, project: Option<&Project>) -> bool {
+        use std::io::Read;
+        if !self.host_omp() {
+            return false;
+        }
+        let command = match scope {
+            Scope::Agent => self.board_worker.as_deref().or(self.worker.as_deref()),
+            Scope::Research => self.worker.as_deref(),
+            Scope::Implement => self.development_args(project),
+            Scope::Manual => None,
+        };
+        // Existing launch files can still reference a pre-PTY extension. It
+        // cannot authenticate a viewer, so preserve its original visible TUI.
+        const HEADER: &[u8] = b"// omp-workbench-terminal-v1";
+        command.is_some_and(|args| {
+            args.windows(2).any(|pair| {
+                if !matches!(pair[0].as_str(), "--extension" | "-e")
+                    || !Path::new(&pair[1])
+                        .file_name()
+                        .is_some_and(|name| name == "workbench.ts")
+                {
+                    return false;
+                }
+                let mut header = [0; HEADER.len()];
+                std::fs::File::open(&pair[1])
+                    .and_then(|mut f| f.read_exact(&mut header))
+                    .is_ok()
+                    && header == HEADER
+            })
+        })
     }
 
     pub fn dispatch_enabled(&self) -> bool {
@@ -462,7 +513,20 @@ async fn execute(app: Arc<App>, can_implement: bool, run: Run, child: io::Result
             Completion::NotStarted
         }
     };
-    if let Err(error) = app.db().finish(&run, result) {
+    let candidate = if run.role == Role::Worker && matches!(result, Completion::Exited) {
+        app.db().checkpoint(&run.token).ok().flatten()
+    } else {
+        None
+    };
+    let proof = if let Some(checkpoint) = candidate {
+        tokio::task::spawn_blocking(move || crate::store::handoff::proof(checkpoint))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    if let Err(error) = app.db().finish(&run, result, proof) {
         eprintln!("Gateway could not record process completion: {error:?}");
     }
 }
@@ -551,6 +615,10 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
             }
         }
         if let (Some(id), Some(stamp)) = (&target.resume_id, &target.stamp) {
+            if let Some((marker, file)) = &target.checkpoint {
+                settings.push(("OMP_WORKBENCH_PARK_ID", marker));
+                settings.push(("OMP_WORKBENCH_PARK_FILE", file));
+            }
             settings.push(("OMP_WORKBENCH_EXPECTED_SESSION", id));
             settings.push(("OMP_WORKBENCH_EXPECTED_STAMP", stamp));
             arguments.extend(["--resume".into(), id.to_string()]);
@@ -571,6 +639,10 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
         settings.push(("OMP_WORKBENCH_RUN", run.token.as_str()));
         settings.push(("OMP_WORKBENCH_PROMPT", prompt.as_str()));
     }
+    let hosted = launch.hosted_worker(run.scope, run.project.as_ref());
+    if hosted {
+        settings.push(("OMP_WORKBENCH_PTY", "1"));
+    }
     let args = &arguments;
     if let Some(child_id) = &run.child_id {
         settings.push(("OMP_WORKBENCH_CHILD_ID", child_id));
@@ -583,6 +655,7 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
             WORKBENCH_ENV,
             &settings,
             run.console_job.as_deref(),
+            hosted.then_some(run.token.as_str()),
         )
         .map(Spawned::Console);
     }

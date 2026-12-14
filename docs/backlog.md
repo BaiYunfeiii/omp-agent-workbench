@@ -55,8 +55,8 @@
 | --- | --- | --- | --- |
 | B080 | [本地已验，待发布](releases/card-cleanup.md) | [整理已结束工单与误建卡](poc/012-board-review/README.md) | 两处菜单规则一致，归档与回收站均可还原，旧回执不复活，待答和未结占用不能被隐藏 |
 | B081 | [本地已验，待发布](releases/card-cleanup.md) | [逐项审查现有按钮](poc/012-board-review/controls.md) | 优先解决任务未启动的原因与下一步、补发提示、重复保存、重新启动服务确认及资源检查入口 |
-| B082 | 方案已对比，待选型 | [后台 Worker 按需接入](poc/012-board-review/terminal.md) | 验证同一进程断开重接、原生问答、中文输入、并发定位和托盘整组退出。与 B070 的单次定位分别验收 |
-| B083 | 占用与退出已测，交接待设计 | [长时间等待答复的资源管理](poc/012-board-review/sessions.md) | 区分关看板、断开、关终端和叫停，验证待答、受管名额和工作树占用 |
+| B082 | [本地已验，待发布](releases/background-sessions.md) | [后台 Worker 按需接入](poc/012-board-review/terminal.md) | 已验原进程断开重接、中文输入、缩放与原生问答。继续观察不同终端宿主及并发接入 |
+| B083 | [本地已验，待发布](releases/background-sessions.md) | [长时间等待答复的资源管理](poc/012-board-review/sessions.md) | 区分关看板、断开、关终端和叫停，验证待答、受管名额和工作树占用 |
 
 ## 相关验证项
 

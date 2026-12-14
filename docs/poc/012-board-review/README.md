@@ -1,8 +1,10 @@
 # 卡片整理、按钮与 Worker 终端
 
+> **本地版本更新。** 2026-12-15 已实现[后台接入及文字问题保存](../../releases/background-sessions.md)。以下保留改动前的分析和取舍。
+
 2026-12-14 · Windows 本地构建 `a16ff57` · 原始方案
 
-> 2026-12-15 更新。卡片与按钮方案已确认并在本地实现，实际文案、菜单和边界见[新版说明](../../releases/card-cleanup.md)。以下保留方案原貌。终端只做了[方案与资源比较](sessions.md)。
+> 2026-12-15 更新。卡片与按钮方案已确认并在本地实现，实际文案、菜单和边界见[新版说明](../../releases/card-cleanup.md)。以下保留方案原貌。当时对终端做了[方案与资源比较](sessions.md)。
 
 [试用交互稿](interaction.html)　[逐项评审 53 个操作](controls.md)　[Worker 弹窗的原因和 PTY 方案](terminal.md)
 
