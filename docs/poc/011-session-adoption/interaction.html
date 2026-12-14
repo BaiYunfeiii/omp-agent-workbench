@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>新建任务 · OMP 工作台交互稿</title>
+<title>工作目录与新建任务 · OMP 工作台交互稿</title>
 <style>
 :root{--ink:#142f3b;--muted:#536973;--teal:#087969;--deep:#0a6259;--line:#dbe4e9;--amber:#91480a;--purple:#70449c;--blue:#2c58ab;--paper:#f4f7fa}
 *{box-sizing:border-box}
@@ -87,6 +87,32 @@ input[aria-invalid=true]{border-color:#bb6b28}
 #target{font-size:13px;margin:8px 0 19px;min-height:21px}
 .actions{justify-content:space-between}
 #send{padding:8px 22px}
+#settingsBtn{gap:7px}
+#settingsBtn svg,.folder-icon{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#settings{width:min(518px,94vw)}
+#settings .actions{margin-top:22px;justify-content:flex-end}
+#settings .actions .text-btn{margin-right:auto}
+#settings h2{font-size:20px}
+.path-box{padding:11px 12px;border-radius:8px;border:1px solid #c6d6dd;gap:9px}
+.folder-icon{color:var(--teal)}
+.text-btn{font-size:13px;font-weight:600;color:var(--deep);white-space:nowrap;flex:none;border-radius:5px;padding:4px 6px}
+.text-btn:hover{background:#e6f2ee}
+.directory-help{font-size:13px;color:var(--muted);margin:10px 0}
+.path-note{font-size:13px;color:var(--muted);background:#f3f6f8;padding:12px 14px;border-radius:8px;line-height:1.65}
+.path-note b{display:block;color:var(--ink);font-weight:600;margin-bottom:3px}
+#folders{border:1px solid var(--line);border-radius:9px;background:#fff;margin-top:7px;padding:4px}
+#folders small{display:block;padding:4px 10px}
+#folders button{display:flex;align-items:center;width:100%;text-align:left;border-radius:6px;padding:8px 10px;gap:10px}
+#folders button:hover{background:#f0f7f9}
+#folders button[aria-pressed=true]{color:var(--deep);background:#e6f2ee}
+#folders button[aria-pressed=true]::after{content:"✓";font-weight:700;margin-left:auto}
+#folders button:disabled{cursor:not-allowed;color:#75848b}
+#folders button span{font-size:12px;color:var(--muted)}
+#location{font-size:13px;gap:8px;border-top:1px solid var(--line);padding-top:13px;margin:0 0 16px;min-height:42px}
+#location code,#pathDraft{min-width:0;overflow-wrap:anywhere;flex:1}
+#location code,.card .path{font-size:13px}
+.card .path{color:var(--muted);display:block;margin:-4px 0 8px}
+#dirSource{white-space:nowrap}
 .examples{display:flex;align-items:center;justify-content:center;gap:6px 12px;flex-wrap:wrap;padding:12px 15px;background:#f1f5f7;border-top:1px solid #e3eaee}
 .examples button{font-size:12px;color:#0a6259;padding:3px 5px;border-radius:5px}
 .examples button:hover{background:#d9ece8;text-decoration:underline}
@@ -94,10 +120,19 @@ input[aria-invalid=true]{border-color:#bb6b28}
  .wrap{padding-inline:14px}.board{gap:9px}.lane{padding:10px 7px}.card{padding:12px}
 }
 @media(max-width:680px){
+ html{scroll-padding-top:122px}
+ .app header{position:sticky;top:48px;z-index:2}
  .board{grid-template-columns:1fr;margin-top:12px}.lane{min-height:0}.bar .small,.rail small{display:none}
  .bar{gap:7px}.bar .btn{padding-inline:10px;font-size:13px}.bar h1{font-size:16px}
  .rail{justify-content:space-between}.content{padding:16px}.examples{gap:3px 5px}.examples small{width:100%;text-align:center}
  input::placeholder{font-size:12px}h2{font-size:20px}
+ #settingsBtn{padding:8px}
+ #settingsBtn span{display:none}
+ #location{gap:5px;flex-wrap:wrap}
+ #location code{min-width:40%}
+ #folders button{flex-wrap:wrap}
+ #settings .actions{gap:6px}
+ .path-box{flex-wrap:wrap}
 }
 </style>
 </head>
@@ -111,6 +146,10 @@ input[aria-invalid=true]{border-color:#bb6b28}
  <div class="logo" aria-hidden="true"><i></i><i></i><i></i></div>
  <h1>OMP 工作台</h1><span class="grow"></span>
  <span class="small">受管　1 / 2</span><span class="small"><span class="green"><span class="dot"></span>已同步</span></span>
+ <button type="button" class="btn" id="settingsBtn" aria-label="工作台设置" title="工作台设置">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
+  <span>设置</span>
+ </button>
  <button type="button" class="btn primary" id="open">＋ 新建任务</button>
 </div></header>
 <main class="wrap">
@@ -139,13 +178,42 @@ input[aria-invalid=true]{border-color:#bb6b28}
   <div class="tags"><span class="pill lilac">钱包</span><small>3 个会话</small></div></article>
  </section>
 </div>
-<p class="foot small">离线设计稿 · 点「＋ 新建任务」试填。下拉列表只展示虚构会话，刷新即可复原。</p>
+<p class="foot small">离线设计稿 · 先在「设置」选择默认目录，再点「＋ 新建任务」试填。所有目录和会话均为示例。</p>
 </main>
 </div>
 
+<dialog id="settings" aria-labelledby="settingsTitle">
+ <form id="directoryForm">
+  <div class="content">
+   <h2 id="settingsTitle">工作台设置</h2>
+   <label id="dirLabel" for="browse">Agent 默认工作目录</label>
+   <div class="row path-box">
+    <svg class="folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18"/></svg>
+    <code id="pathDraft" aria-live="polite"></code>
+    <button class="text-btn" id="browse" type="button" aria-controls="folders" aria-expanded="false">选择文件夹</button>
+   </div>
+   <div id="folders" hidden>
+    <small>模拟文件夹选择器</small>
+    <button type="button" data-path="D:\Work"><code>D:\Work</code><span>多个仓库的上级目录</span></button>
+    <button type="button" data-path="D:\Work\shop"><code>D:\Work\shop</code><span>商城</span></button>
+    <button type="button" data-path="D:\Work\wallet"><code>D:\Work\wallet</code><span>钱包</span></button>
+    <button type="button" disabled><code>D:\Work\old</code><span>目录不可用</span></button>
+   </div>
+   <p class="directory-help" id="dirHelp"></p>
+   <div class="path-note"><b id="dirEffect"></b><span id="dirScope"></span></div>
+   <div class="actions">
+    <button type="button" class="text-btn" id="useDefault" hidden>使用默认目录</button>
+    <button type="button" class="btn" id="cancelSettings">取消</button>
+    <button type="submit" class="btn primary" id="saveSettings">保存</button>
+   </div>
+  </div>
+  <div class="examples"><small>离线演示 · 只在本页生效，不读取或修改本机设置</small></div>
+ </form>
+</dialog>
+
 <dialog id="new" aria-labelledby="form-title">
  <form id="commission" autocomplete="off">
-  <div class="content">
+  <div class="content" id="setup">
    <div class="row"><h2 id="form-title">新建任务</h2><button type="button" id="cancel" aria-label="关闭">×</button></div>
    <label for="request">想让 Agent 做什么？</label>
    <textarea id="request" autofocus rows="4" placeholder="说说你想要的结果，或者接下来的工作…" required></textarea>
@@ -156,7 +224,11 @@ input[aria-invalid=true]{border-color:#bb6b28}
     <button type="button" id="toggle" aria-label="展开或收起已有会话" tabindex="-1"></button>
     <div id="choices" role="listbox" aria-label="最近的 OMP 会话" hidden></div>
    </div>
-   <div id="target" class="muted" role="status">商城 · 新建工单，独立分派</div>
+   <div id="target" class="muted" role="status">新建工单，独立分派</div>
+   <div id="location" class="row" aria-live="polite">
+    <span class="muted" id="dirSource">默认工作目录</span><code id="effectivePath"></code>
+    <button class="text-btn" id="override" type="button">仅本次更换</button>
+   </div>
    <div class="actions">
     <small>Ctrl + Enter 提交</small>
     <button class="btn primary" id="send" type="submit" disabled>提交任务</button>
@@ -177,11 +249,11 @@ input[aria-invalid=true]{border-color:#bb6b28}
  // In-memory examples only. The live design obtains metadata from OMP.
  const samples = [
   { id:"", title:"新开会话" },
-  { id:"70f3fc3d-208a-4e0d-87af-b0a9a37c7cf2", title:"订单取消时限", ticket:1042, dir:"商城 / shop", time:"12-14 15:26" },
-  { id:"aea2b064-59fc-4354-85ab-a3ae7b902bd1", title:"会员积分抵扣", dir:"商城 / shop", time:"12-14 14:08" },
-  { id:"2107baa3-6160-43f0-84ed-bb44a91e3440", dir:"商城 / checkout / tree", time:"12-14 11:35" },
-  { id:"84afa8e4-a9b0-4341-91e2-ebaff41a482f", title:"退款通知去重", dir:"商城 / shop", time:"12-14 10:03", busy:true },
-  { id:"55f4793f-27b4-43e5-889c-654d8aa18970", dir:"商城 / billing / tree", time:"12-13 17:54" }
+  { id:"70f3fc3d-208a-4e0d-87af-b0a9a37c7cf2", title:"订单取消时限", ticket:1042, dir:"商城 / shop", cwd:"D:\\Work\\shop", time:"12-14 15:26" },
+  { id:"aea2b064-59fc-4354-85ab-a3ae7b902bd1", title:"会员积分抵扣", dir:"商城 / shop", cwd:"D:\\Work\\shop", time:"12-14 14:08" },
+  { id:"2107baa3-6160-43f0-84ed-bb44a91e3440", dir:"商城 / checkout / tree", cwd:"D:\\Work\\shop\\checkout\\tree", time:"12-14 11:35" },
+  { id:"84afa8e4-a9b0-4341-91e2-ebaff41a482f", title:"退款通知去重", dir:"商城 / shop", cwd:"D:\\Work\\shop", time:"12-14 10:03", busy:true },
+  { id:"55f4793f-27b4-43e5-889c-654d8aa18970", dir:"商城 / billing / tree", cwd:"D:\\Work\\shop\\billing\\tree", time:"12-13 17:54" }
  ];
  const list = get("choices"), picker = get("picker"), fresh = samples[0];
  const nameOf = item => item.title || "未命名会话";
@@ -189,6 +261,59 @@ input[aria-invalid=true]{border-color:#bb6b28}
  const caption = item => item.id ? nameOf(item) + "  " + shortId(item) : "";
  const unavailable = item => item.busy || item.queued;
  let nextTicket = 1043, selected = fresh, active = -1, options = [];
+ // Directories are fictional. Never access the filesystem or persist a selection.
+ let defaultCwd = "D:\\Work", taskCwd = "", draftCwd = "", oneTask = false;
+ const settings = get("settings"), folders = get("folders");
+ const currentPath = item => item?.id ? item.cwd : taskCwd || defaultCwd;
+ function showFolders(visible){
+  folders.hidden = !visible;
+  get("browse").setAttribute("aria-expanded", String(visible));
+ }
+ function draft(path){
+  draftCwd = path;
+  get("pathDraft").textContent = path || "尚未设置";
+  get("saveSettings").disabled = !path;
+  for (const row of folders.querySelectorAll("[data-path]")){
+   row.setAttribute("aria-pressed",String(row.dataset.path===path));
+  }
+ }
+ function editDirectory(single){
+  oneTask = single;
+  showFolders(false);
+  get("settingsTitle").textContent = single ? "更换本次工作目录" : "工作台设置";
+  get("dirLabel").textContent = single ? "本次工作目录" : "Agent 默认工作目录";
+  get("dirHelp").textContent = single ? "只用于这次新开的会话，不改变默认目录。" :
+    "新任务从这里启动 Agent。多个仓库可以共用一个上级目录。";
+  get("dirEffect").textContent = single ? "接续已有会话时" : "只影响之后提交的新任务";
+  get("dirScope").textContent = single ? "自动沿用原会话目录。清除会话选择后，恢复本次设置。" :
+    "已排队和运行中的任务不变。接续已有会话时沿用原目录。更改目录不会开启自动派工。";
+  get("saveSettings").textContent = single ? "仅本次使用" : "保存";
+  get("useDefault").hidden = !single || !defaultCwd;
+  draft(single ? (taskCwd || defaultCwd) : defaultCwd);
+  settings.showModal();
+ }
+ get("settingsBtn").onclick = ()=>editDirectory(false);
+ get("override").onclick = ()=>{ if(selected===fresh) editDirectory(!!defaultCwd); };
+ get("browse").onclick = ()=>showFolders(folders.hidden);
+ get("cancelSettings").onclick = ()=>settings.close();
+ get("useDefault").onclick = ()=>{draft(defaultCwd);showFolders(false);};
+ folders.onclick = e=>{
+  const row = e.target.closest("[data-path]");
+  if(row){draft(row.dataset.path);showFolders(false);get("browse").focus();}
+ };
+ get("directoryForm").onsubmit = e=>{
+  e.preventDefault();
+  if (!draftCwd) return;
+  if (oneTask) taskCwd = draftCwd===defaultCwd ? "" : draftCwd;
+  else {
+   defaultCwd = draftCwd;
+   if(taskCwd===defaultCwd)taskCwd="";
+   get("notice").textContent = "已保存默认工作目录　·　"+ defaultCwd;
+   get("notice").hidden = false;
+  }
+  settings.close();
+  preview();
+ };
 
  function preview(){
   const item = selected;
@@ -197,10 +322,15 @@ input[aria-invalid=true]{border-color:#bb6b28}
     item.queued ? "工单 #" + item.ticket + " 已受理，正在等待接续。" : "";
   target.className = error ? "amber" : item.id ? "green" : "muted";
   target.textContent = error || (item.id ? item.dir + " · " +
-   (item.ticket ? "沿用工单 #" + item.ticket : "将新建工单") : "商城 · 新建工单，独立分派");
+   (item.ticket ? "沿用工单 #" + item.ticket : "将新建工单") :
+   (currentPath(item) ? "新建工单，独立分派" : "请先设置 Agent 的默认工作目录。"));
+  get("effectivePath").textContent = !item ? "等待选定会话" : currentPath(item) || "尚未设置";
+  get("dirSource").textContent = !item ? "工作目录" : item.id ? "原会话目录" : taskCwd ? "本次工作目录" : "默认工作目录";
+  get("override").textContent = defaultCwd ? "仅本次更换" : "去设置";
+  get("override").hidden = item !== fresh;
   sid.setAttribute("aria-invalid", String(!!error && list.hidden));
   get("clear").hidden = !sid.value;
-  send.disabled = !!error || !request.value.trim();
+  send.disabled = !!error || !request.value.trim() || !currentPath(item);
   return item;
  }
  function positionList(){
@@ -245,7 +375,7 @@ input[aria-invalid=true]{border-color:#bb6b28}
  }
  function showList(){
   const query = selected ? "" : sid.value.trim().toLowerCase();
-  options = samples.filter(s => !query || s.id && [nameOf(s),s.dir,s.id].some(v=>v.toLowerCase().includes(query)));
+  options = samples.filter(s => !query || s.id && [nameOf(s),s.dir,s.cwd,s.id].some(v=>v.toLowerCase().includes(query)));
   list.replaceChildren();
   options.forEach((item,i)=>{
    const row = line("div","");
@@ -330,6 +460,7 @@ input[aria-invalid=true]{border-color:#bb6b28}
   const item = preview();
   if(!dialog.open || send.disabled) return;
   send.disabled = true;
+  const cwd = currentPath(item);
   const reused = !!item.ticket, number = item.ticket || nextTicket++;
   const text = request.value.trim();
   const first = text.split(/[。！？\r\n]/u,1)[0].trim() || text;
@@ -338,6 +469,7 @@ input[aria-invalid=true]{border-color:#bb6b28}
   let card = get("ticket-" + number);
   if(!card) {
    card = get("ticket-1042").cloneNode(true);
+   card.querySelector(".pill.mint")?.remove();
    card.id = "ticket-" + number;
    const chars = Array.from(title);
    card.querySelector("b").textContent = chars.length > 32 ? chars.slice(0,32).join("") + "…" : title;
@@ -348,20 +480,38 @@ input[aria-invalid=true]{border-color:#bb6b28}
   const state = item.id ? "等待接续 " + shortId(item) : "等待分派";
   card.title = text;
   card.querySelector("p").textContent = summary || (item.id ? item.dir + " · 将在原会话中继续" : "将由工作台安排独立会话");
+  let path = card.querySelector(".path");
+  if(!path){path=line("div","","path");card.querySelector(".tags").before(path);}
+  path.textContent = cwd;
   card.querySelector(".tags small").textContent = state;
   card.querySelector(".pill").textContent = "#" + number;
   document.querySelectorAll(".latest").forEach(el => el.classList.remove("latest"));
   card.classList.add("latest");
   get("notice").textContent = "已受理　·　" + (reused ? "沿用工单 #" : "新建工单 #") + number + "　·　" + state;
   get("notice").hidden = false;
+  taskCwd="";
   selected=fresh;
   form.reset();
   dialog.close();
   get("notice").focus();
-  card.scrollIntoView({block:"nearest"});
+  if(window.matchMedia("(max-width:680px)").matches) get("notice").scrollIntoView({block:"start"});
+  else card.scrollIntoView({block:"nearest"});
  };
  function showExampleLink(){
+  if(location.hash==="#setup"){
+   if(settings.open)settings.close();
+   defaultCwd="";taskCwd="";
+   if(!dialog.open)get("open").click();
+   preview();
+   return;
+  }
+  if(location.hash==="#settings"){
+   if(dialog.open)dialog.close();
+   if(!settings.open)editDirectory(false);
+   return;
+  }
   if (location.hash !== "#new" && location.hash !== "#sessions") return;
+  if(settings.open)settings.close();
   if (!dialog.open) get("open").click();
   if (location.hash === "#sessions") get("example").click();
  }
