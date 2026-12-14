@@ -77,7 +77,7 @@ omp --extension $extension
 
 在 OMP 中用 `/workbench new 核对订单取消期限` 建卡，或用 `/workbench link <工单 ID>` 关联。在已关联会话中用 `/workbench question 需要确认哪些订单？` 登记待答。从看板点回该会话。若终端隐藏或 Windows 没有允许前置，按提示手动切回。原生答复和审批仍在 OMP 中完成。
 
-**首次使用 OMP**，请先按 [OMP 安装说明](https://github.com/can1357/oh-my-pi) 安装并完成模型配置，在项目目录确认普通 omp 能正常对话，再接入扩展。联测使用 OMP 19.2.1 的 npm 安装。若原安装需要 Bun，请保留它。
+**首次使用 OMP**，请先按 [OMP 安装说明](https://github.com/can1357/oh-my-pi) 安装并完成模型配置，在项目目录确认普通 omp 能正常对话，再接入扩展。已联测 OMP 19.2.1 的 Windows x64 独立版和 npm 版。独立版可把官方的 `omp-windows-x64.exe` 改名为 `omp.exe`，放到 PATH 中的目录，无需另外安装 Bun。若原安装需要 Bun，请保留它。
 
 ## 4. 可选的独立监听器
 

@@ -6,7 +6,7 @@
 
 ## 使用 Windows x64 预编译包
 
-**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** 下载 [v0.1.1 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.1/omp-agent-workbench-v0.1.1-windows-x64.zip) 并完整解压，用 PowerShell 打开解压目录，按 [QUICKSTART](docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。请保留 OMP 自身的运行依赖。
+**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** 下载 [v0.1.1 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.1/omp-agent-workbench-v0.1.1-windows-x64.zip) 并完整解压，用 PowerShell 打开解压目录，按 [QUICKSTART](docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。[官方独立版 OMP 19.2.1 已通过联测](docs/releases/mvp.md#独立版-omp-联测)。如果你用的是 npm 版，请保留 OMP 自身的运行依赖。
 
 | 想做什么 | 需要准备什么 |
 | --- | --- |

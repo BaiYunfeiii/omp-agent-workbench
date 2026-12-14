@@ -39,7 +39,7 @@
 - 在含中文和空格的解压路径，用标准 npm 安装的 OMP 19.2.1 和同安装目录内的 Bun 1.4.4，移除 PATH 中的 Bun。配置命令只接收项目、OMP 入口和测试模型 ID。真实 OMP 加载包内扩展，独立监听器同号重投只产生一次调研，项目 Harness 变化后改判澄清。验证同目录双会话建卡、关联、移交、旧版本拒绝、讨论答复和原生 ask。
 - GPUI 私有桌面联测点击到正确的 ConPTY 会话、问题和版本，界面提示手动切回。受管控制台曾观察到成功前置，也观察到未能确认的回退。系统不保证每次都能抢到前台。
 - 独立联测验证审批占位、停令后退出才派下一单、受管进程树重启不重放、主目录与关联工作树隔离。用原 v0.1.0 Gateway 创建临时数据库，换用 B073 重投相同请求返回原回执。
-- 使用隔离的本机模型响应，未调用个人模型。手动 TUI 由夹具直接启动，未验证移除 OMP 自身运行依赖后 npm 包装器能否启动。独立 exe 入口只验证配置生成，未用独立发行版完成真实会话。未复跑早于版本化迁移的旧二进制用例。
+- 使用隔离的本机模型响应，未调用个人模型。手动 TUI 由夹具直接启动，未验证移除 OMP 自身运行依赖后 npm 包装器能否启动。独立版真实会话另见下方联测。未复跑早于版本化迁移的旧二进制用例。
 
 复验需要开发测试夹具的 npm 模块。将 $package 设为解压目录的绝对路径，在仓库根目录另开 PowerShell，先从本次进程的 PATH 中移除 Bun，再运行以下命令。测试宿主显式调用夹具运行时。
 
@@ -52,4 +52,29 @@ $gateway = Join-Path $package 'omp-workbench-gateway.exe'
 & $testHost tests/omp-integrated.mjs $modules "--gateway=$gateway" --restart-owned
 python tests/commission_e2e.py $gateway
 python tests/board_window_smoke.py --gateway $gateway --board (Join-Path $package 'omp-workbench-board.exe') --native
+~~~
+
+### 独立版 OMP 联测
+
+2026-12-14，Windows x64。使用 [工作台 v0.1.1](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.1) 的公开下载包和 [OMP v19.2.1](https://github.com/can1357/oh-my-pi/releases/tag/v19.2.1) 的 `omp-windows-x64.exe`。两份下载均核对 SHA-256。直接把后者复制为 `omp.exe`，没有通过 npm 安装 OMP。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| omp-agent-workbench-v0.1.1-windows-x64.zip | `a95d12f820c1849e01583108ad0510d6fd650b9fc9823d4036378c0df3f6b5ac` |
+| omp-windows-x64.exe | `2d039b068497333c2e23c06531ed50314edb9ec96123fa1a5d24a78316a1e5db` |
+
+**运行边界。** 宿主机保留原有 Bun。测试在独立 Windows 桌面中使用全新的临时 HOME、OMP 配置、工单库和项目，PATH 只含独立版目录和 System32。Python 驱动 ConPTY 及本机模拟模型。确认找不到 Bun、Node 和 npm，生成的 Router 与 Worker 命令都直接指向同一份独立版。通过 Windows Job 的进程创建通知逐次检查可执行文件，和 Job 总计核对。最终一轮记录到 84/84 次创建，其中 20 次为同一份独立版 OMP，未启动外部 Bun 或 Node。另一个 Job 仅运行一个 GPUI 看板进程。结果适用于本次二进制和流程，不覆盖真实模型服务或全新安装的 Windows。
+
+- 两个真实终端同目录建卡和关联。GPUI 点击命中正确会话和问题版本，ConPTY 提示手动切回。Gateway 重启恢复绑定，移交后拒绝旧版本，讨论答复和原生 ask 提交成功。
+- 监听器拒绝错误凭据，同号重投只产生一个工单和一次受管调研。更改项目 Harness 后下一单转为澄清。原生审批占用名额，叫停后测试文件未写入。恢复用例显式启用 `ownedConsoleJob` 后强制结束 Gateway，重启后原会话失活，原单标为 `unknown` 且未重放，下一单继续处理。
+- 同目录单名额接力和跨目录双会话并行均交回子任务结果，独立测试进程核对合成版本并回报通过，工单完成且释放资源。验证的是交接机制，未使用真实部署。
+
+复验用 [standalone_omp.py](../../tests/standalone_omp.py)。把两个已核验文件放到本机，在仓库根目录以 Windows PowerShell 运行。Python 测试依赖只用于联测，使用工作台无需安装。
+
+~~~powershell
+$omp = Read-Host 'Absolute path to omp-windows-x64.exe'
+$zip = Read-Host 'Absolute path to workbench ZIP'
+python -m pip install --target .runtime/standalone-python pywinpty==3.0.3 psutil==7.2.2 Pillow==11.1.0
+$env:PYTHONPATH = (Resolve-Path .runtime/standalone-python).Path
+python -B tests/standalone_omp.py $omp $zip
 ~~~
