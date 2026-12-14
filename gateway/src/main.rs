@@ -8,6 +8,7 @@ mod deployment_review;
 mod foreground;
 mod launch;
 mod limits;
+mod local;
 mod loopback;
 mod migrations;
 mod projects;
@@ -28,10 +29,6 @@ use api::App;
 use launch::Launch;
 use store::Store;
 
-fn required(name: &str) -> Result<String, env::VarError> {
-    env::var(name)
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
@@ -42,7 +39,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(windows)]
         [command] if command == "foreground" => return Ok(foreground::activate()),
         _ => {
-            return Err("expected no arguments, configure, listener, activate or foreground".into());
+            return Err(
+                "expected no arguments, configure, listener, activate or foreground".into(),
+            );
         }
     }
     let port = env::var("OMP_WORKBENCH_PORT")
@@ -54,20 +53,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if limit == 0 {
         return Err("OMP_WORKBENCH_LIMIT must be positive".into());
     }
-    let control = required("OMP_WORKBENCH_TOKEN")?;
-    let source = required("OMP_WORKBENCH_SOURCE_TOKEN")?;
-    check_tokens(&control, &source)?;
     let notifications = match env::var("OMP_WORKBENCH_NOTIFICATIONS").as_deref() {
         Ok("on") | Err(env::VarError::NotPresent) => cfg!(windows),
         Ok("off") => false,
         _ => return Err("OMP_WORKBENCH_NOTIFICATIONS must be on or off".into()),
     };
-    let database = PathBuf::from(required("OMP_WORKBENCH_DB")?);
+    let database = local::database()?;
     let launch = env::var_os("OMP_WORKBENCH_LAUNCH")
         .map(|path| Launch::read(PathBuf::from(path)))
         .transpose()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let address = listener.local_addr()?;
+    let (control, source) = local::credentials(port, &database)?;
     let app = Arc::new(App::new(
         Store::open(&database, limit, notifications)?,
         control,

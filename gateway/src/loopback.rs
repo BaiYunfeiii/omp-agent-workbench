@@ -78,8 +78,8 @@ struct Listener {
 pub async fn listen() -> std::result::Result<(), Box<dyn Error>> {
     let origin = env::var("OMP_WORKBENCH_URL").unwrap_or_else(|_| "http://127.0.0.1:41741".into());
     let gateway = origin_port(&origin).ok_or("expected http://127.0.0.1:<port>")?;
-    let source = env::var("OMP_WORKBENCH_SOURCE_TOKEN")?;
-    let token = env::var("OMP_WORKBENCH_LISTENER_TOKEN")?;
+    let source = super::local::required("OMP_WORKBENCH_SOURCE_TOKEN")?;
+    let token = super::local::required("OMP_WORKBENCH_LISTENER_TOKEN")?;
     super::check_tokens(&source, &token)?;
     let port = env::var("OMP_WORKBENCH_LISTENER_PORT")
         .unwrap_or_else(|_| "0".into())

@@ -550,7 +550,21 @@ pub struct Client {
 impl Client {
     pub fn from_env() -> Result<Self, Problem> {
         let origin = env::var("OMP_WORKBENCH_URL").unwrap_or_else(|_| DEFAULT_ORIGIN.to_owned());
-        let token = env::var("OMP_WORKBENCH_TOKEN").unwrap_or_default();
+        let token = match env::var("OMP_WORKBENCH_TOKEN") {
+            Ok(token) => token,
+            #[cfg(windows)]
+            Err(env::VarError::NotPresent)
+                if origin.trim_end_matches('/') == DEFAULT_ORIGIN
+                    && env::var_os("OMP_WORKBENCH_RUN").is_none() =>
+            {
+                // An already open terminal may predate the Gateway's first launch.
+                winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+                    .open_subkey("Environment")
+                    .and_then(|key| key.get_value("OMP_WORKBENCH_TOKEN"))
+                    .unwrap_or_default()
+            }
+            _ => String::new(),
+        };
         Self::new(&origin, &token)
     }
 
@@ -563,7 +577,7 @@ impl Client {
             .ok_or(Problem::Configuration("Gateway 地址应为本机回环 HTTP 地址"))?;
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(Problem::Configuration(
-                "请通过 OMP_WORKBENCH_TOKEN 提供 Gateway 凭据",
+                "请先启动 Gateway，再重开看板，或设置 OMP_WORKBENCH_TOKEN",
             ));
         }
         let config = ureq::Agent::config_builder()

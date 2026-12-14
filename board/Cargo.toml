@@ -12,5 +12,8 @@ serde = { version = "1", features = ["derive"] }
 unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["json"] }
 
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
 [profile.release]
 strip = "debuginfo"

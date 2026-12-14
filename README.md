@@ -6,9 +6,11 @@
 
 ## 使用 Windows x64 预编译包
 
-**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** 下载 [v0.1.1 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.1/omp-agent-workbench-v0.1.1-windows-x64.zip) 并完整解压，用 PowerShell 打开解压目录，按 [QUICKSTART](docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。[官方独立版 OMP 19.2.1 已通过联测](docs/releases/mvp.md#独立版-omp-联测)。如果你用的是 npm 版，请保留 OMP 自身的运行依赖。
+**v0.1.2-preview 本机试用**　解压后先双击 `omp-workbench-gateway.exe`，显示监听地址后再双击 `omp-workbench-board.exe`。默认本机会自动创建数据库，将缺少的两枚凭据保存为 Windows 当前用户环境变量。同账号程序可以读取这些明文凭据。详见[启动、配置与轮换](docs/releases/QUICKSTART.md)。
 
-| 想做什么 | 需要准备什么 |
+**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** 下载 [v0.1.1 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.1/omp-agent-workbench-v0.1.1-windows-x64.zip) 并完整解压，用 PowerShell 打开解压目录，按 [v0.1.1 启动说明](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.1/docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。[官方独立版 OMP 19.2.1 已通过联测](docs/releases/mvp.md#独立版-omp-联测)。如果你用的是 npm 版，请保留 OMP 自身的运行依赖。
+
+| 想做什么 | v0.1.1 需要准备什么 |
 | --- | --- |
 | 只用看板和本机收件 | 无需 OMP。第 1 步选手动模式，第 2 步启动 Gateway 和看板。默认回环端口 41741。 |
 | 用现有 OMP 建卡、关联或答复 | 同一 PowerShell 窗口切到项目目录，运行 `omp --extension $extension`。会话核对成功但窗口无法前置时，按提示手动切回。 |

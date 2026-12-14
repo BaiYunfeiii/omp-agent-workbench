@@ -3062,6 +3062,7 @@ dependencies = [
  "serde",
  "unicode-segmentation",
  "ureq",
+ "winreg",
 ]
 
 [[package]]

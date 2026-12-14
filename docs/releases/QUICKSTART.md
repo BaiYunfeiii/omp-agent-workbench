@@ -1,10 +1,22 @@
-# OMP Agent 工作台 · Windows x64 · v0.1.1
+# OMP Agent 工作台 · Windows x64 · v0.1.2-preview
 
-完整解压，在解压目录打开 PowerShell。只看卡片或本机收件可直接做第 1 步。已有 OMP 就沿用它的模型、登录和审批设置。工作台无需另装 Rust、Bun 或 Node.js。请保留 OMP 自己使用的运行环境。
+## 本机直接启动
 
-## 1. 选择启动方式
+1. 完整解压，双击 `omp-workbench-gateway.exe`，等窗口显示 `OMP_WORKBENCH_URL=http://127.0.0.1:41741`。保留该窗口。
+2. 双击 `omp-workbench-board.exe`。关掉看板后 Gateway 仍可收件，再打开看板即可重连。
+3. 需要退出时先等受管工作结束，在 Gateway 窗口按 Ctrl+C。若提示地址被占用，请检查旧 Gateway 是否仍在运行。
 
-先确认旧 Gateway 已退出，默认端口 41741 空闲。若已有在途工作，请先确认工作已经结束。不要同时运行两个 Gateway 操作同一个数据库。
+首次启动会创建 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite` 所在目录和数据库。已有同路径数据库继续使用。默认不启用自动派工，无需安装 OMP。以下步骤只在需要原生会话、自动调研或独立监听器时使用。
+
+### 凭据与隐私
+
+默认端口和默认数据库下，Gateway 自动生成缺失的 `OMP_WORKBENCH_TOKEN`（控制）和 `OMP_WORKBENCH_SOURCE_TOKEN`（收件），保存为当前 Windows 用户环境变量。**同一账号运行的其他程序也能读取这些明文值**。不要分享环境变量清单。已运行的终端可能未刷新环境，默认看板和 Gateway 会在进程缺值时读取用户环境。手动 OMP 请使用新终端，或按下方命令刷新。
+
+进程中显式提供的凭据优先，临时值不会写回用户环境。自定义端口或数据库时请成对提供。已有值无效时会报错，两个值必须不同，分别至少 24 个可打印 ASCII 字符且无空格。需要轮换时，先退出工作台和相关客户端，在 Windows 用户环境变量中移除这两项，再从已刷新环境启动 Gateway。它会重新生成，使用旧凭据的客户端也需重启。
+
+## 1. 可选的原生会话与自动调研
+
+需要窗口定位或自动派工时，在启动 Gateway 前选择下列配置。若已双击启动，请先正常退出 Gateway。在解压目录打开 PowerShell，执行公共准备命令。
 
 ~~~powershell
 $app = (Get-Location).Path
@@ -13,15 +25,10 @@ $extension = (Resolve-Path '.\omp\workbench.ts').Path
 $env:OMP_WORKBENCH_GATEWAY_EXE = $exe
 $state = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OMP-Agent-Workbench'
 New-Item -ItemType Directory -Force $state | Out-Null
-$env:OMP_WORKBENCH_DB = Join-Path $state 'workbench.sqlite'
-$env:OMP_WORKBENCH_PORT = '41741'
-$env:OMP_WORKBENCH_URL = 'http://127.0.0.1:41741'
-$env:OMP_WORKBENCH_TOKEN = [Guid]::NewGuid().ToString('N')
-$sourceToken = [Guid]::NewGuid().ToString('N')
-$env:OMP_WORKBENCH_LAUNCH = Join-Path $state 'b073-manual.json'
+$env:OMP_WORKBENCH_LAUNCH = Join-Path $state 'manual.json'
 ~~~
 
-**只用看板或从 OMP 手动建卡**，执行下面一段，随后跳到第 2 步。此配置只开启窗口定位，来件在看板等待分派。
+**手动建卡和窗口定位**，执行下面一段，随后跳到第 2 步。此配置只开启窗口定位，来件在看板等待分派。
 
 ~~~powershell
 if (!(Test-Path -LiteralPath $env:OMP_WORKBENCH_LAUNCH)) {
@@ -33,7 +40,7 @@ if (!(Test-Path -LiteralPath $env:OMP_WORKBENCH_LAUNCH)) {
 **自动派工**，改为执行下面一段。选择可信项目目录和已安装的 OMP。默认沿用 OMP 的模型，也可在 configure 命令末尾追加模型 ID。此示例只允许调研，启用后会处理队列中符合条件的委托并可能产生模型费用。
 
 ~~~powershell
-$env:OMP_WORKBENCH_LAUNCH = Join-Path $state 'b073-research.json'
+$env:OMP_WORKBENCH_LAUNCH = Join-Path $state 'research.json'
 if (!(Test-Path -LiteralPath $env:OMP_WORKBENCH_LAUNCH)) {
     $project = (Resolve-Path -LiteralPath (Read-Host 'Local project directory') -ErrorAction Stop).Path
     $omp = Get-Command omp -CommandType Application -ErrorAction Stop |
@@ -50,21 +57,28 @@ Get-Content -LiteralPath $env:OMP_WORKBENCH_LAUNCH -Encoding UTF8
 
 支持绝对路径的 omp.exe 和标准 npm omp.cmd。若 OMP 没在 PATH 中，可把上面的 $omp 设为已知入口的绝对路径。配置工具从 npm 安装中识别 OMP 使用的运行时和入口，不执行任意 shell 包装器。
 
-## 2. 启动 Gateway 和看板
+## 2. 使用所选配置启动
 
 ~~~powershell
-$env:OMP_WORKBENCH_SOURCE_TOKEN = $sourceToken
-try {
-    $gateway = Start-Process -FilePath $exe -WorkingDirectory $app -WindowStyle Hidden -PassThru
-} finally {
-    Remove-Item Env:OMP_WORKBENCH_SOURCE_TOKEN
+$gateway = Start-Process -FilePath $exe -WorkingDirectory $app -PassThru
+~~~
+
+等 Gateway 窗口显示监听地址，再回到原 PowerShell 窗口执行以下命令。它们只刷新当前会话，不会显示凭据。
+
+~~~powershell
+if (!$env:OMP_WORKBENCH_TOKEN) {
+    $env:OMP_WORKBENCH_TOKEN = [Environment]::GetEnvironmentVariable('OMP_WORKBENCH_TOKEN', 'User')
 }
-Start-Sleep -Milliseconds 750
-if ($gateway.HasExited) { throw 'Check the port, database and launch configuration' }
+$sourceToken = $env:OMP_WORKBENCH_SOURCE_TOKEN
+if (!$sourceToken) {
+    $sourceToken = [Environment]::GetEnvironmentVariable('OMP_WORKBENCH_SOURCE_TOKEN', 'User')
+}
+$env:OMP_WORKBENCH_URL = 'http://127.0.0.1:41741'
+Remove-Item Env:OMP_WORKBENCH_SOURCE_TOKEN -ErrorAction SilentlyContinue
 Start-Process -FilePath (Join-Path $app 'omp-workbench-board.exe') -WorkingDirectory $app
 ~~~
 
-看板显示已连接后可关窗，Gateway 会继续运行。保留这个 PowerShell 窗口，重新打开看板只需执行最后一行。Windows 通知默认开启，可在启动 Gateway 前设置 `$env:OMP_WORKBENCH_NOTIFICATIONS = 'off'`。如需退出，先确认所有受管工作已结束，再在原窗口执行 `Stop-Process -InputObject $gateway`。
+保留这个 PowerShell 窗口，重新打开看板只需执行最后一行。Windows 通知默认开启，启动 Gateway 前可设置 `$env:OMP_WORKBENCH_NOTIFICATIONS = 'off'`。
 
 ## 3. 接入已有 OMP
 

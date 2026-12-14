@@ -27,6 +27,10 @@
 - 独立监听器投递、重复去重、受管调研、原生审批和停令已复验。[官方独立版 19.2.1 已通过联测](releases/mvp.md#独立版-omp-联测)，真实模型服务仍需对应环境验证。
 - [README](../README.md) 与 [QUICKSTART](releases/QUICKSTART.md) 已区分已有安装和首次使用。
 
+### B074 本机首次启动自动配置
+
+**v0.1.2-preview 本机已验。** 默认 Gateway 直接启动，缺失的控制和来源凭据自动生成并保存到 Windows 用户环境。看板即使在没有继承凭据的旧终端中启动也可连接。见 [D39](architecture.md#d39-windows-本机凭据) 和[复验记录](releases/mvp.md#b074-本机启动)。
+
 ## 相关验证项
 
 | 编号 | 优先级 | 状态 | 需求 | 验收条件 |

@@ -68,7 +68,7 @@ export default function workbench(pi: ExtensionAPI) {
   const childId = process.env.OMP_WORKBENCH_CHILD_ID;
   const implementation = Boolean(managed && !childId && process.env.OMP_WORKBENCH_SCOPE === "implement");
   const token = managed || process.env.OMP_WORKBENCH_TOKEN;
-  const configuredUrl = process.env.OMP_WORKBENCH_URL;
+  const configuredUrl = process.env.OMP_WORKBENCH_URL ?? (managed ? undefined : "http://127.0.0.1:41741");
   const ticket = process.env.OMP_WORKBENCH_TICKET;
   const instanceId = randomUUID();
   const activationKey = randomUUID();

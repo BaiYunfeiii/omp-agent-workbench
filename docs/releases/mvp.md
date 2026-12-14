@@ -78,3 +78,13 @@ python -m pip install --target .runtime/standalone-python pywinpty==3.0.3 psutil
 $env:PYTHONPATH = (Resolve-Path .runtime/standalone-python).Path
 python -B tests/standalone_omp.py $omp $zip
 ~~~
+
+## B074 本机启动
+
+2026-12-14 · Windows x64 · v0.1.2-preview。默认启动见 [QUICKSTART](QUICKSTART.md)。
+
+- 独立临时 LOCALAPPDATA 下不设置工作台变量启动，在当前 Windows 用户环境中生成两枚不同的凭据。退出后从未继承这两项的进程重启，核对两值未变化、数据库自动创建、收件同号重投返回原回执。控制凭据可读快照，来源凭据不能读快照。
+- GPUI 在私有桌面从无工作台地址和凭据的进程启动，读取用户控制凭据连接默认地址的测试 Gateway。用合成工单验证查看详情、定位问题、关窗重开、停止和确认。
+- Gateway 单元测试通过 36 项，另有两个子进程夹具按设计忽略。新增用例覆盖补缺、保留进程覆盖、重复及非法值、读取或写入失败。看板 5 项通过。Gateway 黑盒、委托与四卡验收合计 17 项通过，未提供早期无版本迁移二进制的用例跳过。
+
+复验首次生成会修改当前用户环境，建议在独立 Windows 测试账号执行。现有账号不要清空有效凭据来模拟首次使用。测试无需记录凭据内容。
