@@ -1,4 +1,4 @@
-# OMP Agent 工作台 · Windows x64 · B073 试用包
+# OMP Agent 工作台 · Windows x64 · v0.1.1
 
 完整解压，在解压目录打开 PowerShell。只看卡片或本机收件可直接做第 1 步。已有 OMP 就沿用它的模型、登录和审批设置。工作台无需另装 Rust、Bun 或 Node.js。请保留 OMP 自己使用的运行环境。
 

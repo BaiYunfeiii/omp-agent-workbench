@@ -20,7 +20,7 @@
 
 ### B073 复用已配置的 OMP，免装独立 Bun
 
-**B073 试用包已通过本机验收。** 已配置 OMP 的用户可以直接接入，无需为工作台单独安装 Bun、Rust 或第二套 OMP。见 [D38](architecture.md#d38-复用已有-omp) 和 [Windows 复验记录](releases/mvp.md#b073-预编译包)。
+**v0.1.1 已通过本机验收。** 已配置 OMP 的用户可以直接接入，无需为工作台单独安装 Bun、Rust 或第二套 OMP。见 [D38](architecture.md#d38-复用已有-omp) 和 [Windows 复验记录](releases/mvp.md#b073-预编译包)。
 
 - 配置工具沿用现有 OMP，用户无需填写 Bun 或内部 CLI 文件路径。
 - 原生 OMP 新建、关联和答复，GPUI 点击核对到正确的问题和会话，无法前置时提示手动切换。

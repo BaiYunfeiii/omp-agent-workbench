@@ -6,7 +6,7 @@
 
 ## 使用 Windows x64 预编译包
 
-**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** B073 试用包只需完整解压，用 PowerShell 打开解压目录，按 [QUICKSTART](docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。请保留 OMP 自身的运行依赖。
+**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** 下载 [v0.1.1 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.1/omp-agent-workbench-v0.1.1-windows-x64.zip) 并完整解压，用 PowerShell 打开解压目录，按 [QUICKSTART](docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。请保留 OMP 自身的运行依赖。
 
 | 想做什么 | 需要准备什么 |
 | --- | --- |
@@ -15,7 +15,7 @@
 | 自动派工 | 第 1 步选择调研模式，指定可信项目。配置工具识别 `omp.exe` 或标准 npm `omp.cmd`，默认使用 OMP 已配置的模型。 |
 | 从其他本机程序投递 | 第 4 步启动独立监听器，给客户端单独的监听器凭据。 |
 
-首次使用 OMP 请先安装并确认能正常对话。若下载的是 [GitHub Releases](https://github.com/BaiYunfeiii/omp-agent-workbench/releases) 中的 v0.1.0，请按旧包自带的说明操作。B073 新增的 `configure` 和 `listener` 命令仅适用于新版 Gateway。
+首次使用 OMP 请先安装并确认能正常对话。若下载的是 [GitHub Releases](https://github.com/BaiYunfeiii/omp-agent-workbench/releases) 中的 v0.1.0，请按旧包自带的说明操作。v0.1.1 新增的 `configure` 和 `listener` 命令仅适用于新版 Gateway。
 
 ## 从这里开始
 
