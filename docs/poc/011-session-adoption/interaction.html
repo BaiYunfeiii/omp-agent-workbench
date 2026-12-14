@@ -60,7 +60,26 @@ body:has(dialog[open]){overflow:hidden}
 label{display:block;font-weight:600;margin-top:19px;margin-bottom:7px}
 label .muted{font-weight:400;font-size:13px}
 input,textarea{display:block;background:white;border:1px solid #c6d6dd;padding:11px 13px;border-radius:9px;width:100%}
-input{font-family:Consolas,"Microsoft YaHei UI",monospace;font-size:14px}
+#picker{position:relative}
+#sid{padding-right:70px;font-family:inherit;text-overflow:ellipsis}
+#sid::placeholder{color:var(--ink)}
+#toggle,#clear{position:absolute;right:4px;top:50%;transform:translateY(-50%);color:var(--muted);width:32px;height:34px;border-radius:6px}
+#clear{right:36px;font-size:18px}
+#toggle:hover,#clear:hover{color:var(--deep);background:var(--paper)}
+#toggle::before{content:"";display:block;width:8px;height:8px;border-bottom:2px solid;border-right:2px solid;transform:rotate(45deg);margin:0 auto 4px}
+#sid[aria-expanded=true]~#toggle::before{transform:rotate(225deg);margin:4px auto 0}
+#choices{position:fixed;z-index:2;background:white;overflow-y:auto;overscroll-behavior:contain;box-shadow:0 7px 22px #122f3a23;border:1px solid #cedce1;border-radius:10px;padding:4px;scrollbar-width:thin}
+#choices [role=option]{padding:9px 11px;display:flex;align-items:center;gap:8px;cursor:pointer;border-radius:7px;color:var(--ink)}
+#choices [aria-selected=true]{color:var(--teal);background:#edf8f4}
+#choices [role=option]:not([aria-disabled=true]):hover,#choices .active{background:#e7f1fb}
+#choices .active{outline:1px solid #589b92;outline-offset:-1px}
+#choices [aria-disabled=true]{color:#687881;cursor:not-allowed;background:#f6f8fa}
+#choices strong,#choices small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#choices .description{flex:1;min-width:0}
+#choices .empty{padding:13px;text-align:center;color:var(--muted)}
+#choices .selected{font-size:15px;color:var(--teal)}
+#choices .side{text-align:right;flex-shrink:0;font-variant-numeric:tabular-nums}
+@media(max-width:460px){#choices [role=option]{padding:8px;gap:5px}#choices strong{font-size:13px}#choices .pill{padding-inline:4px}}
 textarea{resize:vertical;line-height:1.65;min-height:100px}
 input::placeholder,textarea::placeholder{font:14px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;color:#6b7d85}
 input:focus,textarea:focus{outline:0;border-color:var(--teal);box-shadow:0 0 0 3px #0a625915}
@@ -120,7 +139,7 @@ input[aria-invalid=true]{border-color:#bb6b28}
   <div class="tags"><span class="pill lilac">钱包</span><small>3 个会话</small></div></article>
  </section>
 </div>
-<p class="foot small">离线设计稿 · 点「＋ 新建任务」试填。表单内提供虚构的会话 ID，刷新即可复原。</p>
+<p class="foot small">离线设计稿 · 点「＋ 新建任务」试填。下拉列表只展示虚构会话，刷新即可复原。</p>
 </main>
 </div>
 
@@ -130,20 +149,22 @@ input[aria-invalid=true]{border-color:#bb6b28}
    <div class="row"><h2 id="form-title">新建任务</h2><button type="button" id="cancel" aria-label="关闭">×</button></div>
    <label for="request">想让 Agent 做什么？</label>
    <textarea id="request" autofocus rows="4" placeholder="说说你想要的结果，或者接下来的工作…" required></textarea>
-   <label for="sid">已有 Session ID <span class="muted">（选填）</span></label>
-   <input id="sid" type="text" spellcheck="false" placeholder="留空新开会话，或粘贴已退出会话的完整 ID" aria-describedby="target">
+   <label for="sid">已有会话 <span class="muted">（选填）</span></label>
+   <div id="picker">
+    <input id="sid" type="text" spellcheck="false" autocomplete="off" role="combobox" placeholder="新开会话" aria-controls="choices" aria-expanded="false" aria-autocomplete="list" aria-describedby="target">
+    <button type="button" id="clear" aria-label="清空已有会话" hidden>×</button>
+    <button type="button" id="toggle" aria-label="展开或收起已有会话" tabindex="-1"></button>
+    <div id="choices" role="listbox" aria-label="最近的 OMP 会话" hidden></div>
+   </div>
    <div id="target" class="muted" role="status">商城 · 新建工单，独立分派</div>
    <div class="actions">
     <small>Ctrl + Enter 提交</small>
     <button class="btn primary" id="send" type="submit" disabled>提交任务</button>
    </div>
   </div>
-  <div class="examples" aria-label="仅用于演示">
-   <small>试填示例</small>
-   <button type="button" data-sample="fresh">不填 ID</button>
-   <button type="button" data-sample="linked">有原单</button>
-   <button type="button" data-sample="unlinked">无原单</button>
-   <button type="button" data-sample="busy">仍在使用</button>
+  <div class="examples" id="sessions" aria-label="仅用于演示">
+   <small>离线稿 · 仅显示虚构会话</small>
+   <button type="button" id="example">试填并查看下拉列表</button>
   </div>
  </form>
 </dialog>
@@ -153,46 +174,153 @@ input[aria-invalid=true]{border-color:#bb6b28}
  const get = id => document.getElementById(id);
  const dialog = get("new"), form = get("commission"), request = get("request");
  const sid = get("sid"), target = get("target"), send = get("send");
- const samples = {
-  fresh: { id:"", text:"排查退款通知重复发送的原因。把修复建议写进 docs/refund.md，等我确认再改代码。" },
-  linked: { id:"70f3fc3d-208a-4e0d-87af-b0a9a37c7cf2", title:"订单取消时限", ticket:1042,
-    text:"按刚才定的规则，列出新旧订单的边界用例。先不改代码。" },
-  unlinked: { id:"aea2b064-59fc-4354-85ab-a3ae7b902bd1", title:"会员积分抵扣",
-    text:"接着刚才的讨论，把抵扣规则整理成一页说明。" },
-  busy: { id:"84afa8e4-a9b0-4341-91e2-ebaff41a482f", busy:true, text:"继续核对入金记录。" }
- };
- let nextTicket = 1043;
+ // In-memory examples only. The live design obtains metadata from OMP.
+ const samples = [
+  { id:"", title:"新开会话" },
+  { id:"70f3fc3d-208a-4e0d-87af-b0a9a37c7cf2", title:"订单取消时限", ticket:1042, dir:"商城 / shop", time:"12-14 15:26" },
+  { id:"aea2b064-59fc-4354-85ab-a3ae7b902bd1", title:"会员积分抵扣", dir:"商城 / shop", time:"12-14 14:08" },
+  { id:"2107baa3-6160-43f0-84ed-bb44a91e3440", dir:"商城 / checkout / tree", time:"12-14 11:35" },
+  { id:"84afa8e4-a9b0-4341-91e2-ebaff41a482f", title:"退款通知去重", dir:"商城 / shop", time:"12-14 10:03", busy:true },
+  { id:"55f4793f-27b4-43e5-889c-654d8aa18970", dir:"商城 / billing / tree", time:"12-13 17:54" }
+ ];
+ const list = get("choices"), picker = get("picker"), fresh = samples[0];
+ const nameOf = item => item.title || "未命名会话";
+ const shortId = item => "…" + item.id.slice(-6);
+ const caption = item => item.id ? nameOf(item) + "  " + shortId(item) : "";
+ const unavailable = item => item.busy || item.queued;
+ let nextTicket = 1043, selected = fresh, active = -1, options = [];
+
  function preview(){
-  const id = sid.value.trim();
-  const item = Object.values(samples).find(sample => sample.id === id);
-  const error = !item ? "未找到这个 ID。离线稿仅识别下方示例。" :
-      item.busy ? "原会话仍在使用，请先保存并正常退出 OMP。" :
-      item.queued ? "工单 #" + item.ticket + " 已受理，正在等待接续。" : "";
-  target.className = error ? "amber" : id ? "green" : "muted";
-  target.textContent = error || (id ? "商城 · " + item.title + " · " +
+  const item = selected;
+  const error = !item ? "请选择匹配的会话，或清空后新开。" :
+    item.busy ? "原会话仍在使用，请先保存并正常退出 OMP。" :
+    item.queued ? "工单 #" + item.ticket + " 已受理，正在等待接续。" : "";
+  target.className = error ? "amber" : item.id ? "green" : "muted";
+  target.textContent = error || (item.id ? item.dir + " · " +
    (item.ticket ? "沿用工单 #" + item.ticket : "将新建工单") : "商城 · 新建工单，独立分派");
-  sid.setAttribute("aria-invalid", String(!!error));
+  sid.setAttribute("aria-invalid", String(!!error && list.hidden));
+  get("clear").hidden = !sid.value;
   send.disabled = !!error || !request.value.trim();
   return item;
  }
- function openDraft(){
+ function positionList(){
+  if (list.hidden) return;
+  const box = sid.getBoundingClientRect();
+  const below = innerHeight - box.bottom - 13, above = box.top - 13;
+  const up = below < 226 && above > below;
+  list.style.width = box.width + "px";
+  list.style.left = box.left + "px";
+  list.style.maxHeight = Math.max(90,Math.min(322,up?above:below)) + "px";
+  list.style.top = (up ? box.top - list.offsetHeight - 5 : box.bottom + 5) + "px";
+ }
+ function closeList(){
+  list.hidden = true;
+  sid.setAttribute("aria-expanded","false");
+  sid.removeAttribute("aria-activedescendant");
+  sid.placeholder = "新开会话";
+  active = -1;
   preview();
-  if (!dialog.open) dialog.showModal();
-  request.focus();
  }
- get("open").onclick = openDraft;
+ function choose(item){
+  if(!item || unavailable(item)) return;
+  selected = item;
+  sid.value = caption(item);
+  closeList();
+  sid.focus({preventScroll:true});
+  sid.select();
+ }
+ function line(tag,text,cls=""){
+  const el = document.createElement(tag);
+  el.className = cls; el.textContent = text;
+  return el;
+ }
+ function highlight(n){
+  list.querySelector(".active")?.classList.remove("active");
+  active = n;
+  const row = list.children[n];
+  if(!row) { sid.removeAttribute("aria-activedescendant"); return; }
+  row.classList.add("active");
+  sid.setAttribute("aria-activedescendant",row.id);
+  row.scrollIntoView({block:"nearest"});
+ }
+ function showList(){
+  const query = selected ? "" : sid.value.trim().toLowerCase();
+  options = samples.filter(s => !query || s.id && [nameOf(s),s.dir,s.id].some(v=>v.toLowerCase().includes(query)));
+  list.replaceChildren();
+  options.forEach((item,i)=>{
+   const row = line("div","");
+   row.setAttribute("role","option");row.id="choice-"+i;
+   row.setAttribute("aria-selected",String(item===selected));
+   row.setAttribute("aria-disabled",String(!!unavailable(item)));
+   const desc = line("div","","description");
+   desc.append(line("strong", nameOf(item)));
+   if(item.id) desc.append(line("small",item.dir+" · "+shortId(item)));
+   row.append(desc);
+   if(item.id){
+    const side = line("div","","side");
+    const badge = item.busy ? "使用中" : item.queued ? "已受理" : item.ticket ? "原单 #"+item.ticket : "新建工单";
+    side.append(line("span",badge,"pill "+(unavailable(item)?"gold":item.ticket?"mint":"")),line("small",item.time));
+    row.append(side);
+   }
+   if(item===selected) row.append(line("span","✓","selected"));
+   row.onclick=()=>choose(item);
+   list.append(row);
+  });
+  if(!options.length) list.append(line("div","没有匹配的会话，请换个关键词。","empty"));
+  list.hidden = false;list.scrollTop=0;
+  sid.placeholder = "搜索标题、目录或 ID";
+  sid.setAttribute("aria-expanded","true");
+  positionList();
+  highlight(query ? options.findIndex(s=>!unavailable(s)) : -1);
+  preview();
+ }
+ get("open").onclick = () => { dialog.showModal();request.focus();preview(); };
  get("cancel").onclick = () => dialog.close();
- for(const button of form.querySelectorAll("[data-sample]")){
-  button.onclick = () => {
-   const item = samples[button.dataset.sample];
-   request.value = item.text;
-   sid.value = item.id;
-   preview();
-  };
- }
- form.oninput = preview;
+ dialog.addEventListener("close",closeList);
+ get("example").onclick = () => {
+  if(!request.value.trim()) request.value="按刚才定的规则，列出新旧订单的边界用例。先不改代码。";
+  sid.focus();sid.select();showList();
+ };
+ get("toggle").onclick = () => {
+  const expand = list.hidden;
+  sid.focus();sid.select();
+  if(expand)showList();else closeList();
+ };
+ get("clear").onclick=()=>choose(fresh);
+ sid.onclick=()=>{if(selected) sid.select();showList();};
+ sid.oninput=()=>{
+  const query = sid.value.trim().toLowerCase();
+  selected = query ? null : fresh;
+  const exact = samples.find(item=>query && item.id===query);
+  if(exact && !unavailable(exact))choose(exact);
+  else showList();
+ };
+ picker.addEventListener("focusout",e=>{if(!picker.contains(e.relatedTarget))closeList();});
+ list.addEventListener("mousedown",e=>e.preventDefault());
+ dialog.addEventListener("pointerdown",e=>{if(!picker.contains(e.target))closeList();});
+ dialog.addEventListener("scroll",positionList);
+ window.addEventListener("resize",positionList);
+ request.oninput=preview;
  form.onkeydown = e => {
-  if(e.ctrlKey && e.key === "Enter" && !e.isComposing && !e.repeat){
+  if(e.isComposing || e.keyCode===229) return;
+  if(!list.hidden && e.key==="Escape"){e.preventDefault();closeList();return;}
+  if(e.target===sid && !e.ctrlKey){
+   if(e.key==="ArrowDown" || e.key==="ArrowUp"){
+    e.preventDefault();
+    if(list.hidden)showList();
+    const step=e.key==="ArrowDown"?1:-1;
+    let i = active < 0 && step<0 ? options.length : active;
+    do{ i+=step; }while(options[i] && unavailable(options[i]));
+    if(options[i])highlight(i);
+    return;
+   }
+   if(e.key==="Enter"){
+    e.preventDefault();
+    if(list.hidden)showList();else if(active>=0)choose(options[active]);
+    return;
+   }
+  }
+  if(e.ctrlKey && e.key==="Enter" && !e.repeat){
    e.preventDefault();
    if(!send.disabled) form.requestSubmit();
   }
@@ -205,8 +333,8 @@ input[aria-invalid=true]{border-color:#bb6b28}
   const reused = !!item.ticket, number = item.ticket || nextTicket++;
   const text = request.value.trim();
   const first = text.split(/[。！？\r\n]/u,1)[0].trim() || text;
-  const title = item.title || first;
-  const summary = item.title ? text : text.slice(first.length).replace(/^[。！？\s]+/u, "");
+  const title = item.title && item.id ? item.title : first;
+  const summary = item.id && item.title ? text : text.slice(first.length).replace(/^[。！？\s]+/u, "");
   let card = get("ticket-" + number);
   if(!card) {
    card = get("ticket-1042").cloneNode(true);
@@ -217,21 +345,28 @@ input[aria-invalid=true]{border-color:#bb6b28}
    get("total").textContent = get("working").querySelectorAll(".card").length;
   }
   if(item.id){ item.ticket = number; item.queued = true; }
-  const state = item.id ? "等待接续 …" + item.id.slice(-4).toUpperCase() : "等待分派";
+  const state = item.id ? "等待接续 " + shortId(item) : "等待分派";
   card.title = text;
-  card.querySelector("p").textContent = summary || "将由工作台安排独立会话";
+  card.querySelector("p").textContent = summary || (item.id ? item.dir + " · 将在原会话中继续" : "将由工作台安排独立会话");
   card.querySelector(".tags small").textContent = state;
   card.querySelector(".pill").textContent = "#" + number;
   document.querySelectorAll(".latest").forEach(el => el.classList.remove("latest"));
   card.classList.add("latest");
   get("notice").textContent = "已受理　·　" + (reused ? "沿用工单 #" : "新建工单 #") + number + "　·　" + state;
   get("notice").hidden = false;
+  selected=fresh;
   form.reset();
   dialog.close();
   get("notice").focus();
   card.scrollIntoView({block:"nearest"});
  };
- if (location.hash === "#new") openDraft();
+ function showExampleLink(){
+  if (location.hash !== "#new" && location.hash !== "#sessions") return;
+  if (!dialog.open) get("open").click();
+  if (location.hash === "#sessions") get("example").click();
+ }
+ window.addEventListener("hashchange",showExampleLink);
+ showExampleLink();
 </script>
 </body>
 </html>
