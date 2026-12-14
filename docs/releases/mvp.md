@@ -31,3 +31,25 @@
 完成标准采用已确认的隔离本机试点。需要写入真实项目、部署或外发时，由实际委托和对应项目约定授权。
 
 在本次 Windows 构建上通过了 Gateway Rust 32 项、GPUI Rust 5 项和产品黑盒 35 项。产品黑盒包含真实 Chrome 的六项电子钱包用例。另跑真实原生 OMP 的未关联入口、主目录和 worktree、分叉证据、断线补报、同单并行、单名额接力和受管进程树恢复。允许显示一次本机验收通知时，可执行 `python -B tests/windows_notification_smoke.py gateway/target/debug/omp-workbench-gateway.exe --send-interactive`。
+
+## B073 预编译包
+
+2026-12-14，Windows x64，本机 B073 试用构建。Gateway 使用 Rust 1.100.1、静态 CRT，沿用 v0.1.0 的 GPUI 看板。按 [QUICKSTART](QUICKSTART.md) 选择手动或自动模式。旧版脚本路径需要重新生成，原有自定义 JSON Router 仍可用。
+
+- 在含中文和空格的解压路径，用标准 npm 安装的 OMP 19.2.1 和同安装目录内的 Bun 1.4.4，移除 PATH 中的 Bun。配置命令只接收项目、OMP 入口和测试模型 ID。真实 OMP 加载包内扩展，独立监听器同号重投只产生一次调研，项目 Harness 变化后改判澄清。验证同目录双会话建卡、关联、移交、旧版本拒绝、讨论答复和原生 ask。
+- GPUI 私有桌面联测点击到正确的 ConPTY 会话、问题和版本，界面提示手动切回。受管控制台曾观察到成功前置，也观察到未能确认的回退。系统不保证每次都能抢到前台。
+- 独立联测验证审批占位、停令后退出才派下一单、受管进程树重启不重放、主目录与关联工作树隔离。用原 v0.1.0 Gateway 创建临时数据库，换用 B073 重投相同请求返回原回执。
+- 使用隔离的本机模型响应，未调用个人模型。手动 TUI 由夹具直接启动，未验证移除 OMP 自身运行依赖后 npm 包装器能否启动。独立 exe 入口只验证配置生成，未用独立发行版完成真实会话。未复跑早于版本化迁移的旧二进制用例。
+
+复验需要开发测试夹具的 npm 模块。将 $package 设为解压目录的绝对路径，在仓库根目录另开 PowerShell，先从本次进程的 PATH 中移除 Bun，再运行以下命令。测试宿主显式调用夹具运行时。
+
+~~~powershell
+$modules = (Resolve-Path .runtime/node_modules).Path
+$testHost = Join-Path $modules 'bun/bin/bun.exe'
+$gateway = Join-Path $package 'omp-workbench-gateway.exe'
+& $testHost tests/omp-integrated.mjs $modules "--package=$package"
+& $testHost tests/omp-approval-stop.mjs $modules "--gateway=$gateway"
+& $testHost tests/omp-integrated.mjs $modules "--gateway=$gateway" --restart-owned
+python tests/commission_e2e.py $gateway
+python tests/board_window_smoke.py --gateway $gateway --board (Join-Path $package 'omp-workbench-board.exe') --native
+~~~

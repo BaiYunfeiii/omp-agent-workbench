@@ -6,8 +6,10 @@ import { join, resolve } from "node:path";
 import { withTerminals } from "../experiments/terminal/fixture.mjs";
 
 const repo = resolve(import.meta.dir, "..");
+const packageArg = process.argv.find(arg => arg.startsWith("--package="));
+const unpacked = packageArg && resolve(packageArg.slice("--package=".length));
 const gatewayArg = process.argv.find(argument => argument.startsWith("--gateway="));
-const binary = gatewayArg
+const binary = unpacked ? join(unpacked, "omp-workbench-gateway.exe") : gatewayArg
   ? resolve(repo, gatewayArg.slice("--gateway=".length))
   : join(repo, "gateway", "target", "debug", "omp-workbench-gateway.exe");
 const boardArg = process.argv.find(argument => argument.startsWith("--board-fixture="));
@@ -20,7 +22,7 @@ const nativeChild = nativeParallel || process.argv.includes("--native-child");
 const verifyNative = nativeChild || process.argv.includes("--verify-native");
 const restartOwned = process.argv.includes("--restart-owned");
 assert.ok(!restartOwned || !(boardFixture || restartManual || dispatchOwner || decisionOwner || verifyNative || process.argv.includes("--manual-only")));
-const extension = join(repo, "omp", "workbench.ts");
+const extension = join(unpacked ?? repo, "omp", "workbench.ts");
 const control = "fixture-control-token-2026-only";
 const source = "fixture-ingress-token-2026-only";
 const modelEvidence = [];
@@ -139,36 +141,23 @@ await withTerminals(import.meta.path, root => {
   mkdirSync(cwd);
   writeFileSync(harness, "# Fixture Router Harness\nROUTER-HARNESS-RESEARCH\n");
   const cli = join(resolve(process.argv[2]), "@oh-my-pi", "pi-coding-agent", "dist", "cli.js");
-  const routerEnv = { OMP_ROUTER_BUN: process.execPath, OMP_ROUTER_CLI: cli, OMP_ROUTER_MODEL: "fixture/unused" };
-  const router = Bun.spawn([process.execPath, join(repo, "omp", "router.mjs")], { cwd, env: { ...process.env,
-    ...routerEnv }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  const probeScope = verifyNative ? "implement" : "research";
-  router.stdin.write(JSON.stringify({ ticketId: "fixture-router-probe", scope: probeScope, text: "synthetic" }));
-  router.stdin.end();
-  const [routerStatus, routerOutput, routerError] = await Promise.all([
-    router.exited, new Response(router.stdout).text(), new Response(router.stderr).text(),
-  ]);
-  assert.equal(routerStatus, 0, `native Router diagnostic: ${routerError}`);
-  assert.equal(JSON.parse(routerOutput).action, probeScope);
-  modelEvidence.length = 0;
-  const activation = [process.execPath];
+  process.env.OMP_WORKBENCH_GATEWAY_EXE = binary;
+  const activation = [binary, "activate"];
   if (boardFixture) {
     const observation = join(root, "observe-activation.ts");
     writeFileSync(observation, `
       import { appendFileSync } from "node:fs";
-      const send = globalThis.fetch;
-      globalThis.fetch = async (url, request) => {
-        const response = await send(url, request);
-        const { ticketId, sessionId, questionId, version } = JSON.parse(request.body);
-        const { status, reason } = await response.clone().json();
-        appendFileSync(${JSON.stringify(join(boardFixture, "activation.jsonl"))},
-          JSON.stringify({ ticketId, sessionId, questionId, version, status, reason }) + "\\n");
-        return response;
-      };
+      const input = await Bun.stdin.text();
+      const { ticketId, sessionId, questionId, version } = JSON.parse(input);
+      const child = Bun.spawnSync([process.env.OMP_WORKBENCH_GATEWAY_EXE, "activate"],
+        { stdin: Buffer.from(input), stdout: "pipe" });
+      const { status, reason } = JSON.parse(child.stdout.toString());
+      appendFileSync(${JSON.stringify(join(boardFixture, "activation.jsonl"))},
+        JSON.stringify({ ticketId, sessionId, questionId, version, status, reason }) + "\\n");
+      console.log(child.stdout.toString());
     `);
-    activation.push("--preload", observation);
+    activation.splice(0, 2, process.execPath, observation);
   }
-  activation.push(join(repo, "omp", "activate.mjs"));
   const launch = join(root, "launch.json");
   const verifier = join(root, "verify-native.mjs");
   const childCwd = join(root, "wallet-child");
@@ -188,8 +177,19 @@ await withTerminals(import.meta.path, root => {
       ] }));
     `);
   }
-  writeFileSync(launch, JSON.stringify({
-    cwd, router: [process.execPath, join(repo, "omp", "router.mjs")],
+  if (unpacked) {
+    assert.ok(!verifyNative && !boardFixture && !restartOwned);
+    assert.equal(Bun.which("bun"), null, "remove standalone Bun from PATH for this test");
+    const shim = join(resolve(process.argv[2]), ".bin", "omp.cmd");
+    const setup = Bun.spawnSync([binary, "configure", launch, cwd, shim, "fixture/unused"]);
+    assert.equal(setup.exitCode, 0, setup.stderr.toString());
+    const generated = await Bun.file(launch).json();
+    assert.deepEqual(generated.activation, [binary, "activate"]);
+    assert.equal(generated.worker.at(-1), extension);
+    assert.ok(!generated.worker.includes("--approval-mode"));
+    assert.equal(Bun.spawnSync([binary, "configure", launch, cwd]).success, false);
+  } else writeFileSync(launch, JSON.stringify({
+    cwd, ompRouter: [process.execPath, cli, "--model", "fixture/unused"],
     worker: [process.execPath, "--preload", join(root, "offline.ts"), cli, "--model", "fixture/unused",
       "--tools", "ask,workbench_report", "--no-lsp",
       ...(restartOwned ? ["--extension", join(root, "observe.ts")] : []), "--extension", extension],
@@ -207,10 +207,9 @@ await withTerminals(import.meta.path, root => {
     OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: port,
     OMP_WORKBENCH_LIMIT: nativeParallel ? "2" : "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
     OMP_WORKBENCH_NOTIFICATIONS: "off",
-    ...routerEnv,
   }, stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   let gateway = startGateway();
-  let receive, first;
+  let receive, first, listener;
   try {
     const address = await gatewayAddress(gateway);
     receive = async (path, body, token = control) => {
@@ -293,10 +292,25 @@ await withTerminals(import.meta.path, root => {
     }
     if (!boardFixture && !restartManual && !process.argv.includes("--manual-only")) {
       const ingress = { eventId: "fixture-router-01", kind: "request", text: "调研合成订单取消期限", tags: ["合成"] };
-      const accepted = await receive("/v2/inbox", ingress, source);
+      let deliver = () => receive("/v2/inbox", ingress, source);
+      if (unpacked) {
+        const key = "fixture-listener-token-2026-only";
+        listener = Bun.spawn([binary, "listener"], { env: { ...process.env,
+          OMP_WORKBENCH_URL: address, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_LISTENER_TOKEN: key,
+        }, stdout: "pipe", stderr: "inherit" });
+        const line = await listener.stdout.getReader().read();
+        const origin = new TextDecoder().decode(line.value).trim().match(/^OMP_WORKBENCH_LISTENER_URL=(http:\/\/127\.0\.0\.1:\d+)$/)?.[1];
+        assert.ok(origin);
+        deliver = async () => {
+          const result = await fetch(origin + "/events", { method: "POST", body: JSON.stringify(ingress),
+            headers: { authorization: "Bearer " + key, "content-type": "application/json" } });
+          return { status: result.status, body: await result.json() };
+        };
+      }
+      const accepted = await deliver();
       assert.equal(accepted.status, 202);
       first = accepted.body.ticketId;
-      const duplicated = await receive("/v2/inbox", ingress, source);
+      const duplicated = await deliver();
       assert.equal(duplicated.status, 200);
       assert.equal(duplicated.body.ticketId, first);
       const workerTicket = await until(async () => (await snapshot()).tickets.find(item => item.id === first &&
@@ -462,6 +476,7 @@ await withTerminals(import.meta.path, root => {
     await Bun.sleep(350);
     gateway.kill();
     await gateway.exited;
+    if (listener) { listener.kill(); await listener.exited; }
     ownedMonitor?.close();
   }
 }).catch(error => {

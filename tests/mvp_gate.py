@@ -11,7 +11,7 @@ import time
 import unittest
 from uuid import uuid4
 
-from commission_e2e import CommissionE2E, local_listener
+from commission_e2e import local_listener
 from gateway_e2e import GatewayE2E, record, request
 from verification_e2e import basis, wait_for_release
 
@@ -66,7 +66,6 @@ def run_child(directory, mode):
 
 
 class MvpGate(GatewayE2E):
-    bun = CommissionE2E.bun
 
     def launch_config(self):
         def program(mode):
@@ -185,7 +184,7 @@ class MvpGate(GatewayE2E):
         match = basis(1)
         event = {name: match[name] for name in ("integration", "environment", "deployment")}
         payload = {**event, "kind": "deployment", "eventId": "mixed-current-deployment", "ticketId": deployment}
-        with local_listener(self, self.bun) as (listener, token):
+        with local_listener(self) as (listener, token):
             ready = request(listener, "/events", token, payload)
             self.assertEqual((ready.status, ready.body["state"]), (202, "verification_ready"))
             repeated = request(listener, "/events", token, payload)
@@ -208,9 +207,7 @@ if __name__ == "__main__":
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("gateway", type=Path)
-        parser.add_argument("--bun", type=Path, default=MvpGate.bun)
         args = parser.parse_args()
         MvpGate.gateway = args.gateway.resolve(strict=True)
-        MvpGate.bun = args.bun.resolve(strict=True)
         suite = unittest.TestSuite([MvpGate("test_four_cards_are_distinguishable_before_and_after_one_gateway_restart")])
         sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

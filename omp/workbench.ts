@@ -1,6 +1,28 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { activateConsole } from "./windows-console.ts";
+import { isAbsolute } from "node:path";
+
+// Called only after the mailbox authenticates the exact session and question.
+// Keep the short foreground attempt synchronous so the binding cannot switch mid-call.
+function activateConsole(isCurrent: () => boolean) {
+  const unavailable = (reason: string) => ({ status: "unavailable", reason });
+  const manual = "已核对原生会话，请手动切回对应终端";
+  const gateway = process.env.OMP_WORKBENCH_GATEWAY_EXE;
+  if (process.platform !== "win32" || !gateway || !isAbsolute(gateway)) return unavailable(manual);
+  const changed = "当前原生会话的身份已变化";
+  if (!isCurrent()) return unavailable(changed);
+  try {
+    const result = Bun.spawnSync([gateway, "foreground"], {
+      windowsHide: true, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 800,
+    });
+    if (!isCurrent()) return unavailable(changed);
+    if (!result.success) return unavailable(manual);
+    const status = result.stdout.toString().trim();
+    if (status === "attached") return { status };
+    if (status === "unconfirmed") return unavailable("未确认原生窗口已切到前台，请手动切回对应终端");
+  } catch { /* The terminal remains usable without the helper. */ }
+  return unavailable(manual);
+}
 
 const markerType = "omp-workbench-question";
 const toolName = "workbench_report";
@@ -147,7 +169,7 @@ export default function workbench(pi: ExtensionAPI) {
           return Response.json({ status: "unavailable", reason: "当前分支已没有这个问题版本" });
         }
         const target = question;
-        return Response.json(await activateConsole(() =>
+        return Response.json(activateConsole(() =>
           getBinding(binding.context) === binding && binding.questions.get(target.questionId) === target &&
           hasNode(binding.context, target)));
       },

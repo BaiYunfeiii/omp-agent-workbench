@@ -45,7 +45,7 @@ try {
 
 Gateway 绑定 IPv4 回环。端口设为 0 时，客户端用 Gateway 打印的实际 URL。未配置 Router 和 Worker 时，来件保存在看板的待分派卡。首次 202，同号同内容重投 200 并返回原回执，同号异文 409。回执确认入库，处置状态见看板。经本人选定，首个入口使用本机独立监听器，真实平台接入后置。
 
-本机独立监听器用 Bun 运行 [omp/listener.mjs](../../omp/listener.mjs)，读取 `OMP_WORKBENCH_URL` 和 Gateway 的来源凭据 `OMP_WORKBENCH_SOURCE_TOKEN`。调用监听器的进程使用独立的 `OMP_WORKBENCH_LISTENER_TOKEN`，向监听器输出地址的 `/events` 以原事件 ID 投递新办请求。监听器转发回执，Gateway 根据授权与事件 ID 去重。监听器面向的新 PRD 委托最多进入私下调研。
+B073 起用 `omp-workbench-gateway.exe listener` 启动独立监听器，读取 `OMP_WORKBENCH_URL` 和 Gateway 的来源凭据 `OMP_WORKBENCH_SOURCE_TOKEN`。调用监听器的进程使用独立的 `OMP_WORKBENCH_LISTENER_TOKEN`，向监听器输出地址的 `/events` 以原事件 ID 投递新办请求。监听器转发回执，Gateway 根据授权与事件 ID 去重。监听器面向的新 PRD 委托最多进入私下调研。
 
 ### 原生 TUI 与自动执行
 
@@ -53,15 +53,16 @@ Gateway 绑定 IPv4 回环。端口设为 0 时，客户端用 Gateway 打印的
 
 在未关联的可信手开会话中，操作者可用 `/workbench dispatch research <委托>` 显式委托方案，或用 `/workbench dispatch implement <委托>` 明确提交实施并测试。控制凭据授予本地会话本人操作能力。范围前加 `hold` 可保留原委托并暂缓派工。看板的「暂停新执行」阻止新运行，正在执行的活动继续受原生审批和独立停令约束。「继续原委托」恢复原门槛。
 
-Gateway 通过 `OMP_WORKBENCH_LAUNCH` 读取本机 JSON。配置、凭据、个人会话、数据库和工单目录存放于仓库外或忽略目录。
+Gateway 通过 `OMP_WORKBENCH_LAUNCH` 读取本机 JSON。预编译包可按 [QUICKSTART](QUICKSTART.md) 生成配置。配置、凭据、个人会话、数据库和工单目录存放于仓库外或忽略目录。
 
 | 字段 | 用途 |
 | --- | --- |
 | `cwd` | 固定的绝对工作目录 |
-| `router` | 绝对 Bun 可执行文件及 `omp/router.mjs` 的绝对路径。Gateway 的启动环境另提供 `OMP_ROUTER_BUN`、`OMP_ROUTER_CLI`、`OMP_ROUTER_MODEL` |
-| `worker` | 绝对 Bun 可执行文件、OMP CLI 及参数，包括 `--extension` 和扩展绝对路径。与 Router 同时配置时开启自动分派 |
+| `ompRouter` | OMP 可执行文件绝对路径和可选参数组成的数组。Gateway 追加无工具、无会话的打印模式参数，通过标准输入提供提示 |
+| `router` | 自定义 JSON Router 命令数组。与 `ompRouter` 二选一 |
+| `worker` | OMP 命令数组，包括 `--extension` 和扩展绝对路径。与 Router 同时配置时开启自动分派 |
 | `developmentWorker` | 可选的实施 Worker 命令。本人明确授予实施并测试、Router 选择实施且此命令已配置时才使用 |
-| `activation` | 可选。绝对 Bun 可执行文件及 `omp/activate.mjs` 的绝对路径，供 Gateway 尝试唤起原生会话 |
+| `activation` | 可选。Gateway 的绝对路径和 `activate` 组成的数组。手开 OMP 前设置 `OMP_WORKBENCH_GATEWAY_EXE` 为同一绝对路径，供扩展核对后调用前置助手 |
 | `newConsole` | Windows 默认创建自己的原生控制台。无界面测试进程可设为 `false` |
 | `ownedConsoleJob` | 可选。隔离的原生 Windows Worker 可启用受管进程树，平台确认原树已退场后可回收重启前的名额。适用于独立运行环境 |
 

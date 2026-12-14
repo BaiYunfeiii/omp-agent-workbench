@@ -4,12 +4,16 @@ mod child_work;
 mod console;
 mod deployment_events;
 mod deployment_review;
+#[cfg(windows)]
+mod foreground;
 mod launch;
 mod limits;
+mod loopback;
 mod migrations;
 mod projects;
 mod reminders;
 mod resources;
+mod setup;
 mod store;
 mod verification;
 mod verification_store;
@@ -30,6 +34,17 @@ fn required(name: &str) -> Result<String, env::VarError> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => (),
+        [command, args @ ..] if command == "configure" => return setup::configure(args),
+        [command] if command == "listener" => return loopback::listen().await,
+        [command] if command == "activate" => return Ok(loopback::activate().await),
+        #[cfg(windows)]
+        [command] if command == "foreground" => return Ok(foreground::activate()),
+        _ => {
+            return Err("expected no arguments, configure, listener, activate or foreground".into());
+        }
+    }
     let port = env::var("OMP_WORKBENCH_PORT")
         .unwrap_or_else(|_| "41741".into())
         .parse()?;
@@ -41,15 +56,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     let control = required("OMP_WORKBENCH_TOKEN")?;
     let source = required("OMP_WORKBENCH_SOURCE_TOKEN")?;
-    if control.len() < 24
-        || source.len() < 24
-        || control == source
-        || [&control, &source]
-            .iter()
-            .any(|token| !token.bytes().all(|b| b.is_ascii_graphic()))
-    {
-        return Err("set distinct local tokens of at least 24 printable ASCII characters".into());
-    }
+    check_tokens(&control, &source)?;
     let notifications = match env::var("OMP_WORKBENCH_NOTIFICATIONS").as_deref() {
         Ok("on") | Err(env::VarError::NotPresent) => cfg!(windows),
         Ok("off") => false,
@@ -140,4 +147,17 @@ async fn shutdown() {
         eprintln!("Gateway could not listen for console shutdown: {error}");
         std::future::pending::<()>().await;
     }
+}
+
+fn check_tokens(control: &str, source: &str) -> Result<(), Box<dyn Error>> {
+    if control.len() < 24
+        || source.len() < 24
+        || control == source
+        || [control, source]
+            .iter()
+            .any(|token| !token.bytes().all(|b| b.is_ascii_graphic()))
+    {
+        return Err("set distinct local tokens of at least 24 printable ASCII characters".into());
+    }
+    Ok(())
 }

@@ -1,6 +1,8 @@
 """Scope, control, listener and metadata regressions using an isolated Gateway."""
 
 import argparse
+import json
+import shutil
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -14,14 +16,11 @@ from uuid import uuid4
 from gateway_e2e import GatewayE2E, request
 
 
-ROOT = Path(__file__).resolve().parents[1]
 WALLET = "核对电子钱包 AC-06 双账户占用、多明细入金和出库重试"
 
 
 @contextmanager
-def local_listener(test, bun):
-    if not bun.is_file():
-        test.skipTest("isolated Bun runtime required for the local listener")
+def local_listener(test):
     token = "listener-" + uuid4().hex
     env = dict(os.environ)
     env.pop("OMP_WORKBENCH_TOKEN", None)
@@ -34,7 +33,7 @@ def local_listener(test, bun):
     log = test.directory / "listener.log"
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with log.open("wb") as output, subprocess.Popen(
-        [str(bun), str(ROOT / "omp/listener.mjs")], stdout=output, stderr=output,
+        [str(test.gateway), "listener"], stdout=output, stderr=output,
         stdin=subprocess.DEVNULL, env=env, creationflags=flags,
     ) as listener:
         try:
@@ -47,7 +46,6 @@ def local_listener(test, bun):
 
 
 class CommissionE2E(GatewayE2E):
-    bun = ROOT / ".runtime/node_modules/bun/bin/bun.exe"
 
     def launch_config(self):
         config = super().launch_config()
@@ -179,12 +177,49 @@ class CommissionE2E(GatewayE2E):
         self.assertEqual((decided["quote"], decided["nodeId"]), (quote, "explicit-owner-node"))
         self.stop(ticket)
 
+    def test_prebuilt_launch_profiles(self):
+        app = self.directory / "试用 工作台"
+        (app / "omp").mkdir(parents=True)
+        extension = app / "omp/workbench.ts"
+        extension.touch()
+        exe = Path(shutil.copy2(self.gateway, app))
+        omp = self.directory / "omp.exe"
+        omp.touch()  # Configuration must never execute this fixture.
+        output = self.directory / "launch.json"
+
+        def configure(*args):
+            return subprocess.run([exe, "configure", output, self.project, *args], capture_output=True)
+
+        self.assertNotEqual(configure("omp.exe").returncode, 0)
+        wrapper = self.directory / "omp.cmd"
+        wrapper.touch()
+        self.assertNotEqual(configure(wrapper).returncode, 0)
+        self.assertFalse(output.exists())
+        self.assertEqual(configure().returncode, 0)
+        manual = {"cwd": str(self.project), "activation": [str(exe), "activate"]}
+        self.assertEqual(json.loads(output.read_bytes()), manual)
+        self.assertNotEqual(configure(omp).returncode, 0)
+        self.assertEqual(json.loads(output.read_bytes()), manual)
+        output = self.directory / "research.json"
+        self.assertEqual(configure(omp).returncode, 0)
+        managed = json.loads(output.read_bytes())
+        self.assertEqual(managed["ompRouter"], [str(omp)])
+        self.assertEqual(managed["worker"], [
+            str(omp), "--tools", "ask,workbench_report", "--extension", str(extension),
+        ])
+        self.launch_config = lambda: {**managed, "router": self.fixture("router")}
+        self.spawn_gateway(launch=True)
+        self.assertNotEqual(self.process.wait(timeout=5), 0)
+        self.assertIn("choose either router or ompRouter", self.read_log())
+
     def test_independent_loopback_listener_authentication_and_replay(self):
         self.start_gateway()
-        with local_listener(self, self.bun) as (url, token):
+        with local_listener(self) as (url, token):
             data = {"eventId": "wallet-relayed", "kind": "request", "text": WALLET}
             self.assertEqual(request(url, "/events", self.source, data).status, 401)
             self.assertEqual(self.snapshot(), [])
+            self.assertEqual(request(url, "/events", token, {"kind":"unknown"}).status, 422)
+            self.assertEqual(request(url, "/events", token, {**data, "text":"x" * 65536}).status, 413)
             accepted = request(url, "/events", token, data)
             repeated = request(url, "/events", token, data)
             self.assertEqual((accepted.status, repeated.status), (202, 200))
@@ -196,13 +231,12 @@ class CommissionE2E(GatewayE2E):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
-    parser.add_argument("--bun", type=Path, default=CommissionE2E.bun)
     args = parser.parse_args()
     CommissionE2E.gateway = args.gateway.resolve(strict=True)
-    CommissionE2E.bun = args.bun.resolve()
     suite = unittest.TestSuite(CommissionE2E(name) for name in (
         "test_owner_commission_and_hold_preserve_exact_scope",
         "test_label_compare_and_set_survives_replayed_listener_input",
+        "test_prebuilt_launch_profiles",
         "test_independent_loopback_listener_authentication_and_replay",
         "test_owner_continues_existing_clarification_with_current_decision",
     ))

@@ -79,7 +79,7 @@ await withTerminals(import.meta.path, root => {
   const launch = join(root, "launch.json");
   writeFileSync(launch, JSON.stringify({
     cwd,
-    router: [process.execPath, join(repo, "omp", "router.mjs")],
+    ompRouter: [process.execPath, cli, "--model", "fixture/unused"],
     worker: [process.execPath, "--preload", join(root, "offline.ts"), cli,
       "--model", "fixture/unused", "--tools", "write", "--approval-mode", "always-ask",
       "--no-lsp", "--extension", join(root, "observe.ts"), "--extension", extension],
@@ -87,7 +87,7 @@ await withTerminals(import.meta.path, root => {
   const gateway = Bun.spawn([gatewayPath], {
     cwd, stdin: "ignore", stdout: "pipe", stderr: "inherit",
     env: {
-      ...process.env, OMP_ROUTER_BUN: process.execPath, OMP_ROUTER_CLI: cli, OMP_ROUTER_MODEL: "fixture/unused",
+      ...process.env,
       OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: "0",
       OMP_WORKBENCH_LIMIT: "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_NOTIFICATIONS: "off",
       OMP_WORKBENCH_LAUNCH: launch,

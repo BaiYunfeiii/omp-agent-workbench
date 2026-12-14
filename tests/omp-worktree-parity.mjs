@@ -178,15 +178,14 @@ await withTerminals(import.meta.path, root => {
     "--extension", join(root, "scope-probe.ts"), "--extension", extension];
   const config = join(root, "gateway.json");
   writeFileSync(config, JSON.stringify({
-    cwd: root, router: [process.execPath, join(repo, "omp", "router.mjs")], worker: developmentWorker,
+    cwd: root, ompRouter: [process.execPath, cli, "--model", "fixture/unused"], worker: developmentWorker,
     ownedConsoleJob: true,
     projects: Object.fromEntries(names.map(name => [name, { cwd: join(root, name), developmentWorker }])),
   }));
   const tokenEnv = { ...process.env, OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source,
     OMP_WORKBENCH_DB: join(root, "scope.sqlite"), OMP_WORKBENCH_PORT: "0", OMP_WORKBENCH_LIMIT: "1",
     OMP_WORKBENCH_LAUNCH: config, OMP_WORKBENCH_NOTIFICATIONS: "off",
-    OMP_ROUTER_BUN: process.execPath, OMP_ROUTER_CLI: cli,
-    OMP_ROUTER_MODEL: "fixture/unused" };
+  };
   const gateway = Bun.spawn([gatewayPath], { cwd: root, env: tokenEnv,
     stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   let receive;

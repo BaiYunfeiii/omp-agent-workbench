@@ -6,12 +6,11 @@ import sys
 import time
 import unittest
 
-from commission_e2e import CommissionE2E, local_listener
+from commission_e2e import local_listener
 from verification_e2e import VerificationE2E, basis, request
 
 
 class DeploymentE2E(VerificationE2E):
-    bun = CommissionE2E.bun
 
     def wait_for_deployment(self, suffix):
         ticket = self.commission("deployment-" + suffix)
@@ -86,7 +85,7 @@ class DeploymentE2E(VerificationE2E):
     def test_independent_listener_relays_deployment_without_creating_a_second_ticket(self):
         ticket = self.wait_for_deployment("listener")
         current = self.event(ticket, "wallet-relayed-deployment")
-        with local_listener(self, self.bun) as (url, token):
+        with local_listener(self) as (url, token):
             denied = request(url, "/events", self.source, current)
             self.assertEqual(denied.status, 401)
             self.assertEqual(self.ticket(ticket)["state"], "waiting_deployment")
@@ -126,10 +125,8 @@ class DeploymentE2E(VerificationE2E):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
-    parser.add_argument("--bun", type=Path, default=DeploymentE2E.bun)
     args = parser.parse_args()
     DeploymentE2E.gateway = args.gateway.resolve(strict=True)
-    DeploymentE2E.bun = args.bun.resolve()
     suite = unittest.TestSuite(
         DeploymentE2E(name) for name in DeploymentE2E.__dict__ if name.startswith("test_")
     )

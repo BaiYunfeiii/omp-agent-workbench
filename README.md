@@ -6,15 +6,16 @@
 
 ## 使用 Windows x64 预编译包
 
-从 [GitHub Releases](https://github.com/BaiYunfeiii/omp-agent-workbench/releases) 下载文件名以 `windows-x64.zip` 结尾的包，完整解压。在解压目录打开 PowerShell，按 [QUICKSTART.md](docs/releases/QUICKSTART.md) 执行对应步骤。无需安装 Rust 或 Visual Studio。
+**已有 OMP 的用户可以沿用原有模型、登录和审批设置。** B073 试用包只需完整解压，用 PowerShell 打开解压目录，按 [QUICKSTART](docs/releases/QUICKSTART.md) 选择启动方式。无需为工作台另装 Bun、Rust 或 Node.js。请保留 OMP 自身的运行依赖。
 
 | 想做什么 | 需要准备什么 |
 | --- | --- |
-| 启动看板、试投一张工单 | 只需包内的 Gateway 和看板。第 1 步会创建本地数据库目录、生成两枚临时凭据并启动两个程序。默认使用 `127.0.0.1:41741`，请确保端口空闲。 |
-| 从 OMP 新建或关联工单 | 在同一 PowerShell 窗口执行第 2 步。准备 Bun 和已配置模型凭据的 OMP，启动时加载包内的 `omp/workbench.ts`。联测版本为 Bun 1.4.4 和 OMP 19.2.1。已有可用安装可跳过 npm 安装命令。 |
-| 让 Gateway 自动派工 | 继续第 3 步。指定本机项目目录、Bun 和 OMP CLI 路径、可用模型 ID，生成 `launch.json` 后重启 Gateway。示例只配置调研任务。 |
+| 只用看板和本机收件 | 无需 OMP。第 1 步选手动模式，第 2 步启动 Gateway 和看板。默认回环端口 41741。 |
+| 用现有 OMP 建卡、关联或答复 | 同一 PowerShell 窗口切到项目目录，运行 `omp --extension $extension`。会话核对成功但窗口无法前置时，按提示手动切回。 |
+| 自动派工 | 第 1 步选择调研模式，指定可信项目。配置工具识别 `omp.exe` 或标准 npm `omp.cmd`，默认使用 OMP 已配置的模型。 |
+| 从其他本机程序投递 | 第 4 步启动独立监听器，给客户端单独的监听器凭据。 |
 
-看到看板显示已连接后，可用第 1 步的示例投递工单。关闭看板后 Gateway 仍会运行。重新打开看板时沿用原窗口中的地址和控制凭据，避免重复启动 Gateway。
+首次使用 OMP 请先安装并确认能正常对话。若下载的是 [GitHub Releases](https://github.com/BaiYunfeiii/omp-agent-workbench/releases) 中的 v0.1.0，请按旧包自带的说明操作。B073 新增的 `configure` 和 `listener` 命令仅适用于新版 Gateway。
 
 ## 从这里开始
 
