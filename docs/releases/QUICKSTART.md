@@ -1,5 +1,7 @@
 # OMP Agent 工作台 · Windows x64 · v0.1.2
 
+> **v0.1.3 用户**请先看[单入口启动指南](board-tasks.md)。以下保留 v0.1.2 分步启动方式。若需单独运行 v0.1.3 组件，请在解压目录下的 `app` 文件夹操作，且不要同时启动托盘。
+
 ## 本机直接启动
 
 1. 完整解压，双击 `omp-workbench-gateway.exe`，等窗口显示 `OMP_WORKBENCH_URL=http://127.0.0.1:41741`。保留该窗口。

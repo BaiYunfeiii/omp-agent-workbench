@@ -4,27 +4,19 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
-**Windows 本机预览**　解压到新目录，只需双击 `omp-workbench.exe`，托盘会启动 Gateway 和看板。左键打开看板，右键查看两个进程的状态及管理操作。关掉看板仍可收件，点「退出工作台」并确认会结束本次启动的全部进程。见[单入口试用说明与升级注意事项](docs/releases/board-tasks.md)和[托盘验收](docs/releases/tray.md)。下方公开的 v0.1.2 不含这些改动。
+## Windows x64 · v0.1.3
 
-## 使用旧版 v0.1.2 Windows x64 预编译包
+[下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.3/omp-agent-workbench-v0.1.3-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.3/omp-agent-workbench-v0.1.3-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.3)
 
-下载 [v0.1.2 Windows x64 预编译包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.2/omp-agent-workbench-v0.1.2-windows-x64.zip)，完整解压后按顺序启动。
+**从旧版升级时，请先备份。** 等受管任务结束，退出旧版 Gateway 和看板，备份数据库（默认在 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`）。新版首次打开旧库会迁移至 V14。回退到旧版需恢复升级前的备份。
 
-1. 双击 `omp-workbench-gateway.exe`，等窗口显示监听地址，保留该窗口。
-2. 双击 `omp-workbench-board.exe`。关掉看板后 Gateway 仍可收件。
+1. 完整解压到新文件夹，保留 `app` 目录。双击顶层的 **`omp-workbench.exe`**，托盘会启动 Gateway 和看板。
+2. 在「设置」里选择默认工作目录，点「＋ 新建任务」写下要求。可临时换目录。启用 OMP 自动派工后，也能从「已有会话」搜索并选择已退出的会话，沿用原目录。任务类型由 Agent 判断。
+3. 左键点托盘图标打开看板，右键查看两个进程的状态并管理。关掉看板仍可收件。点「退出工作台」并确认会结束本次启动的全部进程，中断运行中的工作。
 
-默认启动会自动创建数据库，并将缺失的两枚凭据保存为 Windows 当前用户环境变量。**同账号程序可读取这些明文凭据。** 详见[启动、配置与轮换](docs/releases/QUICKSTART.md)。
+默认只收件，无需安装 OMP。默认启动会将缺失的两枚凭据保存为 Windows 当前用户环境变量，**同账号程序可以读取明文凭据**。要自动派工或接续会话，请先确认 OMP 可正常对话，再按[配置 OMP](docs/releases/board-tasks.md#配置-omp)指定可信目录。生成的配置默认只支持受限调研。工作台已用官方独立版 OMP 19.2.1 和本机模拟模型联测。
 
-已有 OMP 的用户可以沿用模型、登录和审批设置。工作台无需另装 Bun、Rust 或 Node.js。[官方独立版 OMP 19.2.1 已通过联测](docs/releases/mvp.md#独立版-omp-联测)。如果使用 npm 版，请保留 OMP 自身的运行依赖。
-
-| 想做什么 | 需要准备什么 |
-| --- | --- |
-| 只用看板和本机收件 | 无需 OMP。按上方顺序启动即可，默认回环端口 41741。 |
-| 用现有 OMP 建卡、关联或答复 | 按启动指南第 1 至 3 步配置手动模式并加载扩展。窗口无法前置时，按提示手动切回。 |
-| 自动派工 | 按启动指南第 1 步选择调研模式，指定可信项目。配置工具识别 `omp.exe` 或标准 npm `omp.cmd`，默认使用 OMP 已配置的模型。 |
-| 从其他本机程序投递 | 在同一 PowerShell 窗口按启动指南第 1、2、4 步启动独立监听器。可跳过第 3 步。给客户端单独的监听器凭据。 |
-
-首次使用 OMP 请先安装并确认能正常对话。若使用旧版工作台，请按对应版本包内的启动说明操作。
+[启动、会话接续与升级指南](docs/releases/board-tasks.md) · [托盘操作与验收](docs/releases/tray.md) · [分步启动、凭据轮换和独立监听器](docs/releases/QUICKSTART.md)
 
 ## 从这里开始
 
