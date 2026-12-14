@@ -7,6 +7,7 @@ const DEFAULT_ORIGIN: &str = "http://127.0.0.1:41741";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
+    pub views: Option<Views>,
     protocol: u64,
     pub tickets: Vec<Ticket>,
     #[serde(rename = "executionLimit")]
@@ -22,7 +23,33 @@ pub struct ExecutionLimit {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Views {
+    pub board: usize,
+    pub archived: usize,
+    pub trash: usize,
+    pub dispatch: bool,
+    pub next: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub location: String,
+    pub moved_at: Option<i64>,
+    pub trash_origin: Option<String>,
+    pub running: u32,
+    pub unknown: u32,
+    pub can_reconcile: bool,
+    pub can_cancel: bool,
+    #[serde(default)]
+    pub first_start: bool,
+    pub blocked: Option<String>,
+    pub resume_blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    pub card: Option<Card>,
     #[serde(rename = "workingDirectory")]
     pub working_directory: Option<String>,
     pub instruction: Option<String>,
@@ -106,7 +133,7 @@ impl ChildWorkState {
         match self {
             Self::Queued => "排队中",
             Self::Running => "执行中",
-            Self::Reported => "已报告，等待退场",
+            Self::Reported => "已报告，等待退出",
             Self::Completed => "已完成",
             Self::Stopped => "已停止",
             Self::Unknown => "待核对",
@@ -127,8 +154,8 @@ pub struct ResourceClaim {
 
 pub fn scope_label(scope: &str) -> Option<&'static str> {
     match scope {
-        "manual" => Some("手开委托"),
-        "agent" => Some("看板委托"),
+        "manual" => Some("手动创建"),
+        "agent" => Some("看板创建"),
         "research" => Some("仅调研"),
         "implement" => Some("实现并测试"),
         _ => None,
@@ -209,12 +236,36 @@ impl Ticket {
     }
 
     pub fn lane(&self) -> usize {
-        if self.state == "stopped" {
-            1
+        if self
+            .card
+            .as_ref()
+            .is_some_and(|c| c.can_reconcile || c.unknown > 0)
+            || matches!(self.state.as_str(), "failed" | "review" | "unknown")
+            || self.card.as_ref().is_some_and(|c| {
+                c.first_start
+                    || (self.paused == Some(true)
+                        && c.resume_blocked.is_some()
+                        && c.running == 0
+                        && self.state == "queued")
+            })
+        {
+            0
+        } else if self.state == "stopped" {
+            if self.card.as_ref().is_some_and(|c| c.running > 0) {
+                1
+            } else if !self.resource_claims.is_empty() || self.has_unsettled_children() {
+                0
+            } else {
+                2
+            }
         } else if self.state == "clarify" || self.questions().next().is_some() {
             0
         } else if self.is_delivered() {
-            2
+            if self.card.as_ref().is_some_and(|c| c.running > 0) {
+                1
+            } else {
+                2
+            }
         } else {
             1
         }
@@ -224,8 +275,11 @@ impl Ticket {
         tags.iter().all(|tag| self.tags.contains(tag))
     }
 
+    pub fn on_board(&self) -> bool {
+        self.card.as_ref().is_none_or(|c| c.location == "board")
+    }
     pub fn can_stop(&self) -> bool {
-        !matches!(self.state.as_str(), "delivered" | "stopped")
+        self.on_board() && !matches!(self.state.as_str(), "delivered" | "stopped")
     }
 
     pub fn is_delivered(&self) -> bool {
@@ -268,7 +322,7 @@ impl Ticket {
 
     pub fn verification_reason<'a>(&self, verification: &'a Verification) -> Option<&'a str> {
         if self.verification_basis_changed(verification) {
-            return Some("本人决定已更新，请按新依据复测");
+            return Some("要求已更新，请重新测试");
         }
         if !verification.assigned
             && verification.assessment.as_ref().is_some_and(|assessment| {
@@ -312,6 +366,113 @@ impl Ticket {
         self.scope.as_deref().and_then(scope_label)
     }
 
+    /// The persisted waiting text can outlive the configuration that produced it.
+    /// Use live state for the card and keep explanations in the detail pane.
+    pub fn headline(&self, dispatch: bool) -> &str {
+        let running = self.card.as_ref().is_some_and(|c| c.running > 0);
+        if let Some(c) = &self.card {
+            if c.unknown > 0 {
+                return "进程是否退出尚不确定";
+            }
+            if c.can_reconcile {
+                return if self
+                    .resource_claims
+                    .iter()
+                    .all(|r| r.namespace == "worktree")
+                {
+                    "请检查文件改动"
+                } else {
+                    "请检查资源占用"
+                };
+            }
+        }
+        if self.state == "stopped" {
+            if running {
+                return "正在停止";
+            }
+            if self.has_unsettled_children() {
+                return "子任务结果待确认";
+            }
+            if !self.resource_claims.is_empty() {
+                return "资源尚未释放";
+            }
+            return "已叫停";
+        }
+        if self.is_delivered() {
+            return if running {
+                "已交付，等待会话退出"
+            } else {
+                "已交付"
+            };
+        }
+        if self.questions().next().is_some() {
+            if !self
+                .sessions
+                .iter()
+                .any(|s| s.active && !s.questions.is_empty())
+            {
+                return "有未答问题，会话已断开";
+            }
+            return if self.questions().any(|q| q.kind == "approval") {
+                "等你审批"
+            } else {
+                "等你回复"
+            };
+        }
+        if matches!(self.state.as_str(), "unknown" | "failed" | "review") {
+            return match self.state.as_str() {
+                "failed" => "执行失败",
+                "unknown" => "会话已退出，请检查结果",
+                _ if self.verification.is_some() => self.execution(),
+                _ => "请检查任务",
+            };
+        }
+        if self.execution_gate() == Some(true) {
+            if running {
+                return "本轮仍在运行，后续已暂停";
+            }
+            if !dispatch {
+                return "未启动，需配置 OMP";
+            }
+            if self
+                .card
+                .as_ref()
+                .is_some_and(|c| c.resume_blocked.is_some())
+            {
+                return "配置已变，请检查";
+            }
+            if self.card.as_ref().is_some_and(|c| c.first_start) {
+                return "等待你开始";
+            }
+            return "已暂停";
+        }
+        match self.state.as_str() {
+            "clarify" => "请补充任务说明",
+            "queued" | "ready" if !dispatch => "自动执行未开启",
+            "queued" | "ready" if self.waiting.as_deref() == Some("等待工作树或测试环境可用") => {
+                "正在等其他任务释放资源"
+            }
+            "queued" | "ready" => "排队中",
+            "routing" => "正在安排任务",
+            "working" => "运行中",
+            "active" => "跟进中",
+            "waiting_children" => "等待子任务完成",
+            "waiting_deployment" => "等待部署",
+            "verification_ready" => "等待测试",
+            "verifying" => "测试中",
+            _ => self.execution(),
+        }
+    }
+
+    pub fn needs_config(&self, dispatch: bool) -> bool {
+        self.on_board()
+            && matches!(self.state.as_str(), "queued" | "ready")
+            && (!dispatch
+                || self
+                    .card
+                    .as_ref()
+                    .is_some_and(|c| c.resume_blocked.is_some()))
+    }
     pub fn waiting_reason(&self) -> Option<&str> {
         self.waiting
             .as_deref()
@@ -324,6 +485,30 @@ impl Ticket {
     }
 
     pub fn execution(&self) -> &str {
+        if self.state == "review" && self.verification.is_none() {
+            return "需要核对";
+        }
+        if let Some(c) = &self.card {
+            if c.unknown > 0 {
+                return "执行未确认退出，名额保留";
+            }
+            if self.state == "stopped" && c.running > 0 {
+                return "正在停止";
+            }
+            if c.can_reconcile {
+                return "工作占用待核对";
+            }
+            if self.state == "stopped" {
+                return if self.has_unsettled_children() {
+                    "子工作待核对"
+                } else {
+                    "已叫停"
+                };
+            }
+            if self.state == "delivered" && c.running > 0 {
+                return "已交付，等待会话退出";
+            }
+        }
         match self.state.as_str() {
             "waiting_children" => return "子任务协作",
             "waiting_deployment" => return "集成待验证",
@@ -391,6 +576,18 @@ pub enum Action {
     },
     Stop {
         ticket: String,
+        revision: u64,
+    },
+    Move {
+        ticket: String,
+        revision: u64,
+        event: String,
+        action: &'static str,
+    },
+    Reconcile {
+        ticket: String,
+        revision: u64,
+        evidence: String,
     },
     SetExecutionGate {
         ticket: String,
@@ -412,7 +609,9 @@ impl Action {
     pub fn ticket(&self) -> Option<&str> {
         match self {
             Self::Open { ticket, .. }
-            | Self::Stop { ticket }
+            | Self::Stop { ticket, .. }
+            | Self::Move { ticket, .. }
+            | Self::Reconcile { ticket, .. }
             | Self::SetExecutionGate { ticket, .. }
             | Self::SetTags { ticket, .. } => Some(ticket),
             Self::SetExecutionLimit { .. } => None,
@@ -453,12 +652,31 @@ impl Action {
                             })
                     })
             }
-            Self::Stop { .. } => ticket.can_stop(),
+            Self::Stop { revision, .. } => ticket.can_stop() && ticket.revision == *revision,
+            Self::Move {
+                revision, action, ..
+            } => {
+                ticket.revision == *revision
+                    && ticket.card.as_ref().is_some_and(|c| match *action {
+                        "restore" => c.location != "board",
+                        "archive" => c.location == "board" && c.blocked.is_none(),
+                        "trash" => c.location != "trash" && c.blocked.is_none(),
+                        "cancel" => c.can_cancel,
+                        _ => false,
+                    })
+            }
+            Self::Reconcile {
+                revision, evidence, ..
+            } => {
+                ticket.revision == *revision
+                    && !evidence.trim().is_empty()
+                    && ticket.card.as_ref().is_some_and(|c| c.can_reconcile)
+            }
             Self::SetExecutionGate {
                 paused, revision, ..
             } => ticket.execution_gate() == Some(!*paused) && ticket.revision == *revision,
             Self::SetTags { tags, revision, .. } => {
-                ticket.tags_revision == Some(*revision) && ticket.tags != *tags
+                ticket.on_board() && ticket.tags_revision == Some(*revision) && ticket.tags != *tags
             }
             Self::SetExecutionLimit { .. } => false,
         }
@@ -479,11 +697,11 @@ impl Problem {
     pub fn message(self) -> &'static str {
         match self {
             Self::Configuration(message) => message,
-            Self::Offline => "Gateway 连接中断",
-            Self::Permission => "Gateway 凭据无效",
-            Self::Protocol => "Gateway 协议不兼容",
-            Self::Stale => "待处理状态已变化，请核对当前详情",
-            Self::Rejected => "Gateway 未完成请求",
+            Self::Offline => "后台已断开",
+            Self::Permission => "无法验证后台连接",
+            Self::Protocol => "请检查工作台版本",
+            Self::Stale => "任务已更新，请重试",
+            Self::Rejected => "操作失败，请重试",
         }
     }
 
@@ -515,6 +733,10 @@ enum OpenStatus {
 
 #[derive(Debug)]
 pub enum ActionResult {
+    Moved {
+        location: String,
+        revision: u64,
+    },
     Attached,
     Unavailable {
         session: String,
@@ -699,6 +921,22 @@ impl Client {
         })
     }
 
+    pub fn history(
+        &self,
+        view: &str,
+        search: &str,
+        before: Option<i64>,
+        ticket: Option<&str>,
+    ) -> Result<Snapshot, Problem> {
+        let snapshot: Snapshot = self.post_board(
+            "history",
+            serde_json::json!({"view":view,"search":search,"before":before,"ticketId":ticket}),
+        )?;
+        if snapshot.protocol != PROTOCOL || snapshot.views.is_none() {
+            return Err(Problem::Protocol);
+        }
+        Ok(snapshot)
+    }
     pub fn snapshot(&self) -> Result<Snapshot, Problem> {
         let mut response = self
             .agent
@@ -754,12 +992,51 @@ impl Client {
                     }),
                 }
             }
-            Action::Stop { ticket } => {
+            Action::Move {
+                ticket,
+                revision,
+                event,
+                action,
+            } => {
+                #[derive(Deserialize)]
+                struct Moved {
+                    location: String,
+                    revision: u64,
+                }
+                let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
+                let mut r = self
+                    .agent
+                    .post(format!("{}/v2/tickets/{ticket}/visibility", self.origin))
+                    .header("Authorization", &self.authorization)
+                    .send_json(
+                        serde_json::json!({"revision":revision,"eventId":event,"action":action}),
+                    )
+                    .map_err(|_| Problem::Offline)?;
+                Problem::from_http(r.status().as_u16())?;
+                let m: Moved = r.body_mut().read_json().map_err(|_| Problem::Protocol)?;
+                Ok(ActionResult::Moved {
+                    location: m.location,
+                    revision: m.revision,
+                })
+            }
+            Action::Reconcile {
+                ticket,
+                revision,
+                evidence,
+            } => {
+                let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
+                self.set(
+                    &format!("/v2/tickets/{ticket}/reconcile-effects"),
+                    serde_json::json!({"revision":revision,"evidence":evidence}),
+                )
+            }
+            Action::Stop { ticket, revision } => {
                 let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
                 let response = self
                     .agent
                     .post(format!("{}/v2/tickets/{ticket}/stop", self.origin))
                     .header("Authorization", &self.authorization)
+                    .header("X-Ticket-Revision", revision.to_string())
                     .send_empty()
                     .map_err(|_| Problem::Offline)?;
                 Problem::from_http(response.status().as_u16())?;
@@ -860,6 +1137,7 @@ mod tests {
             ],
         };
         let ticket = Ticket {
+            card: None,
             instruction: None,
             working_directory: None,
             id: "t1".into(),
@@ -906,7 +1184,7 @@ mod tests {
             state: "stopped".into(),
             ..ticket.clone()
         };
-        assert_eq!(stopped.lane(), 1);
+        assert_eq!(stopped.lane(), 2);
         assert_eq!(stopped.questions().count(), 2);
         assert!(!open("s1", "q1", 1).available_for(&stopped));
         let mut disconnected = ticket.clone();
@@ -915,7 +1193,8 @@ mod tests {
         assert!(!open("s1", "q1", 1).available_for(&disconnected));
         assert!(
             Action::Stop {
-                ticket: disconnected.id.clone()
+                ticket: disconnected.id.clone(),
+                revision: disconnected.revision
             }
             .available_for(&disconnected)
         );
@@ -930,8 +1209,40 @@ mod tests {
     }
 
     #[test]
+    fn the_card_uses_one_live_status_instead_of_saved_waiting_text() {
+        let mut task: Ticket = serde_json::from_value(serde_json::json!({
+            "id":"n", "revision":1, "tags":[], "text":"原话", "title":"检查目录",
+            "state":"queued","paused":true,"scope":"agent","sessions":[],
+            "waiting":"未开启自动派工，已暂缓","execution":"待分派",
+            "card":{"location":"board","running":0,"unknown":0,"canCancel":true,
+                "firstStart":true, "canReconcile":false}
+        }))
+        .unwrap();
+        assert_eq!(task.lane(), 0);
+        assert_eq!(task.headline(false), "未启动，需配置 OMP");
+        assert!(task.needs_config(false));
+        assert_eq!(task.headline(true), "等待你开始");
+        task.card.as_mut().unwrap().first_start = false;
+        assert_eq!(task.headline(true), "已暂停");
+        task.state = "working".into();
+        task.card.as_mut().unwrap().running = 1;
+        assert_eq!(task.headline(true), "本轮仍在运行，后续已暂停");
+        task.state = "stopped".into();
+        assert_eq!(task.headline(true), "正在停止");
+        assert_eq!(task.lane(), 1);
+        let card = task.card.as_mut().unwrap();
+        card.running = 0;
+        card.can_reconcile = true;
+        assert_eq!(task.lane(), 0);
+        task.card.as_mut().unwrap().can_reconcile = false;
+        assert_eq!(task.lane(), 2);
+        assert_eq!(task.headline(true), "已叫停");
+    }
+
+    #[test]
     fn owner_controls_use_their_own_current_versions() {
         let ticket = Ticket {
+            card: None,
             instruction: None,
             working_directory: None,
             id: "ticket".into(),
@@ -977,6 +1288,7 @@ mod tests {
             revision: 2,
         };
         let mut snapshot = Snapshot {
+            views: None,
             protocol: 2,
             tickets: vec![latest],
             execution_limit: None,
@@ -994,6 +1306,7 @@ mod tests {
     #[test]
     fn verification_evidence_cannot_present_a_stale_delivery() {
         let mut ticket = Ticket {
+            card: None,
             instruction: None,
             working_directory: None,
             id: "wallet".into(),
@@ -1048,7 +1361,7 @@ mod tests {
         ticket.state = "delivered".into();
         assert_eq!(
             ticket.verification_reason(ticket.verification.as_ref().unwrap()),
-            Some("本人决定已更新，请按新依据复测")
+            Some("要求已更新，请重新测试")
         );
         ticket.decision_revision = Some(3);
         for status in [
@@ -1080,6 +1393,7 @@ mod tests {
     #[test]
     fn child_wait_and_resource_ownership_do_not_become_owner_actions() {
         let mut ticket = Ticket {
+            card: None,
             instruction: None,
             working_directory: None,
             id: "parent".into(),

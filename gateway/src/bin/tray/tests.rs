@@ -15,8 +15,9 @@ fn right_click_menu_contains_both_states_and_the_single_exit() {
             gateway_owned: running,
             board_owned: false,
             external_gateway: false,
+            occupied: Some(0),
         };
-        let menu = Menu::new(&state).unwrap();
+        let menu = Menu::new(&state, None).unwrap();
         let mut labels = vec![];
         for i in 0..unsafe { GetMenuItemCount(menu.0) } {
             let mut title = [0; 160];
@@ -25,6 +26,32 @@ fn right_click_menu_contains_both_states_and_the_single_exit() {
             labels.push(String::from_utf16_lossy(&title[..count as usize]));
         }
         assert_eq!(labels[0], state.gateway);
+        assert!(labels.iter().any(|s| s
+            == if running {
+                "打开看板"
+            } else {
+                "启动 Gateway 并打开看板"
+            }));
+        let busy = Menu::new(
+            &View {
+                occupied: Some(1),
+                ..state.clone()
+            },
+            None,
+        )
+        .unwrap();
+        if running {
+            assert_ne!(
+                unsafe { GetMenuState(busy.0, Action::StopGateway as u32, MF_BYCOMMAND) }
+                    & MF_GRAYED,
+                0
+            );
+        }
+        let pending = Menu::new(&state, Some(Action::Open)).unwrap();
+        assert_ne!(
+            unsafe { GetMenuState(pending.0, Action::Open as u32, MF_BYCOMMAND) } & MF_GRAYED,
+            0
+        );
         assert_eq!(labels[1], state.board);
         assert_eq!(labels.iter().filter(|v| v.contains("退出")).count(), 1);
         assert_eq!(labels.last().unwrap(), "退出工作台");

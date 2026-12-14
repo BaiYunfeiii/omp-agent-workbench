@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod board;
+pub mod visibility;
 
 use crate::{
     child_work::{self, ChildView},
@@ -191,6 +192,7 @@ pub struct Target {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub views: visibility::Views,
     pub protocol: u8,
     pub tickets: Vec<TicketView>,
     pub execution_limit: ExecutionLimit,
@@ -199,6 +201,7 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    card: visibility::Card,
     #[serde(skip_serializing_if = "Option::is_none")]
     working_directory: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -636,6 +639,7 @@ impl Store {
     }
 
     pub fn set_tags(&self, ticket: &str, tags: &[String], revision: i64) -> Result<()> {
+        visibility::visible(&self.db, ticket)?;
         let (current, actual): (String, i64) = self
             .db
             .query_row(
@@ -662,7 +666,7 @@ impl Store {
         let tx = self.db.transaction()?;
         let reconciliable: bool = tx
             .query_row(
-                "SELECT state IN ('stopped','unknown','review','failed') AND revision=?2
+                "SELECT visibility='board' AND state IN ('stopped','unknown','review','failed','delivered') AND revision=?2
              AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1 AND state<>'done')
              FROM tickets WHERE id=?1",
                 params![ticket, revision],
@@ -686,7 +690,7 @@ impl Store {
             params![ticket,revision,evidence],
         )?;
         tx.execute(
-            "UPDATE tickets SET revision=revision+1, waiting=CASE WHEN state='stopped' THEN NULL
+            "UPDATE tickets SET revision=revision+1, waiting=CASE WHEN state IN ('stopped','delivered') THEN NULL
                 ELSE '已核对在途资源，等待明确续办' END WHERE id=?1",
             [ticket],
         )?;
@@ -695,6 +699,7 @@ impl Store {
     }
 
     pub fn owner_decision(&mut self, decision: &DecisionInput) -> Result<()> {
+        visibility::visible(&self.db, &decision.ticket_id)?;
         let tx = self.db.transaction()?;
         let (state, scope, current): (String, String, u64) = tx.query_row(
             "SELECT t.state,t.scope,t.decision_revision FROM tickets t JOIN sessions s ON s.ticket_id=t.id
@@ -795,6 +800,7 @@ impl Store {
     }
 
     pub fn owner_continuation(&mut self, input: &ContinuationInput) -> Result<()> {
+        visibility::visible(&self.db, &input.ticket_id)?;
         let tx = self.db.transaction()?;
         let (state, scope, revision, decisions, paused): (String, String, i64, u64, bool) = tx
             .query_row(
@@ -1120,6 +1126,7 @@ impl Store {
                 params![ticket, title, text],
             )?;
         }
+        visibility::visible(&tx, &ticket)?;
         let state: String = tx
             .query_row("SELECT state FROM tickets WHERE id=?1", [&ticket], |row| {
                 row.get(0)
@@ -1415,7 +1422,7 @@ impl Store {
                 "SELECT q.ticket_id,s.file,s.cwd,s.instance,s.activation,q.node,s.seen,t.state
              FROM questions q JOIN sessions s ON s.id=q.session_id AND s.ticket_id=q.ticket_id
              JOIN tickets t ON t.id=q.ticket_id
-             WHERE q.id=?1 AND q.pending=1 AND q.version=?2 AND q.session_id=?3",
+             WHERE t.visibility='board' AND q.id=?1 AND q.pending=1 AND q.version=?2 AND q.session_id=?3",
                 params![id, reference.version, reference.session_id],
                 |row| {
                     Ok((
@@ -1469,8 +1476,19 @@ impl Store {
         Ok(reference.version + 1)
     }
 
-    pub fn stop(&mut self, ticket: &str) -> Result<()> {
+    pub fn stop(&mut self, ticket: &str, revision: Option<i64>) -> Result<()> {
         let tx = self.db.transaction()?;
+        visibility::visible(&tx, ticket)?;
+        if let Some(revision) = revision {
+            let current: i64 = tx.query_row(
+                "SELECT revision FROM tickets WHERE id=?1",
+                [ticket],
+                |row| row.get(0),
+            )?;
+            if current != revision {
+                return Err(Failure::Conflict);
+            }
+        }
         let updated = tx.execute(
             "UPDATE tickets SET state='stopped', execution='已收到停止指令', waiting=NULL, revision=revision+1
              WHERE id=?1 AND state NOT IN ('stopped','delivered')", [ticket],
@@ -1497,10 +1515,34 @@ impl Store {
         Ok(())
     }
 
-    pub fn snapshot(&self) -> Result<Snapshot> {
+    pub fn snapshot(&self, page: visibility::Page, launch: Option<&Launch>) -> Result<Snapshot> {
+        const HISTORY_LIMIT: usize = 40;
+        let view = if page.view.is_empty() {
+            "board"
+        } else {
+            &page.view
+        };
+        if !matches!(view, "board" | "archived" | "trash")
+            || page.search.len() > 512
+            || page.before.is_some_and(|id| id <= 0 || view == "board")
+            || page
+                .ticket_id
+                .as_ref()
+                .is_some_and(|s| s.is_empty() || s.len() > 256)
+        {
+            return Err(Failure::Invalid);
+        }
+        let mut views = visibility::counts(&self.db, launch)?;
+        let paged = view != "board" && page.ticket_id.is_none();
+        let mut cursor = None;
         let mut tickets = self.db.prepare(
-            "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,b.request_text
-             FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id ORDER BY t.rowid DESC",
+            "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,b.request_text,t.move_seq
+             FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id
+             WHERE ((?1 IS NULL AND t.visibility=?2) OR t.id=?1)
+             AND (?3 IS NULL OR t.move_seq<?3)
+             AND (?4='' OR instr(lower(t.title),lower(?4)) OR instr(lower(t.id),lower(?4)) OR EXISTS(
+                 SELECT 1 FROM json_each(t.tags) WHERE instr(lower(value),lower(?4))))
+             ORDER BY t.move_seq DESC,t.rowid DESC LIMIT ?5",
         )?;
         let mut sessions = self
             .db
@@ -1510,8 +1552,19 @@ impl Store {
                 AND pending=1 ORDER BY rowid",
         )?;
         let mut cards = Vec::new();
-        let mut rows = tickets.query([])?;
+        let mut rows = tickets.query(params![
+            page.ticket_id,
+            view,
+            page.before,
+            page.search.trim(),
+            if paged { HISTORY_LIMIT as i64 + 1 } else { -1 }
+        ])?;
         while let Some(row) = rows.next()? {
+            if paged && cards.len() == HISTORY_LIMIT {
+                views.next = cursor;
+                break;
+            }
+            cursor = Some(row.get::<_, i64>(15)?);
             let ticket: String = row.get(0)?;
             let mut linked = Vec::new();
             let mut entries = sessions.query([&ticket])?;
@@ -1547,6 +1600,7 @@ impl Store {
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
             cards.push(TicketView {
+                card: visibility::card(&self.db, &ticket, launch)?.0,
                 decision_revision: row.get(11)?,
                 project_id: row.get(12)?,
                 resource_claims: resources::view(&self.db, &ticket)?,
@@ -1575,6 +1629,7 @@ impl Store {
             });
         }
         Ok(Snapshot {
+            views,
             protocol: 2,
             tickets: cards,
             execution_limit: self.execution_limit()?,
@@ -1600,7 +1655,7 @@ impl Store {
                 t.decision_revision,t.profile_id,t.profile_pin
              FROM tickets t LEFT JOIN receipts r ON r.ticket_id=t.id
              LEFT JOIN board_targets b ON b.ticket_id=t.id
-             WHERE (r.body IS NOT NULL OR b.ticket_id IS NOT NULL) AND t.state IN ('queued','ready','verification_ready')
+             WHERE t.visibility='board' AND (r.body IS NOT NULL OR b.ticket_id IS NOT NULL) AND t.state IN ('queued','ready','verification_ready')
                 AND t.paused=0 AND NOT EXISTS (
                     SELECT 1 FROM runs x WHERE x.ticket_id=t.id AND x.state IN ('active','unknown'))
              ORDER BY t.rowid",

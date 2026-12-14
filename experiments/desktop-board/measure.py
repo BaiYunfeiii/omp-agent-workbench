@@ -295,7 +295,7 @@ def phase(job, hwnd, seconds, gpu, minimized=False):
     return data
 
 
-def screenshot(hwnd, path):
+def screenshot(hwnd, path, *, sparse=False):
     # Only the test HWND, after measurement. Never copy pixels from the screen.
     w, h = size(hwnd)
     dc = check(api(G, 'CreateCompatibleDC', H, H)(None))
@@ -316,7 +316,9 @@ def screenshot(hwnd, path):
     finally:
         api(G, 'DeleteDC', W.BOOL, H)(dc)
 
-    if len(set(bgrx[w*h:3*w*h:44])) < 8:
+    # Short history lists can have no content in the middle half of the view.
+    sample = bgrx[::44] if sparse else bgrx[w*h:3*w*h:44]
+    if len(set(sample)) < 8:
         return 'blank'
     rgb = bytearray(w * h * 3)
     for i in range(3):

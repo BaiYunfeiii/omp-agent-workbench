@@ -35,8 +35,7 @@ pub fn enroll(db: &Connection, question: &str, version: i64, now: i64) -> rusqli
     Ok(())
 }
 
-const CURRENT: &str =
-    "q.pending=1 AND q.version=n.version AND t.state NOT IN ('delivered','stopped')";
+const CURRENT: &str = "q.pending=1 AND q.version=n.version AND t.visibility='board' AND t.state NOT IN ('delivered','stopped')";
 
 pub fn has_due(db: &Connection, now: i64) -> rusqlite::Result<bool> {
     db.query_row(

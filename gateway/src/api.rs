@@ -16,7 +16,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 
-use crate::store::board;
+use crate::store::{board, visibility};
 use crate::{
     deployment_events::{DeploymentEvent, DeploymentReceipt},
     launch::Launch,
@@ -140,6 +140,8 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/owner/inbox", post(owner_inbox))
         .route("/v2/owner/receipts/{id}", get(owner_receipt))
         .route("/v2/snapshot", get(snapshot))
+        .route("/v2/board/history", post(history))
+        .route("/v2/tickets/{id}/visibility", post(move_card))
         .route(
             "/v2/board/settings",
             get(board_settings).post(save_board_settings),
@@ -419,7 +421,32 @@ async fn owner_receipt(
 
 async fn snapshot(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Snapshot>> {
     app.control(&headers)?;
-    Ok(Json(app.db().snapshot()?))
+    Ok(Json(app.db().snapshot(
+        visibility::Page::default(),
+        app.launch.as_ref(),
+    )?))
+}
+
+async fn history(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(page): Json<visibility::Page>,
+) -> Result<Json<Snapshot>> {
+    app.control(&headers)?;
+    Ok(Json(app.db().snapshot(page, app.launch.as_ref())?))
+}
+
+async fn move_card(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(change): Json<visibility::Move>,
+) -> Result<Json<visibility::Moved>> {
+    app.control(&headers)?;
+    if !key(&change.event_id) {
+        return Err(Failure::Invalid);
+    }
+    Ok(Json(app.db().move_card(&id, change)?))
 }
 
 #[derive(Deserialize)]
@@ -785,6 +812,16 @@ async fn stop(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     app.control(&headers)?;
-    app.db().stop(&id)?;
+    let revision = headers
+        .get("x-ticket-revision")
+        .map(|h| {
+            h.to_str()
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .ok_or(Failure::Invalid)
+        })
+        .transpose()?;
+    app.db().stop(&id, revision)?;
     Ok(StatusCode::OK)
 }

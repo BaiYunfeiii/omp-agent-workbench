@@ -274,13 +274,16 @@ impl Drop for Menu {
     }
 }
 impl Menu {
-    fn new(view: &View) -> io::Result<Self> {
+    fn new(view: &View, pending: Option<Action>) -> io::Result<Self> {
         let raw = unsafe { CreatePopupMenu() };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
         let menu = Self(raw);
         let add = |label: &str, op: Option<Action>, enabled: bool| -> io::Result<()> {
+            let enabled = enabled
+                && (pending.is_none()
+                    || (op == Some(Action::Exit) && pending != Some(Action::Exit)));
             let flags = if label.is_empty() {
                 MF_SEPARATOR
             } else if enabled {
@@ -305,7 +308,15 @@ impl Menu {
         add(&view.gateway, None, false)?;
         add(&view.board, None, false)?;
         add("", None, false)?;
-        add("打开看板", Some(Action::Open), true)?;
+        add(
+            if view.gateway_owned {
+                "打开看板"
+            } else {
+                "启动 Gateway 并打开看板"
+            },
+            Some(Action::Open),
+            !view.external_gateway,
+        )?;
         add(
             "重启看板",
             Some(Action::RestartBoard),
@@ -314,8 +325,12 @@ impl Menu {
         add("关闭看板", Some(Action::CloseBoard), view.board_owned)?;
         add("", None, false)?;
         if view.gateway_owned {
-            add("重启 Gateway", Some(Action::RestartGateway), true)?;
-            add("停止 Gateway", Some(Action::StopGateway), true)?;
+            let idle = view.occupied.is_none_or(|n| n == 0);
+            add("重启 Gateway", Some(Action::RestartGateway), idle)?;
+            add("停止 Gateway", Some(Action::StopGateway), idle)?;
+            if !idle {
+                add("请先在看板核对受管占用", None, false)?;
+            }
         } else {
             add(
                 "启动 Gateway",
@@ -452,6 +467,7 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
         gateway_owned: false,
         board_owned: false,
         external_gateway: false,
+        occupied: None,
     };
     let mut pending = Some(Action::Open);
     commands
@@ -523,7 +539,7 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             }
             OPEN => Some(Action::Open),
             EXIT => Some(Action::Exit),
-            MENU => match Menu::new(&view) {
+            MENU => match Menu::new(&view, pending) {
                 Ok(menu) => menu.choose(hwnd, msg.wParam),
                 Err(_) => {
                     message(hwnd, "暂时无法打开菜单，请重试。", MB_ICONWARNING | MB_OK);
@@ -543,15 +559,26 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             continue;
         }
         let prompt = match action {
-            Action::Exit => Some(
-                "退出工作台将关闭看板、停止 Gateway 并中断本次启动的受管执行。\n未提交的草稿会丢失，已排队工单保留。确定退出？",
+            Action::Exit => Some(format!(
+                "退出将关闭看板并停止 Gateway。\n{}\n未提交的草稿会丢失，排队工单保留，手开终端不受影响。确定退出？",
+                view.occupied
+                    .map(|n| format!(
+                        "最近一次状态有 {n} 个受管名额被占用，本次启动组内的执行将中断。"
+                    ))
+                    .unwrap_or_else(|| "受管占用尚未确认，本次启动组内的执行将中断。".into())
+            )),
+            Action::Open if !view.gateway_owned && !view.external_gateway => Some(
+                "Gateway 已停止。重新启动并打开看板可能立即派发排队任务。确定继续？".to_owned(),
             ),
-            Action::CloseBoard | Action::RestartBoard => {
-                Some("关闭看板会丢失未提交的草稿。确定继续？")
+            Action::CloseBoard => {
+                Some("关闭看板会丢失未提交的草稿，后台继续运行。确定关闭？".to_owned())
+            }
+            Action::RestartBoard => {
+                Some("将关闭并重新打开看板，未提交的草稿会丢失。确定重启？".to_owned())
             }
             _ => None,
         };
-        if prompt.is_some_and(|text| !confirm(hwnd, text)) {
+        if prompt.is_some_and(|text| !confirm(hwnd, &text)) {
             continue;
         }
         commands

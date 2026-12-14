@@ -4,13 +4,15 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+**2026-12-15 本地构建。** [整理卡片与查看占用](docs/releases/card-cleanup.md)已实现。任务可归档、撤销和移入回收站，未启动的任务可直接查看配置步骤。升级前请先退出托盘并备份数据库。新版本会迁移到 V15，旧程序无法直接打开升级后的库。[长时间等答复时怎样释放资源](docs/poc/012-board-review/sessions.md)。
+
 **看板工具更新（本地构建）。** 新版生成的派工配置让看板新建和接续的主 Worker 使用本机 OMP 的工具与审批设置，包括免审。旧启动文件保持原行为。启用前请阅读[配置与切换说明](docs/releases/board-tasks.md#配置-omp)。以下 v0.1.3 下载包未包含这项更新。
 
 ## Windows x64 · v0.1.3
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.3/omp-agent-workbench-v0.1.3-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.3/omp-agent-workbench-v0.1.3-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.3)
 
-**从旧版升级时，请先备份。** 等受管任务结束，退出旧版 Gateway 和看板，备份数据库（默认在 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`）。新版首次打开旧库会迁移至 V14。回退到旧版需恢复升级前的备份。
+**从旧版升级时，请先备份。** 等受管任务结束，退出旧版 Gateway 和看板，备份数据库（默认在 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`）。下方 v0.1.3 包使用 V14。当前本地构建使用 V15。升级至 V15 后若需回退，必须用升级前的备份。
 
 1. 完整解压到新文件夹，保留 `app` 目录。双击顶层的 **`omp-workbench.exe`**，托盘会启动 Gateway 和看板。
 2. 在「设置」里选择默认工作目录，点「＋ 新建任务」写下要求。可临时换目录。启用 OMP 自动派工后，也能从「已有会话」搜索并选择已退出的会话，沿用原目录。任务类型由 Agent 判断。
@@ -22,7 +24,7 @@
 
 ## 从这里开始
 
-- [卡片归档与回收站设计](docs/poc/012-board-review/README.md) · [交互稿](docs/poc/012-board-review/interaction.html) · [53 项操作评审](docs/poc/012-board-review/controls.md) · [为什么 Worker 会打开终端](docs/poc/012-board-review/terminal.md)（设计评审，未实施）
+- [卡片归档与回收站设计](docs/poc/012-board-review/README.md) · [交互稿](docs/poc/012-board-review/interaction.html) · [53 项操作评审](docs/poc/012-board-review/controls.md) · [为什么 Worker 会打开终端](docs/poc/012-board-review/terminal.md)（卡片和按钮已更新，终端接入仍为设计）
 - [新建任务与工作目录 · 设计稿](docs/poc/011-session-adoption/README.md) · [试设默认目录](docs/poc/011-session-adoption/interaction.html#settings) · [试选会话](docs/poc/011-session-adoption/interaction.html#sessions) · [技术方案](docs/poc/011-session-adoption/technical.md)
 - [MVP 试用与验收](docs/releases/mvp.md) · [接单与定位](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [并行与恢复](docs/releases/increment-3.md) · [待办](docs/backlog.md)
 - [产品设计图册](docs/poc/008-prd-to-test/design.html) · [产品 PDF](docs/poc/008-prd-to-test/design.pdf) · [访谈原意](docs/poc/008-prd-to-test/discovery.md)

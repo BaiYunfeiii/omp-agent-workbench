@@ -254,7 +254,7 @@ impl Store {
             l.board_profile(Path::new(&change.cwd))?;
         }
         if self.db.execute(
-            "UPDATE board_settings SET cwd=?1,location_key=?2,revision=revision+1
+            "UPDATE board_settings SET cwd=?1,location_key=?2,revision=revision+(cwd IS NOT ?1 OR location_key IS NOT ?2)
            WHERE singleton=1 AND instance=?3 AND revision=?4",
             params![change.cwd, key, change.instance, change.revision],
         )? != 1
@@ -287,13 +287,14 @@ impl Store {
     pub fn annotate(&self, item: &mut Candidate) -> Result<()> {
         let mut stmt=self.db.prepare("SELECT t.id,t.revision,t.state,s.seen,s.cwd,t.paused,
            EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state IN ('active','unknown')),
-           EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND session_id=s.id AND pending=1 AND kind IN ('ask','approval'))
+           EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND session_id=s.id AND pending=1 AND kind IN ('ask','approval')),t.visibility
            FROM sessions s JOIN tickets t ON t.id=s.ticket_id WHERE s.id=?1")?;
         let mut rows = stmt.query([&item.session_id])?;
         if let Some(r) = rows.next()? {
             let ticket: String = r.get(0)?;
             let state: String = r.get(2)?;
             let cwd: String = r.get(4)?;
+            let location: String = r.get(8)?;
             let conflict = r.get::<_, i64>(3)? >= now() - LEASE_SECONDS
                 || r.get::<_, bool>(5)?
                 || r.get::<_, bool>(6)?
@@ -303,12 +304,30 @@ impl Store {
             item.ticket_id = Some(ticket);
             item.ticket_revision = Some(r.get(1)?);
             let manual:bool=self.db.query_row("SELECT scope='manual' AND NOT EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=tickets.id) FROM tickets WHERE id=?1",[item.ticket_id.as_ref().unwrap()],|r|r.get(0))?;
+            if location != "board" {
+                item.blocked = Some(
+                    if location == "archived" {
+                        "原单已归档，请先恢复"
+                    } else {
+                        "原单在回收站，请先还原"
+                    }
+                    .into(),
+                );
+                return Ok(());
+            }
             if !manual || conflict || rows.next()?.is_some() {
                 item.blocked = Some("请先核对原工单".into())
             }
         }
-        if let Some(state)=self.db.query_row("SELECT t.state FROM board_targets b JOIN tickets t ON t.id=b.ticket_id WHERE b.resume_id=?1",[&item.session_id],|r|r.get::<_,String>(0)).optional()? {
-            item.blocked=Some(if state=="stopped"{"原工单已叫停，请先核对"}else{"已在等待接续"}.into());
+        if let Some((state,ticket))=self.db.query_row("SELECT CASE WHEN t.visibility='board' THEN t.state ELSE t.visibility END, t.id FROM board_targets b JOIN tickets t ON t.id=b.ticket_id WHERE b.resume_id=?1",[&item.session_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? {
+            item.ticket_id=Some(ticket);
+            item.blocked=Some(match state.as_str(){
+                "archived"=>"原单已归档，请先恢复",
+                "trash"=>"原单在回收站，请先还原",
+                "stopped"=>"原工单已叫停，请先核对",
+                "delivered"=>"原工单已交付，请先核对",
+                _=>"已关联接续工单",
+            }.into());
         }
         Ok(())
     }

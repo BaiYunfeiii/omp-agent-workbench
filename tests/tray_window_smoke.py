@@ -222,6 +222,9 @@ def run(exe, folder, binaries):
             invoke("停止 Gateway")
             wait(lambda: "Gateway　已停止" in latest(), "gateway stopped")
             assert board() == current
+            notify(1024)  # Opening a stopped service requires a deliberate choice.
+            answer(False)
+            assert "Gateway　已停止" in latest()
             invoke("启动 Gateway")
             wait(lambda: "Gateway　运行中" in latest(), "gateway back")
             assert board() == current

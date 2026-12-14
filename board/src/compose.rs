@@ -14,6 +14,7 @@ pub(super) struct Composer {
     panel: Option<Panel>,
     settings: Option<Settings>,
     draft_dir: Option<String>,
+    folder_picked: bool,
     once: Option<String>,
     request: Entity<TagInput>,
     search: Entity<TagInput>,
@@ -30,12 +31,15 @@ pub(super) struct Composer {
     cursor: usize,
     list_scroll: ScrollHandle,
     last_search: String,
+    discard: bool,
+    guide: bool,
+    copied: bool,
 }
 
 impl Composer {
     pub(super) fn new(cx: &mut Context<Board>) -> Self {
-        let request = cx.new(|cx| TagInput::editor(cx, "说说你想要的结果，或者接下来的工作…", 4));
-        let search = cx.new(|cx| TagInput::editor(cx, "搜索标题、目录、会话 ID", 1));
+        let request = cx.new(|cx| TagInput::editor(cx, "想让 OMP 做什么？", 4));
+        let search = cx.new(|cx| TagInput::editor(cx, "搜索标题、目录或输入完整会话 ID", 1));
         cx.observe(&request, |_: &mut Board, _, cx| cx.notify())
             .detach();
         cx.observe(&search, |board: &mut Board, search, cx| {
@@ -44,6 +48,12 @@ impl Composer {
             if draft.last_search != query {
                 draft.cursor = 0;
                 draft.last_search = query.to_owned();
+                draft.cursor = draft
+                    .selection(cx)
+                    .iter()
+                    .position(|i| i.blocked.is_none())
+                    .unwrap_or(0);
+                draft.list_scroll.set_offset(Point::default());
             }
             cx.notify();
         })
@@ -54,6 +64,7 @@ impl Composer {
             panel: None,
             settings: None,
             draft_dir: None,
+            folder_picked: false,
             once: None,
             session: None,
             reply: None,
@@ -67,6 +78,9 @@ impl Composer {
             generation: 0,
             cursor: 0,
             last_search: String::new(),
+            discard: false,
+            guide: false,
+            copied: false,
             list_scroll: ScrollHandle::new(),
         }
     }
@@ -188,6 +202,11 @@ fn remember(request: &Submission) -> std::io::Result<()> {
 }
 
 impl Board {
+    pub(super) fn open_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_composer(true, window, cx);
+        self.composer.guide = true;
+    }
+
     pub(super) fn open_composer(
         &mut self,
         settings: bool,
@@ -214,7 +233,7 @@ impl Board {
                     t.working_directory.clone()?,
                 ))
             });
-        if self.selected.is_some() && reply.is_none() {
+        if !settings && self.selected.is_some() && reply.is_none() {
             return;
         }
         let draft = &mut self.composer;
@@ -241,6 +260,9 @@ impl Board {
             Panel::Task
         });
         draft.settings = None;
+        draft.guide = false;
+        draft.copied = false;
+        draft.discard = false;
         draft.error = None;
         draft.loading = true;
         draft.generation += 1;
@@ -270,8 +292,37 @@ impl Board {
                 match reply {
                     Ok((options, retry)) => {
                         draft.draft_dir = options.cwd.clone();
+                        draft.folder_picked = false;
                         if !settings {
                             if let Some(request) = &retry {
+                                if draft.reply.is_some()
+                                    && draft.reply.as_ref().map(|r| r.ticket_id.as_str())
+                                        != request.clarify.as_ref().map(|r| r.ticket_id.as_str())
+                                {
+                                    draft.error = Some("请先到「新建任务」检查上次提交。".into());
+                                    cx.notify();
+                                    return;
+                                }
+                                if draft.saved_draft.is_none()
+                                    && (draft
+                                        .request
+                                        .read(cx)
+                                        .value()
+                                        .is_some_and(|v| !v.is_empty())
+                                        || draft.session.is_some()
+                                        || draft.once.is_some())
+                                {
+                                    draft.saved_draft = Some((
+                                        draft
+                                            .request
+                                            .read(cx)
+                                            .value()
+                                            .unwrap_or_default()
+                                            .to_owned(),
+                                        draft.session.take(),
+                                        draft.once.take(),
+                                    ));
+                                }
                                 draft.request.update(cx, |edit, cx| {
                                     edit.replace_all(request.text.clone(), cx)
                                 });
@@ -297,6 +348,21 @@ impl Board {
         if draft.busy {
             return;
         }
+        if draft.reply.is_some()
+            && draft.panel == Some(Panel::Task)
+            && draft.retry.is_none()
+            && !draft.discard
+            && draft
+                .request
+                .read(cx)
+                .value()
+                .is_none_or(|v| !v.trim().is_empty())
+        {
+            draft.discard = true;
+            cx.notify();
+            return;
+        }
+        draft.discard = false;
         draft.generation += 1;
         draft.loading = false;
         draft.error = None;
@@ -308,6 +374,15 @@ impl Board {
             draft.panel = Some(Panel::Task)
         } else {
             draft.panel = None;
+            // A pending request is already saved under its original event ID.
+            // Do not turn that same request into an unrelated draft on reopen.
+            if draft.retry.take().is_some() {
+                draft
+                    .request
+                    .update(cx, |input, cx| input.replace_all(String::new(), cx));
+                draft.session = None;
+                draft.once = None;
+            }
             draft.restore(cx);
         }
         cx.notify();
@@ -325,6 +400,13 @@ impl Board {
             || draft.request.read(cx).value().is_none()
             || draft.search.read(cx).value().is_none()
         {
+            return;
+        }
+        if draft.discard {
+            if key.key == "escape" {
+                draft.discard = false;
+                cx.notify()
+            }
             return;
         }
         if key.key == "escape" {
@@ -368,14 +450,14 @@ impl Board {
     }
 
     fn choose_folder(&mut self, temporary: bool, cx: &mut Context<Self>) {
-        if self.composer.busy {
+        if self.composer.busy || self.sync != SyncState::Current {
             return;
         }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择 Agent 工作目录".into()),
+            prompt: Some("选择工作目录".into()),
         });
         let generation = self.composer.generation;
         self.composer.busy = true;
@@ -394,6 +476,7 @@ impl Board {
                                 draft.once = Some(path.into());
                             } else {
                                 draft.draft_dir = Some(path.into());
+                                draft.folder_picked = true;
                             }
                             draft.error = None;
                         }
@@ -410,7 +493,7 @@ impl Board {
 
     fn save_directory(&mut self, cx: &mut Context<Self>) {
         let draft = &mut self.composer;
-        if draft.busy || self.sync != SyncState::Current {
+        if draft.busy || self.sync != SyncState::Current || !draft.folder_picked {
             return;
         }
         let (Some(client), Some(settings), Some(path)) = (
@@ -438,7 +521,7 @@ impl Board {
                         draft.error = Some("设置已更新，请关闭后重新打开".into())
                     }
                     Err(Problem::Permission | Problem::Rejected) => {
-                        draft.error = Some("请选可访问的目录。派工开启时须在可信项目内。".into())
+                        draft.error = Some("请选一个允许使用的目录。".into())
                     }
                     Err(e) => draft.error = Some(e.message().into()),
                 }
@@ -454,7 +537,7 @@ impl Board {
             return;
         };
         let draft = &mut self.composer;
-        if draft.loading || draft.busy || draft.retry.is_some() {
+        if self.sync != SyncState::Current || draft.loading || draft.busy || draft.retry.is_some() {
             return;
         }
         draft.error = None;
@@ -504,6 +587,18 @@ impl Board {
                     }
                     Err(_) => draft.error = Some("会话查询失败，请检查 OMP 启动配置后重试".into()),
                 }
+                let visible = draft.selection(cx);
+                if !more
+                    || !visible
+                        .get(draft.cursor)
+                        .is_some_and(|v| v.blocked.is_none())
+                {
+                    draft.cursor = visible
+                        .iter()
+                        .position(|item| item.blocked.is_none())
+                        .unwrap_or(0);
+                    draft.list_scroll.scroll_to_item(draft.cursor);
+                }
                 cx.notify();
             });
         })
@@ -513,7 +608,7 @@ impl Board {
 
     fn submit_task(&mut self, cx: &mut Context<Self>) {
         let draft = &mut self.composer;
-        if self.sync != SyncState::Current || !draft.valid(cx) {
+        if self.sync != SyncState::Current || draft.discard || !draft.valid(cx) {
             return;
         }
         let (Some(client), Some(settings)) = (self.client.clone(), draft.settings.as_ref()) else {
@@ -535,15 +630,14 @@ impl Board {
         draft.busy = true;
         let executor = cx.background_executor().clone();
         cx.spawn(async move |board, cx| {
-            let (result, unknown, request) = executor
+            let (result, unknown, request, current) = executor
                 .spawn(async move {
                     if !retry && remember(&input).is_err() {
                         return (
-                            Err(Problem::Configuration(
-                                "另有待核对的提交或本地记录不可写，请重新打开",
-                            )),
+                            Err(Problem::Configuration("提交记录未保存，请重新打开任务。")),
                             false,
                             input,
+                            None,
                         );
                     }
                     let response = client.submit(&input);
@@ -551,7 +645,18 @@ impl Board {
                     if !unknown && let Some(path) = pending_path(&input) {
                         let _ = fs::remove_file(path);
                     }
-                    (response, unknown, input)
+                    let current = if retry {
+                        response.as_ref().ok().and_then(|receipt| {
+                            client
+                                .history("board", "", None, Some(&receipt.ticket_id))
+                                .ok()?
+                                .tickets
+                                .pop()
+                        })
+                    } else {
+                        None
+                    };
+                    (response, unknown, input, current)
                 })
                 .await;
             let _ = board.update(cx, |board, cx| {
@@ -567,24 +672,48 @@ impl Board {
                             .request
                             .update(cx, |edit, cx| edit.replace_all(String::new(), cx));
                         draft.restore(cx);
+                        let location = current
+                            .as_ref()
+                            .and_then(|t| t.card.as_ref())
+                            .map(|c| c.location.as_str())
+                            .unwrap_or("board");
+                        let target = match location {
+                            "archived" => "archived",
+                            "trash" => "trash",
+                            _ => "board",
+                        };
+                        board.go_view(target, cx);
+                        if target != "board" {
+                            board.library.query = receipt.ticket_id.clone();
+                            board
+                                .library
+                                .search
+                                .update(cx, |i, cx| i.replace_all(receipt.ticket_id.clone(), cx));
+                            board.poll(cx);
+                        } else {
+                            board.tags.clear()
+                        }
                         board.select(Some(receipt.ticket_id), cx);
-                        board.notice = Some((
-                            if receipt.state == "paused" {
-                                "已受理 · 未开启派工，已暂缓"
+                        let message = if retry {
+                            if current.is_some() {
+                                format!("已确认提交 · {}", library::label(target))
                             } else {
-                                "已受理，等待执行"
+                                "已收到原任务，请查看最新状态".into()
                             }
-                            .into(),
-                            false,
-                        ));
+                        } else if receipt.state == "paused" {
+                            "任务已保存".into()
+                        } else {
+                            "任务已提交".into()
+                        };
+                        board.notice = Some((message, false));
                     }
                     Err(error) => {
                         draft.retry = unknown.then_some(request);
                         draft.error = Some(
                             match error {
-                                Problem::Stale => "目录、任务或会话已变化，请重新打开并核对",
-                                Problem::Permission => "无权在所选目录启动，请核对可信配置",
-                                Problem::Rejected => "未受理，请检查正文、目录和会话",
+                                Problem::Stale => "任务信息已变化，请重新打开。",
+                                Problem::Permission => "此目录不在允许的范围内。",
+                                Problem::Rejected => "请检查任务内容、目录和会话。",
                                 _ => error.message(),
                             }
                             .into(),
@@ -602,10 +731,12 @@ impl Board {
         let draft = &self.composer;
         let settings = draft.panel != Some(Panel::Task);
         let enabled = self.sync == SyncState::Current && !draft.busy;
-        let title = if settings {
+        let title = if settings && draft.guide {
+            "配置 OMP"
+        } else if settings {
             "工作台设置"
         } else if draft.reply.is_some() {
-            "补充原委托"
+            "补充说明"
         } else {
             "新建任务"
         };
@@ -625,19 +756,119 @@ impl Board {
                     .child(text(title, 20., INK).font_weight(FontWeight::BOLD))
                     .child(div().flex_1())
                     .child(
-                        button("dismiss-compose", "关闭", None, !draft.busy)
-                            .on_click(cx.listener(|b, _, _, cx| b.dismiss(cx))),
+                        button(
+                            "dismiss-compose",
+                            if draft.choices.is_some() || draft.panel == Some(Panel::FirstRun) {
+                                "返回"
+                            } else if draft.discard {
+                                "返回"
+                            } else {
+                                "关闭"
+                            },
+                            None,
+                            !draft.busy,
+                        )
+                        .on_click(cx.listener(|b, _, _, cx| {
+                            if b.composer.discard {
+                                b.composer.discard = false;
+                                cx.notify()
+                            } else {
+                                b.dismiss(cx)
+                            }
+                        })),
                     ),
             );
-        if let Some(pref) = &draft.settings {
-            if settings {
+        if draft.discard {
+            panel = panel
+                .child(text("补充内容尚未提交。要放弃这次补充吗？", 14., AMBER))
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .child(
+                            button("keep-supplement", "继续填写", Some(TEAL), true).on_click(
+                                cx.listener(|b, _, _, cx| {
+                                    b.composer.discard = false;
+                                    cx.notify()
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("discard-supplement", "放弃补充", None, true)
+                                .on_click(cx.listener(|b, _, _, cx| b.dismiss(cx))),
+                        ),
+                );
+        } else if let Some(pref) = &draft.settings {
+            if settings && draft.guide {
+                panel = panel
+                    .child(
+                        text(
+                            if pref.dispatch {
+                                "现在已开启自动执行。重新配置前，请先等任务结束。"
+                            } else {
+                                "任务可以先保存。配置完成后，在任务里点「开始任务」。"
+                            },
+                            14.,
+                            INK,
+                        )
+                        .whitespace_normal(),
+                    )
+                    .child(text("1. 在解压目录打开 PowerShell。", 14., INK))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(text("2. 粘贴命令，按提示选择可信目录。", 14., INK))
+                            .child(div().flex_1())
+                            .child(
+                                button(
+                                    "copy-setup",
+                                    if draft.copied {
+                                        "已复制"
+                                    } else {
+                                        "复制配置命令"
+                                    },
+                                    Some(TEAL),
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |b, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            include_str!("prepare-omp.ps1").to_string(),
+                                        ));
+                                        b.composer.copied = true;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        text(
+                            "3. 检查新配置，退出托盘，在同一窗口运行 .\\omp-workbench.exe",
+                            14.,
+                            INK,
+                        )
+                        .whitespace_normal(),
+                    )
+                    .child(
+                        text(
+                            "新配置沿用 OMP 的审批设置，可能免审。重启后排队任务可能立即运行。",
+                            13.,
+                            AMBER,
+                        )
+                        .whitespace_normal(),
+                    )
+                    .child(row().justify_end().child(
+                        button("guide-settings", "返回目录设置", None, true).on_click(cx.listener(
+                            |b, _, _, cx| {
+                                b.composer.guide = false;
+                                cx.notify();
+                            },
+                        )),
+                    ));
+            } else if settings {
                 panel = panel
                     .child(
                         row()
-                            .child(
-                                text("Agent 默认工作目录", 14., INK)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
+                            .child(text("默认工作目录", 14., INK).font_weight(FontWeight::SEMIBOLD))
                             .child(div().flex_1())
                             .child(
                                 button("choose-directory", "选择文件夹", None, enabled).on_click(
@@ -655,30 +886,41 @@ impl Board {
                             .rounded(px(8.))
                             .child(directory_text(draft.draft_dir.as_deref())),
                     )
+                    .child(text("新任务使用此目录，已有会话沿用原目录。", 13., MUTED))
                     .child(text(
-                        "多个仓库可共用一个上级目录。只影响之后提交的新任务，已有会话沿用原目录。",
-                        13.,
-                        MUTED,
-                    ))
-                    .child(text(
-                        if pref.dispatch {
-                            "自动派工已开启，请选择启动配置允许的目录。"
+                        if pref.sessions {
+                            "OMP 已配置，任务会自动开始。"
+                        } else if pref.dispatch {
+                            "自动执行已开启，暂不能选择已有会话。"
                         } else {
-                            "当前仅收件。保存目录不会开启自动派工。"
+                            "自动执行未开启。请先配置 OMP。"
                         },
                         13.,
                         if pref.dispatch { TEAL } else { AMBER },
                     ))
                     .child(
-                        row().justify_end().child(
-                            button(
-                                "save-directory",
-                                "保存",
-                                Some(TEAL),
-                                enabled && draft.draft_dir.is_some(),
-                            )
-                            .on_click(cx.listener(|b, _, _, cx| b.save_directory(cx))),
-                        ),
+                        row()
+                            .gap(px(8.))
+                            .child(button("launch-guide", "查看配置步骤", None, true).on_click(
+                                cx.listener(|b, _, _, cx| {
+                                    b.composer.guide = true;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                button(
+                                    "save-directory",
+                                    if draft.panel == Some(Panel::FirstRun) {
+                                        "保存并返回"
+                                    } else {
+                                        "保存"
+                                    },
+                                    Some(TEAL),
+                                    enabled && draft.draft_dir.is_some() && draft.folder_picked,
+                                )
+                                .on_click(cx.listener(|b, _, _, cx| b.save_directory(cx))),
+                            ),
                     );
             } else if draft.choices.is_some() {
                 panel = panel.child(self.session_picker(cx));
@@ -691,8 +933,7 @@ impl Board {
                     .min_h_0()
                     .id("form-body")
                     .overflow_y_scroll();
-                body = body
-                    .child(text("想让 Agent 做什么？", 14., INK).font_weight(FontWeight::SEMIBOLD));
+                body = body.child(text("任务内容", 14., INK).font_weight(FontWeight::SEMIBOLD));
                 if locked {
                     body = body.child(
                         text(
@@ -712,11 +953,15 @@ impl Board {
                 }
                 if let Some(reply) = &draft.reply {
                     body = body
-                        .child(text(format!("沿用工单 {}", reply.ticket_id), 13., TEAL))
+                        .child(text(
+                            format!("继续任务 {}", short_id(&reply.ticket_id)),
+                            13.,
+                            TEAL,
+                        ))
                         .child(directory_text(draft.cwd()));
                 } else {
                     let session_line = current.map_or_else(
-                        || "新开会话".to_string(),
+                        || "新会话".to_string(),
                         |s| {
                             format!(
                                 "{} · …{}",
@@ -726,7 +971,7 @@ impl Board {
                         },
                     );
                     body = body
-                        .child(text("已有会话（选填）", 13., MUTED))
+                        .child(text("会话", 13., MUTED))
                         .child(
                             row()
                                 .gap(px(6.))
@@ -738,24 +983,41 @@ impl Board {
                                 .border_color(rgb(0xc7d6da))
                                 .child(text(session_line, 14., INK).min_w_0().truncate().flex_1())
                                 .when(current.is_some() && !locked, |bar| {
-                                    bar.child(button("clear-session", "清除", None, true).on_click(
-                                        cx.listener(|b, _, _, cx| {
-                                            cx.stop_propagation();
-                                            b.composer.session = None;
-                                            b.composer.error = None;
-                                            cx.notify();
-                                        }),
-                                    ))
+                                    bar.child(
+                                        button("clear-session", "改用新会话", None, true).on_click(
+                                            cx.listener(|b, _, _, cx| {
+                                                cx.stop_propagation();
+                                                b.composer.session = None;
+                                                b.composer.error = None;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
                                 })
                                 .child(text(
                                     if pref.sessions {
-                                        "选择  ▾"
+                                        if current.is_some() {
+                                            "更换  ▾"
+                                        } else {
+                                            "选择  ▾"
+                                        }
                                     } else {
-                                        "未配置 OMP"
+                                        if pref.dispatch {
+                                            "会话查询未开启 · 查看配置"
+                                        } else {
+                                            "查看配置"
+                                        }
                                     },
                                     13.,
                                     if pref.sessions { TEAL } else { MUTED },
                                 ))
+                                .when(enabled && !pref.sessions && !locked, |bar| {
+                                    bar.cursor_pointer().on_click(cx.listener(|b, _, _, cx| {
+                                        b.composer.panel = Some(Panel::FirstRun);
+                                        b.composer.guide = true;
+                                        cx.notify()
+                                    }))
+                                })
                                 .when(enabled && pref.sessions && !locked, |bar| {
                                     bar.cursor_pointer().on_click(cx.listener(
                                         |b, _, window, cx| b.list_sessions(false, window, cx),
@@ -766,8 +1028,8 @@ impl Board {
                             content.child(text(
                                 item.ticket_id
                                     .as_ref()
-                                    .map(|s| format!("沿用工单 {s}"))
-                                    .unwrap_or_else(|| "接续原会话，自动新建工单".into()),
+                                    .map(|s| format!("继续任务 {}", short_id(s)))
+                                    .unwrap_or_else(|| "用此会话新建任务".into()),
                                 12.,
                                 TEAL,
                             ))
@@ -778,7 +1040,7 @@ impl Board {
                                 .mt(px(3.))
                                 .child(text(
                                     if current.is_some() {
-                                        "原会话目录"
+                                        "会话目录"
                                     } else if draft.once.is_some() {
                                         "本次工作目录"
                                     } else {
@@ -793,15 +1055,18 @@ impl Board {
                                         button(
                                             "once",
                                             if draft.cwd().is_some() {
-                                                "仅本次更换"
+                                                "临时更换"
                                             } else {
-                                                "去设置"
+                                                "选择默认目录"
                                             },
                                             None,
                                             enabled,
                                         )
                                         .on_click(
-                                            cx.listener(|b, _, _, cx| {
+                                            cx.listener(move |b, _, _, cx| {
+                                                if !enabled {
+                                                    return;
+                                                }
                                                 if b.composer.cwd().is_none() {
                                                     b.composer.panel = Some(Panel::FirstRun);
                                                     cx.notify();
@@ -829,9 +1094,9 @@ impl Board {
                         .child(directory_text(draft.cwd()));
                 }
                 let status = if pending {
-                    "上次结果不明，按原编号核对。若未送达将完成投递。"
+                    "如果上次没送达，将重新提交。"
                 } else if !pref.dispatch {
-                    "仅收件 · 提交后暂缓，开启派工后须手动继续"
+                    "任务会保存，暂不执行。"
                 } else {
                     "Ctrl + Enter 提交"
                 };
@@ -857,7 +1122,11 @@ impl Board {
                                 if draft.busy {
                                     "处理中…"
                                 } else if pending {
-                                    "核对本次提交"
+                                    "检查并补发"
+                                } else if draft.reply.is_some() {
+                                    "提交补充"
+                                } else if !pref.dispatch {
+                                    "保存任务"
                                 } else {
                                     "提交任务"
                                 },
@@ -878,7 +1147,7 @@ impl Board {
             panel = panel.child(text("正在读取工作目录…", 14., MUTED));
         }
         if self.sync != SyncState::Current {
-            panel = panel.child(text("等待工作台重新连接", 13., AMBER));
+            panel = panel.child(text("等待后台重新连接", 13., AMBER));
         }
         if let Some(message) = draft.error.as_ref() {
             panel = panel.child(text(message.clone(), 13., AMBER));
@@ -914,9 +1183,9 @@ impl Board {
             let available = item.blocked.is_none();
             let description = item.blocked.clone().unwrap_or_else(|| {
                 if item.ticket_id.is_some() {
-                    "沿用原单".into()
+                    "继续原任务".into()
                 } else {
-                    "新建工单".into()
+                    "新建任务".into()
                 }
             });
             let time = chrono::DateTime::parse_from_rfc3339(&item.updated_at)
@@ -985,7 +1254,7 @@ impl Board {
                     if draft.loading {
                         "正在查询 OMP…"
                     } else {
-                        "没有匹配的可见会话"
+                        "没有匹配项。可尝试输入完整会话 ID。"
                     },
                     13.,
                     MUTED,
@@ -996,16 +1265,12 @@ impl Board {
         column()
             .gap(px(10.))
             .min_h_0()
-            .child(text("已有会话 · 仅显示可信工作目录内的会话", 13., MUTED))
+            .child(text("已有会话 · 仅搜索已加载的列表", 13., MUTED))
             .child(draft.search.clone())
             .child(list)
             .child(
                 row()
                     .gap(px(10.))
-                    .child(
-                        button("cancel-picker", "返回", None, true)
-                            .on_click(cx.listener(|b, _, _, cx| b.dismiss(cx))),
-                    )
                     .child(div().flex_1())
                     .child(
                         button(
@@ -1013,7 +1278,7 @@ impl Board {
                             if uuid::Uuid::parse_str(draft.last_search.trim()).is_ok() {
                                 "查找完整 ID"
                             } else {
-                                "刷新"
+                                "刷新列表"
                             },
                             None,
                             !draft.loading,
@@ -1024,7 +1289,13 @@ impl Board {
                     )
                     .when(draft.next.is_some(), |bar| {
                         bar.child(
-                            button("next-page", "加载更多", None, !draft.loading).on_click(
+                            button(
+                                "next-page",
+                                "加载更多",
+                                None,
+                                !draft.loading && self.sync == SyncState::Current,
+                            )
+                            .on_click(
                                 cx.listener(|b, _, window, cx| b.list_sessions(true, window, cx)),
                             ),
                         )
@@ -1046,16 +1317,16 @@ fn path_tail(path: &str) -> String {
 }
 
 fn directory_text(path: Option<&str>) -> Div {
-    // Break long path components visually. Never change the path used for launch.
+    // Allow wrapping at path separators without changing the submitted path.
     let mut display = String::new();
-    let mut units = 0;
+    let mut width = 0;
     for ch in path.unwrap_or("尚未设置").chars() {
-        units += if ch.is_ascii() { 1 } else { 2 };
-        if units > 68 {
-            display.push('\n');
-            units = if ch.is_ascii() { 1 } else { 2 };
-        }
         display.push(ch);
+        width += if ch.is_ascii() { 1 } else { 2 };
+        if matches!(ch, '/' | '\\') || width >= 55 {
+            display.push('\u{200b}');
+            width = 0;
+        }
     }
     text(display, 13., INK).w_full().whitespace_normal()
 }

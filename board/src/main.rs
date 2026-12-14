@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod compose;
+mod library;
+use library::{Library, Sheet};
 mod gateway;
 mod tag_input;
 
@@ -15,7 +17,7 @@ use tag_input::TagInput;
 const LANES: [(&str, &str, u32, u32); 3] = [
     ("待我处理", "attention", 0xf5f0e9, 0x925410),
     ("进行中", "progress", 0xeaf0f8, 0x2c58ab),
-    ("已交付", "done", 0xe6f2ee, 0x087768),
+    ("已结束", "done", 0xe6f2ee, 0x087768),
 ];
 const INK: u32 = 0x142f3b;
 const MUTED: u32 = 0x536973;
@@ -66,19 +68,20 @@ fn icon(name: &'static str, size: f32, color: u32) -> Svg {
         .text_color(rgb(color))
 }
 
-fn execution_text(ticket: &Ticket) -> String {
-    if ticket.execution_gate() == Some(true) {
-        format!("已暂停新执行 · {}", ticket.execution())
+fn short_id(id: &str) -> String {
+    if id.chars().count() <= 12 {
+        id.into()
     } else {
-        ticket.execution().to_owned()
-    }
-}
-
-fn waiting_text(reason: &str) -> String {
-    if reason.starts_with("等") {
-        reason.to_owned()
-    } else {
-        format!("等待 · {reason}")
+        format!(
+            "…{}",
+            id.chars()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<String>()
+        )
     }
 }
 
@@ -170,7 +173,7 @@ fn decisions_details(decisions: &[Decision]) -> Div {
         .p(px(11.))
         .rounded(px(8.))
         .bg(rgb(0xf4f7f9))
-        .child(text("本人明确决定", 15., INK).font_weight(FontWeight::BOLD))
+        .child(text("你的决定", 15., INK).font_weight(FontWeight::BOLD))
         .children(decisions.iter().map(|decision| {
             column()
                 .gap(px(3.))
@@ -276,16 +279,16 @@ fn resource_details(claims: &[ResourceClaim]) -> Div {
         .p(px(11.))
         .rounded(px(8.))
         .bg(rgb(0xf4f7f9))
-        .child(text("本工单占用的资源", 15., INK).font_weight(FontWeight::BOLD))
+        .child(text("占用的资源", 15., INK).font_weight(FontWeight::BOLD))
         .children(claims.iter().map(|claim| {
             let kind = match claim.namespace.as_str() {
-                "worktree" => "工作树",
+                "worktree" => "项目目录",
                 "integration" => "集成目标",
                 "environment" => "测试环境",
                 other => other,
             };
             let (state, color) = if claim.uncertain {
-                ("占用待核对", AMBER)
+                ("占用待确认", AMBER)
             } else {
                 ("占用中", MUTED)
             };
@@ -361,7 +364,8 @@ struct Board {
     poll_task: Option<Task<()>>,
     action_task: Option<Task<()>>,
     pending: Option<Action>,
-    confirm_stop: bool,
+    confirm_stop: Option<u64>,
+    library: Library,
     notice: Option<(String, bool)>,
     limit_error: Option<&'static str>,
     tag_input: Entity<TagInput>,
@@ -398,7 +402,8 @@ impl Board {
             poll_task: None,
             action_task: None,
             pending: None,
-            confirm_stop: false,
+            confirm_stop: None,
+            library: Library::new(cx),
             notice: None,
             limit_error: None,
             tag_input: cx.new(TagInput::new),
@@ -413,12 +418,30 @@ impl Board {
             return;
         };
         let executor = cx.background_executor().clone();
+        self.library.generation += 1;
+        let generation = self.library.generation;
+        let view = self.library.view;
+        let search = self.library.query.clone();
+        let before = self.library.cursors.last().copied();
         self.poll_task = Some(cx.spawn(async move |board, cx| {
             loop {
                 let client = client.clone();
-                let snapshot = executor.spawn(async move { client.snapshot() }).await;
+                let search = search.clone();
+                let snapshot = executor
+                    .spawn(async move {
+                        if view == "board" {
+                            client.snapshot()
+                        } else {
+                            client.history(view, &search, before, None)
+                        }
+                    })
+                    .await;
                 if board
-                    .update(cx, |board, cx| board.apply_snapshot(snapshot, cx))
+                    .update(cx, |board, cx| {
+                        if board.library.generation == generation {
+                            board.apply_snapshot(snapshot, cx)
+                        }
+                    })
                     .is_err()
                 {
                     break;
@@ -435,6 +458,13 @@ impl Board {
                 self.sync = SyncState::Current;
                 self.last_sync = Some(chrono::Local::now().format("%m-%d %H:%M:%S").to_string());
                 if self.snapshot.as_ref() != Some(&snapshot) {
+                    if let Some(id) = &self.selected {
+                        if !snapshot.tickets.iter().any(|t| t.id == *id) && self.pending.is_none() {
+                            self.select(None, cx);
+                            self.library.feedback =
+                                Some("原工单已移出当前列表，请查看归档或回收站".into());
+                        }
+                    }
                     self.snapshot = Some(snapshot);
                     true
                 } else {
@@ -448,7 +478,7 @@ impl Board {
                     self.limit_error = None;
                 }
                 self.sync = SyncState::Unavailable(problem);
-                self.confirm_stop = false;
+                self.confirm_stop = None;
                 false
             }
         };
@@ -466,8 +496,10 @@ impl Board {
     fn select(&mut self, ticket: Option<String>, cx: &mut Context<Self>) {
         if self.selected != ticket {
             self.selected = ticket;
+            self.library.sheet = None;
+            self.library.from_card = false;
             self.notice = None;
-            self.confirm_stop = false;
+            self.confirm_stop = None;
             self.tag_draft = None;
             self.detail_scroll.set_offset(Point::default());
             cx.notify();
@@ -509,6 +541,7 @@ impl Board {
             selected: None,
             error: None,
         });
+        self.notice = None;
         self.tag_input.update(cx, |input, cx| {
             input.replace_all(String::new(), cx);
             input.focus(window);
@@ -518,6 +551,22 @@ impl Board {
     }
 
     fn choose_draft_tag(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        if let Some(d) = self.tag_draft.as_ref() {
+            let Some(raw) = self.tag_input.read(cx).value() else {
+                return;
+            };
+            let previous = d
+                .selected
+                .and_then(|i| d.tags.get(i))
+                .map(String::as_str)
+                .unwrap_or("");
+            if raw != previous && !raw.trim().is_empty() && !self.apply_tag_input(false, cx) {
+                return;
+            }
+        }
         let Some(draft) = &mut self.tag_draft else {
             return;
         };
@@ -534,6 +583,9 @@ impl Board {
     }
 
     fn remove_draft_tag(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
         let Some(draft) = &mut self.tag_draft else {
             return;
         };
@@ -548,6 +600,9 @@ impl Board {
 
     // With Save, an empty input leaves the current draft unchanged.
     fn apply_tag_input(&mut self, allow_empty: bool, cx: &mut Context<Self>) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
         let label = self
             .tag_input
             .read(cx)
@@ -631,21 +686,23 @@ impl Board {
     }
 
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        let undo = self.library.undo.as_ref() == Some(&action) && self.selected.is_none();
         if self.sync != SyncState::Current
             || self.pending.is_some()
-            || self.selected.as_deref() != action.ticket()
+            || (!undo && self.selected.as_deref() != action.ticket())
         {
             return;
         }
-        if !self
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| action.available(snapshot))
+        if !undo
+            && !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| action.available(snapshot))
         {
             if action.ticket().is_some() {
                 self.notice = Some((Problem::Stale.message().into(), true));
             } else {
-                self.limit_error = Some("执行上限已变化，请核对后重试");
+                self.limit_error = Some("并发上限已变，请重试");
             }
             cx.notify();
             return;
@@ -653,7 +710,7 @@ impl Board {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.confirm_stop = false;
+        self.confirm_stop = None;
         self.notice = None;
         self.limit_error = None;
         self.pending = Some(action.clone());
@@ -668,9 +725,14 @@ impl Board {
                     cx.notify();
                     return;
                 }
-                if action.ticket().is_none() {
+                if let Ok(ActionResult::Moved { location, revision }) = &result {
+                    board.placement_notice(&action, location.clone(), *revision, cx);
+                } else if undo {
+                    board.library.feedback = Some("未能撤销，请刷新归档列表".into());
+                    board.library.undo = None;
+                } else if action.ticket().is_none() {
                     board.limit_error = result.err().map(|problem| match problem {
-                        Problem::Stale => "执行上限已变化，请核对后重试",
+                        Problem::Stale => "并发上限已变，请重试",
                         _ => problem.message(),
                     });
                 } else if board.selected.as_deref() == action.ticket() {
@@ -691,24 +753,35 @@ impl Board {
                         board.tag_draft = None;
                     }
                     board.notice = Some(match result {
-                        Ok(ActionResult::Attached) => {
-                            ("已定位原生会话，请在 OMP 中答复".into(), false)
-                        }
+                        Ok(ActionResult::Moved { .. }) => unreachable!(),
+                        Ok(ActionResult::Attached) => ("请在 OMP 窗口回复".into(), false),
                         Ok(ActionResult::Unavailable { session, reason }) => {
                             let reason = reason
                                 .filter(|text| !text.is_empty())
-                                .unwrap_or_else(|| "原窗口暂不可定位".into());
-                            (format!("无法打开会话 {session} · {reason}"), true)
+                                .unwrap_or_else(|| "请切换到 OMP 窗口".into());
+                            (
+                                format!(
+                                    "会话 {} · {}",
+                                    short_id(&session),
+                                    if reason.contains("手动") {
+                                        "请切到原来的 OMP 窗口"
+                                    } else {
+                                        reason.as_str()
+                                    }
+                                ),
+                                true,
+                            )
                         }
-                        Ok(ActionResult::StopAccepted) => ("Gateway 已记录停令".into(), false),
+                        Ok(ActionResult::StopAccepted) => ("已请求停止".into(), false),
                         Ok(ActionResult::SettingsApplied) => match action {
                             Action::SetExecutionGate { paused: true, .. } => {
-                                ("已暂停新的受管执行".into(), false)
+                                ("后续任务已暂停".into(), false)
                             }
                             Action::SetExecutionGate { paused: false, .. } => {
-                                ("已允许继续原委托".into(), false)
+                                ("已允许继续执行".into(), false)
                             }
                             Action::SetTags { .. } => ("标签已保存".into(), false),
+                            Action::Reconcile { .. } => ("已释放占用".into(), false),
                             _ => ("设置已保存".into(), false),
                         },
                         Err(problem) => (problem.message().into(), true),
@@ -724,7 +797,7 @@ impl Board {
 
     fn header(&self, cx: &Context<Self>) -> Div {
         let (color, status) = match self.sync {
-            SyncState::Starting => (MUTED, "正在连接 Gateway".into()),
+            SyncState::Starting => (MUTED, "正在连接后台".into()),
             SyncState::Refreshing => (MUTED, "正在同步".into()),
             SyncState::Current => (TEAL, "已同步".into()),
             SyncState::Unavailable(problem) => (
@@ -789,7 +862,36 @@ impl Board {
                         self.snapshot
                             .as_ref()
                             .and_then(|snapshot| snapshot.execution_limit.as_ref()),
-                        |header, limit| header.child(self.limit_control(limit, cx).mr(px(12.))),
+                        |header, limit| {
+                            header.child(
+                                row()
+                                    .id("limits")
+                                    .gap(px(6.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(7.))
+                                    .bg(rgb(0xeaf2f5))
+                                    .cursor_pointer()
+                                    .child(text(
+                                        format!("并发占用 {}/{}  ▾", limit.occupied, limit.limit),
+                                        13.,
+                                        INK,
+                                    ))
+                                    .when(limit.uncertain > 0, |r| {
+                                        r.child(text(
+                                            format!("{} 待确认", limit.uncertain),
+                                            12.,
+                                            AMBER,
+                                        ))
+                                    })
+                                    .on_click(cx.listener(|b, _, _, cx| {
+                                        if b.selected.is_none() && b.pending.is_none() {
+                                            b.library.sheet = Some(Sheet::Limits);
+                                            cx.notify()
+                                        }
+                                    })),
+                            )
+                        },
                     )
                     .child(div().size(px(7.)).rounded(px(4.)).bg(rgb(color)))
                     .child(text(status, 13., color)),
@@ -799,15 +901,15 @@ impl Board {
     fn limit_control(&self, slots: &ExecutionLimit, cx: &Context<Self>) -> Div {
         let enabled =
             self.sync == SyncState::Current && self.pending.is_none() && self.selected.is_none();
-        let summary = format!("受管 {}/{}", slots.occupied, slots.limit);
+        let summary = format!("已用 {}/{}", slots.occupied, slots.limit);
         row()
             .gap(px(6.))
             .child(text(summary, 13., INK).whitespace_nowrap())
             .when(slots.uncertain > 0, |bar| {
-                bar.child(text(format!("{} 待核对", slots.uncertain), 12., AMBER))
+                bar.child(text(format!("{} 待确认", slots.uncertain), 12., AMBER))
             })
             .when(slots.occupied > slots.limit, |bar| {
-                bar.child(text("等现有执行退出", 12., PURPLE))
+                bar.child(text("正在等待空位", 12., PURPLE))
             })
             .when_some(self.limit_error, |bar, error| {
                 bar.child(text(error, 12., AMBER))
@@ -877,7 +979,19 @@ impl Board {
             }))
     }
 
+    fn dispatch(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .and_then(|s| s.views.as_ref())
+            .is_none_or(|v| v.dispatch)
+    }
+
     fn card(&self, ticket: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
+        let show_usage = ticket
+            .card
+            .as_ref()
+            .is_some_and(|c| c.running + c.unknown > 0);
+        let configure = ticket.needs_config(self.dispatch());
         let key = ticket.id.clone();
         let topics = if ticket.state == "stopped" {
             String::new()
@@ -889,6 +1003,7 @@ impl Board {
                 .join("、")
         };
         let execution_color = match ticket.state.as_str() {
+            _ if ticket.lane() == 0 => AMBER,
             "delivered" if ticket.is_delivered() => TEAL,
             "clarify" | "failed" | "delivered" | "review" => AMBER,
             "stopped" => MUTED,
@@ -910,10 +1025,17 @@ impl Board {
             .hover(|style| style.border_color(rgb(0x62a99d)))
             .on_click(cx.listener(move |board, _, _, cx| board.select(Some(key.clone()), cx)))
             .child(
-                text(ticket.title.clone(), 16., INK)
-                    .font_weight(FontWeight::BOLD)
-                    .line_height(px(20.))
-                    .truncate(),
+                row()
+                    .gap(px(6.))
+                    .child(
+                        text(ticket.title.clone(), 16., INK)
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(px(20.))
+                            .truncate()
+                            .min_w_0()
+                            .flex_1(),
+                    )
+                    .when(ticket.card.is_some(), |r| r.child(self.more(ticket, cx))),
             )
             .when(!topics.is_empty(), |card| {
                 card.child(text(topics, 14., MUTED).line_height(px(17.)).truncate())
@@ -923,37 +1045,59 @@ impl Board {
                     .gap(px(5.))
                     .child(icon("progress", 13., execution_color))
                     .child(
-                        text(execution_text(ticket), 13., execution_color)
-                            .line_height(px(16.))
-                            .truncate(),
+                        text(
+                            ticket.headline(self.dispatch()).to_owned(),
+                            13.,
+                            execution_color,
+                        )
+                        .line_height(px(16.))
+                        .truncate(),
                     ),
             )
-            .when_some(ticket.waiting_reason(), |card, waiting| {
-                card.child(
-                    row().gap(px(5.)).child(icon("clock", 13., PURPLE)).child(
-                        text(waiting_text(waiting), 13., PURPLE)
-                            .line_height(px(16.))
-                            .truncate(),
-                    ),
-                )
-            })
-            .child(
-                row()
-                    .mt(px(2.))
-                    .gap(px(5.))
-                    .child(
+            .when(
+                configure || show_usage || !ticket.sessions.is_empty() || !ticket.tags.is_empty(),
+                |card| {
+                    card.child(
                         row()
-                            .gap(px(5.))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .children(ticket.tags.iter().map(|tag| self.tag(tag, cx))),
+                            .mt(px(3.))
+                            .gap(px(6.))
+                            .child(
+                                row()
+                                    .gap(px(5.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .children(ticket.tags.iter().map(|tag| self.tag(tag, cx))),
+                            )
+                            .when(show_usage, |r| {
+                                r.child(text(library::activity(ticket), 12., MUTED).truncate())
+                            })
+                            .when(!ticket.sessions.is_empty(), |r| {
+                                r.child(icon("chat", 13., MUTED)).child(
+                                    text(format!("{} 个会话", ticket.sessions.len()), 12., MUTED)
+                                        .whitespace_nowrap(),
+                                )
+                            })
+                            .when(configure, |r| {
+                                r.child(
+                                    button(
+                                        "card-settings",
+                                        "查看配置步骤",
+                                        None,
+                                        self.sync == SyncState::Current,
+                                    )
+                                    .h(px(25.))
+                                    .px(px(8.))
+                                    .on_click(cx.listener(
+                                        |b, _: &ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            b.open_guide(window, cx)
+                                        },
+                                    )),
+                                )
+                            }),
                     )
-                    .child(icon("chat", 13., MUTED))
-                    .child(
-                        text(format!("{} 会话", ticket.sessions.len()), 12., MUTED)
-                            .whitespace_nowrap(),
-                    ),
+                },
             )
     }
 
@@ -969,7 +1113,7 @@ impl Board {
             .track_scroll(&self.lane_scrolls[index])
             .overflow_y_scroll();
         if tickets.is_empty() && self.snapshot.is_some() {
-            list = list.child(text("暂无工单", 13., MUTED).mt(px(16.)).text_center());
+            list = list.child(text("暂无任务", 13., MUTED).mt(px(16.)).text_center());
         }
         column()
             .flex_1()
@@ -1015,16 +1159,18 @@ impl Board {
             && action.available_for(ticket);
         let label = if self.pending.as_ref() == Some(&action) {
             "正在定位"
+        } else if !ticket.can_stop() {
+            "已失效"
         } else if !session.active {
-            "会话未连接"
+            "会话已断开"
+        } else if question.kind == "approval" {
+            "去审批"
         } else {
-            "去原生会话"
+            "去回答"
         };
-        let kind = match question.kind.as_str() {
-            "ask" => "原生提问",
-            "approval" => "原生审批",
-            "coordination" => "待你协调",
-            _ => "待你回复",
+        let summary = match question.summary.strip_prefix("原生 OMP 工具审批 · ") {
+            Some(tool) if question.kind == "approval" => format!("允许使用 {tool} 吗？"),
+            _ => question.summary.clone(),
         };
         row()
             .id(SharedString::from(question.id.clone()))
@@ -1036,26 +1182,28 @@ impl Board {
                 column()
                     .min_w_0()
                     .flex_1()
-                    .child(text(kind, 12., AMBER))
-                    .child(text(question.summary.clone(), 14., INK)),
+                    .child(text(summary, 14., INK).whitespace_normal()),
             )
-            .child(
-                button("go", label, Some(TEAL), enabled).on_click(cx.listener(
-                    move |board, event: &ClickEvent, _, cx| {
-                        if enabled && event.click_count() == 1 {
-                            board.run(action.clone(), cx);
-                        }
-                    },
-                )),
-            )
+            .when(!ticket.can_stop(), |r| r.child(text("已失效", 12., MUTED)))
+            .when(ticket.can_stop(), |r| {
+                r.child(
+                    button("go", label, Some(TEAL), enabled).on_click(cx.listener(
+                        move |board, event: &ClickEvent, _, cx| {
+                            if enabled && event.click_count() == 1 {
+                                board.run(action.clone(), cx);
+                            }
+                        },
+                    )),
+                )
+            })
     }
 
     fn session(&self, ticket: &Ticket, session: &Session, cx: &Context<Self>) -> Stateful<Div> {
         let activity = match (session.managed, session.active) {
-            (true, true) => "受管 · 已连接",
-            (true, false) => "受管 · 未连接",
-            (false, true) => "手开 · 已连接",
-            (false, false) => "手开 · 未连接",
+            (true, true) => "工作台启动 · 在线",
+            (true, false) => "工作台启动 · 已断开",
+            (false, true) => "手动打开 · 在线",
+            (false, false) => "手动打开 · 已断开",
         };
         column()
             .id(SharedString::from(session.id.clone()))
@@ -1070,32 +1218,36 @@ impl Board {
                     .gap(px(10.))
                     .child(icon("chat", 14., TEAL))
                     .child(
-                        text(session.id.clone(), 14., INK)
+                        text(format!("会话 {}", short_id(&session.id)), 14., INK)
                             .min_w_0()
                             .flex_1()
                             .truncate(),
                     )
                     .child(text(activity, 12., MUTED).flex_shrink_0()),
             )
-            .child(
-                text(session.cwd.clone(), 12., MUTED)
-                    .w_full()
-                    .whitespace_normal()
-                    .overflow_hidden(),
-            )
-            .when_some(
-                session.execution.as_ref().filter(|value| !value.is_empty()),
-                |group, progress| group.child(text(progress.clone(), 13., 0x2c58ab)),
-            )
-            .when_some(
-                session.waiting.as_ref().filter(|value| !value.is_empty()),
-                |group, waiting| group.child(text(waiting_text(waiting), 13., PURPLE)),
-            )
             .children(
                 session
                     .questions
                     .iter()
                     .map(|question| self.question(ticket, session, question, cx)),
+            )
+            .when(
+                ticket.sessions.iter().any(|s| s.cwd != session.cwd),
+                |group| {
+                    group.child(
+                        text(session.cwd.clone(), 12., MUTED)
+                            .w_full()
+                            .whitespace_normal(),
+                    )
+                },
+            )
+            .when_some(
+                session.execution.as_ref().filter(|v| !v.is_empty()),
+                |group, v| group.child(text(v.clone(), 12., MUTED).whitespace_normal()),
+            )
+            .when_some(
+                session.waiting.as_ref().filter(|v| !v.is_empty()),
+                |group, v| group.child(text(v.clone(), 12., MUTED).whitespace_normal()),
             )
     }
 
@@ -1105,7 +1257,7 @@ impl Board {
             .iter()
             .filter(|session| !session.questions.is_empty())
             .count();
-        let execution = execution_text(ticket);
+        let execution = ticket.headline(self.dispatch()).to_owned();
         let show_execution = ticket
             .verification_status()
             .is_none_or(|status| status.label() != execution);
@@ -1116,30 +1268,102 @@ impl Board {
                     .font_weight(FontWeight::BOLD)
                     .line_height(px(28.)),
             )
-            .child(text("原始委托", 12., MUTED))
-            .child(text(ticket.text.clone(), 14., INK))
-            .when_some(
-                ticket.instruction.as_ref().filter(|i| **i != ticket.text),
-                |body, request| {
-                    body.child(text("本次委托", 12., MUTED))
-                        .child(text(request.clone(), 14., INK))
-                },
-            )
-            .when_some(ticket.working_directory.as_ref(), |body, path| {
-                body.child(text(format!("工作目录  {path}"), 13., TEAL).whitespace_normal())
-            })
-            .when_some(ticket.project_id.as_ref(), |body, project| {
-                body.child(text(format!("项目 {project}"), 12., MUTED))
-            })
             .when_some(self.tag_draft.as_ref(), |body, draft| {
                 body.child(self.tag_editor(ticket, draft, cx))
             })
-            .when(show_execution, |body| {
-                body.child(text(execution, 13., 0x2c58ab))
+            .when_some(ticket.card.as_ref(), |body, c| {
+                let status = if show_execution
+                    && (pending == 0
+                        || ticket.state == "stopped"
+                        || c.can_reconcile
+                        || c.unknown > 0)
+                {
+                    execution.clone()
+                } else {
+                    String::new()
+                };
+                let activity = if c.running + c.unknown > 0 {
+                    format!("    {}", library::activity(ticket))
+                } else {
+                    String::new()
+                };
+                body.when(!status.is_empty() || !activity.is_empty(), |body| {
+                    body.child(text(
+                        format!("{status}{activity}").trim().to_owned(),
+                        13.,
+                        if ticket.lane() == 0 { AMBER } else { TEAL },
+                    ))
+                })
             })
-            .when_some(ticket.waiting_reason(), |body, reason| {
-                body.child(text(waiting_text(reason), 13., PURPLE))
+            .when(pending > 0, |body| {
+                let (heading, color) = if ticket.state == "stopped" {
+                    ("停止前的问题".to_owned(), MUTED)
+                } else {
+                    (
+                        format!("{} 个问题等你处理", ticket.questions().count()),
+                        AMBER,
+                    )
+                };
+                body.child(text(heading, 15., color).font_weight(FontWeight::BOLD))
+                    .children(
+                        ticket
+                            .sessions
+                            .iter()
+                            .filter(|session| !session.questions.is_empty())
+                            .map(|session| self.session(ticket, session, cx)),
+                    )
             })
+            .when(ticket.title != ticket.text, |body| {
+                body.child(text("最初的要求", 12., MUTED))
+                    .child(text(ticket.text.clone(), 14., INK).whitespace_normal())
+            })
+            .when_some(
+                ticket.instruction.as_ref().filter(|i| **i != ticket.text),
+                |body, request| {
+                    body.child(text("本次要求", 12., MUTED))
+                        .child(text(request.clone(), 14., INK))
+                },
+            )
+            .when_some(
+                ticket.working_directory.as_ref().or_else(|| {
+                    ticket
+                        .sessions
+                        .first()
+                        .filter(|f| ticket.sessions.iter().all(|s| s.cwd == f.cwd))
+                        .map(|s| &s.cwd)
+                }),
+                |body, path| {
+                    body.child(text(format!("工作目录  {path}"), 13., TEAL).whitespace_normal())
+                },
+            )
+            .when_some(ticket.project_id.as_ref(), |body, project| {
+                body.child(text(format!("项目 {project}"), 12., MUTED))
+            })
+            .when(ticket.card.is_none(), |body| {
+                body.child(text(execution.clone(), 13., TEAL))
+            })
+            .when(
+                (ticket.state == "clarify" && pending == 0) || ticket.is_delivered(),
+                |body| {
+                    body.when_some(
+                        ticket
+                            .execution
+                            .as_ref()
+                            .filter(|s| !s.is_empty() && **s != execution && **s != ticket.text),
+                        |body, summary| {
+                            body.child(text(summary.clone(), 14., INK).whitespace_normal())
+                        },
+                    )
+                },
+            )
+            .when(
+                matches!(ticket.state.as_str(), "review" | "unknown" | "failed"),
+                |body| {
+                    body.when_some(ticket.waiting_reason(), |body, reason| {
+                        body.child(text(reason.to_owned(), 13., MUTED).whitespace_normal())
+                    })
+                },
+            )
             .when_some(
                 ticket
                     .deployment_review
@@ -1154,27 +1378,6 @@ impl Board {
                         .p(px(8.))
                         .bg(rgb(if *problem { 0xfff4e4 } else { 0xe5f3ed })),
                 )
-            })
-            .when(pending > 0, |body| {
-                let (heading, color) = if ticket.state == "stopped" {
-                    ("停令前登记的待答".to_owned(), MUTED)
-                } else {
-                    (
-                        format!(
-                            "等你回复 · {pending} 个会话 · {} 项待答",
-                            ticket.questions().count()
-                        ),
-                        AMBER,
-                    )
-                };
-                body.child(text(heading, 15., color).font_weight(FontWeight::BOLD))
-                    .children(
-                        ticket
-                            .sessions
-                            .iter()
-                            .filter(|session| !session.questions.is_empty())
-                            .map(|session| self.session(ticket, session, cx)),
-                    )
             })
             .when_some(ticket.verification.as_ref(), |body, verification| {
                 body.child(verification_details(ticket, verification))
@@ -1209,9 +1412,9 @@ impl Board {
         let enabled = self.sync == SyncState::Current && self.pending.is_none();
         let stale = ticket.tags_revision != Some(draft.revision);
         let edit_caption = if draft.selected.is_some() {
-            "改名"
+            "应用"
         } else {
-            "添加"
+            "＋"
         };
         column()
             .id("tag-editor")
@@ -1244,19 +1447,33 @@ impl Board {
             .child(
                 row()
                     .gap(px(7.))
-                    .child(div().min_w_0().flex_1().child(self.tag_input.clone()))
+                    .child(div().min_w_0().flex_1().child(if self.pending.is_some() {
+                        text("正在保存标签…", 13., MUTED).into_any_element()
+                    } else {
+                        self.tag_input.clone().into_any_element()
+                    }))
                     .child(
-                        button("apply-tag", edit_caption, None, true).on_click(cx.listener(
-                            |board, _, _, cx| {
-                                board.apply_tag_input(false, cx);
-                            },
-                        )),
+                        button(
+                            "apply-tag",
+                            edit_caption,
+                            None,
+                            self.pending.is_none()
+                                && self
+                                    .tag_input
+                                    .read(cx)
+                                    .value()
+                                    .is_some_and(|v| !v.trim().is_empty()),
+                        )
+                        .on_click(cx.listener(|board, _, _, cx| {
+                            board.apply_tag_input(false, cx);
+                        })),
                     )
                     .when(draft.selected.is_some(), |line| {
                         line.child(
-                            button("remove-tag", "删除", None, true).on_click(
-                                cx.listener(|board, _, _, cx| board.remove_draft_tag(cx)),
-                            ),
+                            button("remove-tag", "移除标签", None, self.pending.is_none())
+                                .on_click(
+                                    cx.listener(|board, _, _, cx| board.remove_draft_tag(cx)),
+                                ),
                         )
                     }),
             )
@@ -1270,19 +1487,18 @@ impl Board {
                     .when(stale, |line| {
                         line.child(text("标签已在其他位置更新", 12., AMBER).flex_1())
                             .child(
-                                button("reload-tags", "载入当前标签", None, enabled).on_click(
-                                    cx.listener(|board, _, window, cx| {
+                                button("reload-tags", "放弃草稿并载入最新", None, enabled)
+                                    .on_click(cx.listener(|board, _, window, cx| {
                                         board.open_tag_editor(window, cx);
-                                    }),
-                                ),
+                                    })),
                             )
                     })
                     .child(
-                        button("cancel-tags", "取消", None, true).on_click(cx.listener(
-                            |board, _, window, cx| {
-                                board.close_tag_editor(window, cx);
-                            },
-                        )),
+                        button("cancel-tags", "放弃修改", None, self.pending.is_none()).on_click(
+                            cx.listener(|board, _, window, cx| {
+                                board.request_close(false, window, cx);
+                            }),
+                        ),
                     )
                     .child(
                         button("save-tags", "保存标签", Some(TEAL), enabled && !stale).on_click(
@@ -1311,23 +1527,47 @@ impl Board {
             .justify_end()
             .border_t_1()
             .border_color(rgb(0xe9eef4));
-        if self.confirm_stop && actionable {
+        if let Some(revision) = self.confirm_stop
+            && actionable
+        {
             let action = Action::Stop {
                 ticket: ticket.id.clone(),
+                revision,
             };
-            bar.child(text("停令会阻止新受管启动，并尝试结束当前受管进程。", 13., AMBER).flex_1())
+            let manual = ticket.scope.as_deref() == Some("manual");
+            let running = ticket.card.as_ref().map_or(0, |c| c.running);
+            let warning = if revision != ticket.revision {
+                "工单已变化，请取消后重新确认".into()
+            } else if manual {
+                "问题将失效。你打开的终端会继续运行。".into()
+            } else if running == 0 {
+                "任务不会再启动，已有改动会保留。".into()
+            } else {
+                format!("将尝试停止 {running} 个运行中的进程。已做的改动会保留。")
+            };
+            bar.child(text(warning, 13., AMBER).whitespace_normal().flex_1())
                 .child(
                     button("cancel-stop", "取消", None, true).on_click(cx.listener(
                         |board, _, _, cx| {
-                            board.confirm_stop = false;
+                            board.confirm_stop = None;
                             cx.notify();
                         },
                     )),
                 )
                 .child(
-                    button("confirm-stop", "确认叫停", Some(AMBER), true).on_click(cx.listener(
+                    button(
+                        "confirm-stop",
+                        if manual {
+                            "确认结束跟进"
+                        } else {
+                            "确认停止"
+                        },
+                        Some(AMBER),
+                        revision == ticket.revision,
+                    )
+                    .on_click(cx.listener(
                         move |board, event: &ClickEvent, _, cx| {
-                            if event.click_count() == 1 && board.confirm_stop {
+                            if event.click_count() == 1 && board.confirm_stop == Some(revision) {
                                 board.run(action.clone(), cx);
                             }
                         },
@@ -1336,50 +1576,76 @@ impl Board {
         } else {
             let label = if matches!(self.pending, Some(Action::Stop { .. })) {
                 "正在叫停"
+            } else if ticket.scope.as_deref() == Some("manual") {
+                "结束跟进"
+            } else if ticket.card.as_ref().is_some_and(|c| c.can_cancel) {
+                "取消任务"
             } else {
-                "叫停工单"
+                "停止任务"
             };
+            let revision = ticket.revision;
             bar.when(
                 ticket.state == "clarify"
                     && ticket.scope.as_deref() == Some("agent")
                     && ticket.paused != Some(true),
                 |bar| {
                     bar.child(
-                        button("add-clarification", "补充委托", Some(TEAL), actionable).on_click(
+                        button("add-clarification", "补充说明", Some(TEAL), actionable).on_click(
                             cx.listener(|b, _, window, cx| b.open_composer(false, window, cx)),
                         ),
                     )
                 },
             )
-            .when_some(ticket.execution_gate(), |bar, paused| {
-                let action = Action::SetExecutionGate {
-                    ticket: ticket.id.clone(),
-                    paused: !paused,
-                    revision: ticket.revision,
-                };
-                let caption = if paused {
-                    "继续原委托"
-                } else {
-                    "暂停新执行"
-                };
-                bar.child(
-                    button("execution-gate", caption, None, actionable).on_click(cx.listener(
-                        move |board, event: &ClickEvent, _, cx| {
-                            if actionable && event.click_count() == 1 {
-                                board.run(action.clone(), cx);
-                            }
-                        },
-                    )),
-                )
-            })
+            .when_some(
+                ticket
+                    .execution_gate()
+                    .filter(|_| !matches!(ticket.state.as_str(), "failed" | "unknown" | "review")),
+                |bar, paused| {
+                    let action = Action::SetExecutionGate {
+                        ticket: ticket.id.clone(),
+                        paused: !paused,
+                        revision: ticket.revision,
+                    };
+                    if ticket.needs_config(self.dispatch())
+                        || paused
+                            && ticket
+                                .card
+                                .as_ref()
+                                .is_some_and(|c| c.resume_blocked.is_some())
+                    {
+                        return bar.child(
+                            button("view-config", "查看配置步骤", Some(TEAL), actionable)
+                                .on_click(cx.listener(|b, _, w, cx| b.open_guide(w, cx))),
+                        );
+                    }
+                    let caption = if paused {
+                        if ticket.card.as_ref().is_some_and(|c| c.first_start) {
+                            "开始任务"
+                        } else {
+                            "继续任务"
+                        }
+                    } else {
+                        "暂停后续步骤"
+                    };
+                    bar.child(
+                        button("execution-gate", caption, None, actionable).on_click(cx.listener(
+                            move |board, event: &ClickEvent, _, cx| {
+                                if actionable && event.click_count() == 1 {
+                                    board.run(action.clone(), cx);
+                                }
+                            },
+                        )),
+                    )
+                },
+            )
             .child(
                 button("stop", label, None, actionable).on_click(cx.listener(
-                    |board, event: &ClickEvent, _, cx| {
+                    move |board, event: &ClickEvent, _, cx| {
                         if event.click_count() == 1
                             && board.sync == SyncState::Current
                             && board.pending.is_none()
                         {
-                            board.confirm_stop = true;
+                            board.confirm_stop = Some(revision);
                             cx.notify();
                         }
                     },
@@ -1406,7 +1672,7 @@ impl Board {
             row()
                 .gap(px(8.))
                 .flex_shrink_0()
-                .child(text(format!("工单 {id}"), 13., MUTED).truncate())
+                .child(text(format!("任务 {}", short_id(id)), 13., MUTED).truncate())
                 .when_some(ticket.and_then(Ticket::scope_label), |header, scope| {
                     header.child(
                         text(scope, 12., TEAL)
@@ -1417,8 +1683,9 @@ impl Board {
                 })
                 .child(div().flex_1())
                 .when(
-                    ticket.is_some_and(|ticket| ticket.tags_revision.is_some())
-                        && self.tag_draft.is_none(),
+                    ticket.is_some_and(|ticket| {
+                        ticket.on_board() && ticket.tags_revision.is_some() && ticket.card.is_none()
+                    }) && self.tag_draft.is_none(),
                     |header| {
                         let enabled = self.sync == SyncState::Current && self.pending.is_none();
                         header.child(button("edit-tags", "编辑标签", None, enabled).on_click(
@@ -1428,9 +1695,22 @@ impl Board {
                         ))
                     },
                 )
+                .when_some(
+                    ticket.filter(|t| t.card.is_some() && self.tag_draft.is_none()),
+                    |header, t| header.child(self.more(t, cx)),
+                )
                 .child(
-                    button("close", "返回看板", None, true)
-                        .on_click(cx.listener(|board, _, _, cx| board.select(None, cx))),
+                    button(
+                        "close",
+                        if self.library.view == "board" {
+                            "返回看板"
+                        } else {
+                            "返回列表"
+                        },
+                        None,
+                        true,
+                    )
+                    .on_click(cx.listener(|board, _, w, cx| board.request_close(true, w, cx))),
                 ),
         );
         if let Some(ticket) = ticket {
@@ -1444,7 +1724,33 @@ impl Board {
                         .overflow_y_scroll()
                         .child(self.detail_body(ticket, cx)),
                 )
-                .when(ticket.can_stop(), |panel| {
+                .when_some(
+                    ticket.card.as_ref().filter(|c| c.can_reconcile),
+                    |panel, _| {
+                        let rev = ticket.revision;
+                        panel.child(
+                            row()
+                                .gap(px(8.))
+                                .child(text(
+                                    "确认没有进程在使用这些资源后，再释放占用。",
+                                    13.,
+                                    AMBER,
+                                ))
+                                .child(
+                                    button(
+                                        "check-effects",
+                                        "检查占用",
+                                        Some(TEAL),
+                                        self.sync == SyncState::Current && self.pending.is_none(),
+                                    )
+                                    .on_click(
+                                        cx.listener(move |b, _, w, cx| b.open_check(rev, w, cx)),
+                                    ),
+                                ),
+                        )
+                    },
+                )
+                .when(ticket.can_stop() && self.tag_draft.is_none(), |panel| {
                     panel.child(self.stop_control(ticket, cx))
                 });
         } else {
@@ -1462,7 +1768,7 @@ impl Board {
                     .absolute()
                     .inset_0()
                     .bg(rgba(0x152a405c))
-                    .on_click(cx.listener(|board, _, _, cx| board.select(None, cx))),
+                    .on_click(cx.listener(|board, _, w, cx| board.request_close(true, w, cx))),
             )
             .child(panel)
     }
@@ -1481,14 +1787,23 @@ impl Render for Board {
         let visible = lanes.iter().map(Vec::len).sum::<usize>();
         let filters = row()
             .id("filters")
+            .child(self.views_bar(cx))
             .gap(px(6.))
             .min_w_0()
             .overflow_x_scroll()
-            .when(self.snapshot.is_some(), |line| {
-                line.child(text(format!("共 {visible} 件"), 13., MUTED).whitespace_nowrap())
+            .when(
+                self.snapshot.is_some() && self.library.view == "board" && !self.tags.is_empty(),
+                |line| {
+                    line.child(
+                        text(format!("同时包含以下标签 · {visible} 件"), 13., MUTED)
+                            .whitespace_nowrap(),
+                    )
+                },
+            )
+            .when(self.library.view == "board", |bar| {
+                bar.children(self.tags.iter().map(|tag| self.tag(tag, cx)))
             })
-            .children(self.tags.iter().map(|tag| self.tag(tag, cx)))
-            .when(!self.tags.is_empty(), |bar| {
+            .when(self.library.view == "board" && self.tags.len() > 1, |bar| {
                 bar.child(
                     button("clear", "清空筛选", None, true).on_click(cx.listener(
                         |board, _, _, cx| {
@@ -1515,13 +1830,22 @@ impl Render for Board {
                     return;
                 }
                 if key.keystroke.key == "escape" {
-                    if board.tag_draft.is_some() {
+                    if board.library.sheet.is_some() {
+                        board.close_sheet(window, cx)
+                    } else if board.confirm_stop.take().is_some() {
+                        cx.notify()
+                    } else if board.tag_draft.is_some() {
                         if board.tag_input.read(cx).value().is_some() {
-                            board.close_tag_editor(window, cx);
+                            board.request_close(false, window, cx)
                         }
                     } else {
-                        board.select(None, cx);
+                        board.select(None, cx)
                     }
+                } else if key.keystroke.key == "enter"
+                    && board.library.sheet.is_none()
+                    && board.library.view != "board"
+                {
+                    board.run_search(cx)
                 }
             }))
             .child(self.header(cx).w_full())
@@ -1534,8 +1858,13 @@ impl Render for Board {
                     .gap(px(8.))
                     .min_h_0()
                     .flex_1()
-                    .when(self.snapshot.is_some(), |content| content.child(filters))
-                    .child(
+                    .child(filters)
+                    .when(self.library.feedback.is_some(), |c| {
+                        c.child(self.banner(cx))
+                    })
+                    .child(if self.library.view != "board" {
+                        self.history_list(cx)
+                    } else {
                         div()
                             .flex()
                             .flex_row()
@@ -1547,11 +1876,18 @@ impl Render for Board {
                                     .iter()
                                     .enumerate()
                                     .map(|(index, tickets)| self.lane(index, tickets, cx)),
-                            ),
-                    ),
+                            )
+                    }),
             )
-            .when_some(self.selected.as_deref(), |board, id| {
-                board.child(self.detail(id, cx))
+            .when_some(
+                self.selected.as_deref().filter(|_| {
+                    !(self.library.from_card
+                        && (self.library.sheet.is_some() || self.pending.is_some()))
+                }),
+                |board, id| board.child(self.detail(id, cx)),
+            )
+            .when_some(self.library.sheet, |board, sheet| {
+                board.child(self.sheet(sheet, cx))
             })
             .when(self.composer.opened(), |board| {
                 board.child(self.composer_view(cx))

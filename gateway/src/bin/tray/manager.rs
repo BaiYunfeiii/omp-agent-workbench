@@ -44,6 +44,7 @@ pub struct View {
     pub gateway_owned: bool,
     pub board_owned: bool,
     pub external_gateway: bool,
+    pub occupied: Option<u32>,
 }
 
 impl View {
@@ -428,6 +429,7 @@ impl Manager {
     pub fn view(&mut self) -> View {
         self.reap();
         let external = self.gateway.is_none() && external_gateway(self.port);
+        let mut occupied = None;
         let gateway = if let Some(g) = &mut self.gateway {
             let pid = g.process.id();
             if let Ok(addr) = g.ready(self.port, Duration::ZERO) {
@@ -443,6 +445,7 @@ impl Manager {
                         let n = words.next()?.parse::<u32>().ok()?;
                         let max = words.next()?.parse::<u32>().ok()?;
                         let uncertain = words.next()?.parse::<u32>().ok()?;
+                        occupied = Some(n);
                         Some(format!(
                             "运行中 · 端口 {} · 受管 {n}/{max}{}",
                             addr.port(),
@@ -485,6 +488,7 @@ impl Manager {
             gateway_owned: self.gateway.is_some(),
             board_owned: self.board.is_some(),
             external_gateway: external,
+            occupied,
         }
     }
 }
