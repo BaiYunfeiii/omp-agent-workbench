@@ -90,11 +90,17 @@ pub fn configure(args: &[OsString]) -> Result<()> {
             return Err("expected omp/workbench.ts beside the Gateway".into());
         }
         config["ompRouter"] = json!(command);
+        let extension = argument(&extension)?;
+        // Only the owner's board entry uses their normal OMP tools and approval policy.
+        let mut board_worker = command.clone();
+        board_worker.extend(["--extension".into(), extension.clone()]);
+        config["boardWorker"] = json!(board_worker);
+        config["boardInheritApproval"] = json!(true);
         command.extend([
             "--tools".into(),
             "ask,workbench_report".into(),
             "--extension".into(),
-            argument(&extension)?,
+            extension,
         ]);
         config["worker"] = json!(command);
     }

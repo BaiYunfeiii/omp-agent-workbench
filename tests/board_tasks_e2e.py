@@ -13,6 +13,8 @@ def helper(mode, directory):
         message = json.load(sys.stdin)
         record(directory, "board-router", {"cwd":str(Path.cwd()), "scope":message["scope"]})
         action = "clarify" if message["text"] == "Please clarify" else "dispatch"
+        if message["text"] == "Implement and verify":
+            action = "implement"
         print(json.dumps({"action": action, "reason":"Synthetic board task"}))
         return
     url = os.environ["OMP_WORKBENCH_URL"]
@@ -29,6 +31,7 @@ def helper(mode, directory):
     assert request(url, "/v2/board/claim", claim, payload).status == 401
     token = receipt.body["token"]
     assert token != claim
+    record(directory, "board-profile", {"mode":mode, "args":sys.argv[4:], "restricted":receipt.body["restricted"]})
     assert request(url,"/v2/session/report",token,{**ref,"operation":"deliver","summary":"Checked."}).status == 204
     record(directory,"board-worker",{"cwd":str(Path.cwd()), "text":receipt.body["request"]})
 
@@ -87,6 +90,39 @@ class BoardTasks(GatewayE2E):
         self.assertEqual(replay.body,accepted.body)
         self.assertEqual(self.ticket(accepted.body["ticketId"])["workingDirectory"],str(self.project))
         self.assertEqual(len(self.snapshot()),2)
+
+    def test_board_only_inherits_approval_when_explicitly_configured(self):
+        base = self.launch_config()
+        board = [sys.executable, str(Path(__file__).resolve()), "--fixture", "native", str(self.directory)]
+        for index, (options, mode, args, restricted) in enumerate([
+            ({}, "work", [], True),
+            ({"boardWorker":board}, "native", ["--approval-mode", "always-ask"], False),
+            ({"boardWorker":board, "boardInheritApproval":True}, "native", [], False),
+        ]):
+            self.launch_config = lambda: {**base, **options}
+            self.start_gateway(launch=True)
+            ticket = self.ok(self.post("submit", self.submission(self.options())))["ticketId"]
+            self.wait_for("board profile", lambda: self.ticket(ticket)["state"] == "delivered")
+            self.assertEqual(self.observations("board-profile")[index],
+                             {"mode":mode, "args":args, "restricted":restricted})
+            self.wait_for("worker exit", lambda: not self.ticket(ticket)["resourceClaims"])
+            self.kill_gateway()
+
+    def test_approval_flag_requires_separate_board_worker(self):
+        base = self.launch_config()
+        self.launch_config = lambda: {**base, "boardInheritApproval":True}
+        self.spawn_gateway(launch=True)
+        self.assertNotEqual(self.process.wait(timeout=5), 0)
+        self.assertIn("boardInheritApproval requires boardWorker", self.read_log())
+
+    def test_native_board_worker_does_not_replace_independent_verification(self):
+        base = self.launch_config()
+        self.launch_config = lambda: {**base, "boardWorker":base["worker"], "boardInheritApproval":True}
+        self.start_gateway(launch=True)
+        data = {**self.submission(self.options()), "text":"Implement and verify"}
+        ticket = self.ok(self.post("submit",data))["ticketId"]
+        self.wait_for("missing verifier", lambda: self.ticket(ticket)["state"] == "clarify")
+        self.assertEqual(self.observations("board-worker"), [])
 
     def test_launch_exact_cwd_and_gate(self):
         sub=self.project/"nested space"

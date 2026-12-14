@@ -17,7 +17,10 @@ const binary = unpacked ? join(unpacked, "omp-workbench-gateway.exe") : gatewayA
 const boardArg = process.argv.find(argument => argument.startsWith("--board-fixture="));
 const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
 const restartManual = process.argv.includes("--restart-manual");
-const boardSubmit = process.argv.includes("--board-submit");
+const boardApproval = process.argv.includes("--board-approval");
+const boardSubmit = boardApproval || process.argv.includes("--board-submit");
+const nativeBoard = boardSubmit && Boolean(unpacked);
+assert.ok(!boardApproval || unpacked, "Use --package for the native board approval check");
 const dispatchOwner = process.argv.includes("--dispatch-owner");
 const decisionOwner = process.argv.includes("--decision-owner");
 const nativeParallel = process.argv.includes("--native-parallel");
@@ -31,6 +34,16 @@ const source = "fixture-ingress-token-2026-only";
 const modelEvidence = [];
 let sawParallel = false;
 const form = "<form><label>Fixture scope<input name='scope' type='text'></label></form>";
+const toolProbe = [
+  ["read", { path: "sample.txt" }, "sample-evidence"],
+  ["glob", { path: "*.txt" }, "sample.txt"],
+  ["grep", { pattern: "sample-evidence", path: "sample.txt" }, "sample-evidence"],
+  ["bash", { command: "echo board-shell-ok" }, "board-shell-ok"],
+];
+function callTool(name, args) {
+  return completion({ tool_calls: [{ index: 0, id: "board-probe-" + name, type: "function",
+    function: { name, arguments: JSON.stringify({ i: "Check the isolated test fixture", ...args }) } }] }, "tool_calls");
+}
 const nativeBasis = {
   integration: "wallet-native-feature-1", environment: "wallet-native-loopback",
   deployment: "wallet-native-service-1", assets: "wallet-native-assets-1",
@@ -85,17 +98,29 @@ await withTerminals(import.meta.path, root => {
   `);
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname !== "/v1/chat/completions") return new Response(null, { status: 404 });
-    const { messages } = await request.json();
+    const { messages, tools = [] } = await request.json();
     const context = JSON.stringify(messages);
     const last = messages.at(-1);
     const content = JSON.stringify(last?.content ?? "");
-    if (boardSubmit && content.includes("previous-owner-conversation") && !content.includes("You are the Worker")) modelEvidence.push({original:true});
+    const names = tools.map(t => t.function.name);
+    if (boardSubmit && content.includes("previous-owner-conversation") && !content.includes("You are the Worker")) {
+      modelEvidence.push({original:true, names});
+    }
+    if (nativeBoard && last.role === "tool" && last.tool_call_id?.startsWith("board-probe-")) {
+      const index = toolProbe.findIndex(([name]) => last.tool_call_id === "board-probe-" + name);
+      assert.ok(index >= 0, "Unexpected tool result " + last.tool_call_id);
+      const [name, , expected] = toolProbe[index];
+      modelEvidence.push({ result: name, matched: content.includes(expected) });
+      const next = toolProbe[index+1];
+      return next ? callTool(next[0], next[1]) : callTool("ask", { html: form });
+    }
     if (nativeChild && last?.role === "tool" && content.includes("wallet-native-child")) {
       if (nativeParallel) await until(() => sawParallel, () => modelEvidence);
       return completion({ tool_calls: [{ index: 0, id: "fixture-yield", type: "function",
         function: { name: "workbench_child", arguments: JSON.stringify({ action: "yield", decisionRevision: 0 }) } }] }, "tool_calls");
     }
     if (context.includes("按照当前 OMP Harness")) {
+      if (nativeBoard) assert.deepEqual(names, []);
       const research = context.includes("ROUTER-HARNESS-RESEARCH");
       const clarify = context.includes("ROUTER-HARNESS-CLARIFY");
       modelEvidence.push({
@@ -108,7 +133,12 @@ await withTerminals(import.meta.path, root => {
       }) }, "stop");
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
-      modelEvidence.push({ worker: true, ...(boardSubmit ? {history:context.includes("previous-owner-conversation")} : {}) });
+      modelEvidence.push({ worker: true, ...(boardSubmit ? {history:context.includes("previous-owner-conversation"), names,
+        restricted:content.includes("Only research tools are authorized")} : {}) });
+      if (nativeBoard) {
+        if (boardApproval) return callTool("write", {path:"must-not-write.txt", content:"fixture"});
+        return callTool(toolProbe[0][0], toolProbe[0][1]);
+      }
       let name = verifyNative ? "workbench_verify" : "ask";
       let args = verifyNative ? nativeBasis : { html: form };
       if (nativeChild && content.includes("Child objective:")) {
@@ -136,7 +166,9 @@ await withTerminals(import.meta.path, root => {
     return completion({ content: "fixture private response" }, "stop");
   } });
   return {
-    config: {autoResume:boardSubmit}, extension: probe, extraExtensions: [extension], origin: server.url.origin, ask: { timeout: 22 },
+    nativeDiscovery: nativeBoard, config: {autoResume:boardSubmit,
+      ...(nativeBoard ? {tools:{approvalMode:boardApproval ? "always-ask" : "yolo"}} : {})},
+    extension: probe, extraExtensions: [extension], origin: server.url.origin, ask: { timeout: 22 },
     dispose: () => server.stop(true),
   };
 }, async ({ root, open }) => {
@@ -189,8 +221,9 @@ await withTerminals(import.meta.path, root => {
     assert.equal(setup.exitCode, 0, setup.stderr.toString());
     const generated = await Bun.file(launch).json();
     assert.deepEqual(generated.activation, [binary, "activate"]);
-    assert.equal(generated.worker.at(-1), extension);
-    assert.ok(!generated.worker.includes("--approval-mode"));
+    assert.deepEqual(generated.boardWorker, [...generated.ompRouter, "--extension", extension]);
+    assert.equal(generated.boardInheritApproval, true);
+    assert.deepEqual(generated.worker, [...generated.ompRouter, "--tools", "ask,workbench_report", "--extension", extension]);
     assert.equal(Bun.spawnSync([binary, "configure", launch, cwd]).success, false);
   } else writeFileSync(launch, JSON.stringify({
     cwd, ompRouter: [process.execPath, cli, "--model", "fixture/unused"],
@@ -231,6 +264,7 @@ await withTerminals(import.meta.path, root => {
       assert.equal(settings.cwd, cwd);
       const child = join(cwd, "session fixture");
       mkdirSync(child);
+      if (nativeBoard) writeFileSync(join(child, "sample.txt"), "sample-evidence\n");
       const saved = await receive("/v2/board/settings", {
         instance: settings.instance, revision: settings.revision, cwd: child,
       });
@@ -268,15 +302,39 @@ await withTerminals(import.meta.path, root => {
         assert.equal(card.sessions.length,1);
         assert.equal(card.sessions[0].cwd,child);
         assert.equal(card.sessions[0].id===session.sessionId,resume);
-        assert.equal(modelEvidence.filter(e=>e.worker).at(-1).history,resume);
+        const worker = modelEvidence.filter(e=>e.worker).at(-1);
+        assert.equal(worker.history,resume);
+        if (nativeBoard) {
+          assert.equal(worker.restricted, false);
+          const manual = modelEvidence.find(e => e.original).names;
+          for (const [name] of toolProbe) assert.ok(manual.includes(name), name);
+          for (const name of [...manual, "workbench_report", "workbench_child"]) {
+            assert.ok(worker.names.includes(name), "Missing on first worker turn: " + name);
+          }
+          assert.equal(card.sessions[0].questions[0].kind, boardApproval ? "approval" : "ask");
+          if (!boardApproval) assert.deepEqual(modelEvidence.filter(e=>e.result),
+            Array(resume ? 2 : 1).fill(toolProbe).flat().map(([name]) => ({result:name, matched:true})));
+        }
         await receive("/v2/tickets/"+first+"/stop",{});
         await until(async () => (await snapshot()).executionLimit.occupied===0,snapshot);
+        if (nativeBoard) {
+          const stopped = (await snapshot()).tickets.find(t=>t.id===first);
+          assert.ok(stopped.resourceClaims.some(c=>c.uncertain));
+          assert.equal(await Bun.file(join(child, "sample.txt")).text(), "sample-evidence\n");
+          assert.ok(!existsSync(join(child,"must-not-write.txt")));
+          const checked = await receive("/v2/tickets/"+first+"/reconcile-effects", {
+            revision:stopped.revision, evidence:"Checked fixture input and absence of the proposed output after stop.",
+          });
+          assert.equal(checked.status,204);
+        }
         first=undefined;
       };
       await run(input,false);
       await run({...input,eventId:"resume-on-board",text:"board-resume-unique",session},true);
       assert.equal(modelEvidence.filter(e=>e.worker).length,2);
       assert.equal(modelEvidence.filter(e=>e.router).length,2);
+      if (nativeBoard) console.log("PASS native tools in new and resumed OMP sessions,",
+        boardApproval ? "local approval blocked write" : "local auto-approval, read/glob/grep/bash results");
       console.log("PASS board autoResume isolation, ACP/lease, directory, same-card resume and retry");
       return;
     }

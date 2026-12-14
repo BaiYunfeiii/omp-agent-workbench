@@ -94,7 +94,11 @@ await withTerminals(import.meta.path, root => {
   origin = server.url.origin;
   return {
     extension: probe, origin, extraExtensions: [join(repo, "omp", "workbench.ts")], nativeDiscovery: true,
-    extraArgs: ["--approval-mode", "always-ask"], ask: { timeout: 3 }, config: { memory: { backend: "mnemopi" } },
+    extraArgs: ["--approval-mode", "always-ask"], ask: { timeout: 3 },
+    config: {
+      memory: { backend: "mnemopi" },
+      mnemopi: { scoping: "per-project", noEmbeddings: true, autoRecall: false, autoRetain: false, llmMode: "none" },
+    },
     dispose: () => server.stop(true),
   };
 }, async ({ open }) => {

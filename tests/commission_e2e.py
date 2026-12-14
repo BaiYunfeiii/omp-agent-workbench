@@ -207,6 +207,8 @@ class CommissionE2E(GatewayE2E):
         self.assertEqual(managed["worker"], [
             str(omp), "--tools", "ask,workbench_report", "--extension", str(extension),
         ])
+        self.assertEqual(managed["boardWorker"], [str(omp), "--extension", str(extension)])
+        self.assertIs(managed["boardInheritApproval"], True)
         self.launch_config = lambda: {**managed, "router": self.fixture("router")}
         self.spawn_gateway(launch=True)
         self.assertNotEqual(self.process.wait(timeout=5), 0)

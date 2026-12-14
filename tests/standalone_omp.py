@@ -162,6 +162,8 @@ class Model(BaseHTTPRequestHandler):
             elif "fixture-approval" in text:
                 tool, args = "write", {"path": "must-not-write.txt", "content": "test"}
             else:
+                if "You are the Worker" in text:
+                    assert not tools.intersection({"read", "glob", "grep", "bash", "edit", "write"}), tools
                 tool = "ask"
                 args = {"html": "<form><label>Fixture scope<input name='scope' type='text'></label></form>"}
             assert tool in tools, (tool, tools)
@@ -259,6 +261,8 @@ def configure(mode, *args):
         assert config["ompRouter"] == [str(OMP), "--model", "fixture/unused"]
         assert config["worker"] == config["ompRouter"] + ["--tools", "ask,workbench_report",
                                                           "--extension", str(EXT)]
+        assert config["boardWorker"] == config["ompRouter"] + ["--extension", str(EXT)]
+        assert config["boardInheritApproval"] is True
     return config, dict(os.environ, OMP_WORKBENCH_LAUNCH=str(path),
         OMP_WORKBENCH_DB=str(Path(mode + ".sqlite").absolute()), OMP_WORKBENCH_TOKEN=CONTROL)
 

@@ -57,7 +57,7 @@
 
 [已确认的 D42](../../architecture.md#d42-任务类型由-agent-判断) 适用于新开和接续会话。下表是相对 v0.1.2 的设计目标。
 
-**本机实现。** [看板](../../../board/src/compose.rs)通过控制凭据调用 [Gateway](../../../gateway/src/api.rs) 的 `/v2/board/settings`、`sessions`、`submit`。数据库使用 [V14](../../../gateway/migrations/V14__board_tasks.sql) 分开保存设置、每次提交回执、工单目标和一次性认领。旧收件协议和旧工单范围不变。新办与指定会话都先由 Router 判断。指定会话约束首个 Worker，不能跳过实施所需的验证。看板单在快照中标为 `agent`，受限安装不启用实施。配置 `boardWorker` 后主 Worker 使用原生逐次审批，子工作只继承调研能力。未开启派工时看板新办自动暂缓。保存目录不改变服务器启动配置。
+**v0.1.3 实现。** [看板](../../../board/src/compose.rs)通过控制凭据调用 [Gateway](../../../gateway/src/api.rs) 的 `/v2/board/settings`、`sessions`、`submit`。数据库使用 [V14](../../../gateway/migrations/V14__board_tasks.sql) 分开保存设置、每次提交回执、工单目标和一次性认领。旧收件协议和旧工单范围不变。新办与指定会话都先由 Router 判断。指定会话约束首个 Worker，不能跳过实施所需的验证。看板单在快照中标为 `agent`，受限安装不启用实施。该版配置 `boardWorker` 后主 Worker 使用原生逐次审批，子工作只继承调研能力。后续新配置的看板工具与审批见 [D46](../../architecture.md#d46-看板主-worker-沿用-omp-工具与审批)。未开启派工时看板新办自动暂缓。保存目录不改变服务器启动配置。
 
 | 环节 | v0.1.2 现状 | 建议的变更 |
 | --- | --- | --- |

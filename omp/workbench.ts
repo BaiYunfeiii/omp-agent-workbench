@@ -277,7 +277,8 @@ export default function workbench(pi: ExtensionAPI) {
     const tools = [...pi.getActiveTools(), toolName];
     if (implementation) tools.push(verifyToolName);
     if (managed) tools.push(childToolName);
-    pi.setActiveTools([...new Set(tools)]);
+    // OMP rebuilds its tool list asynchronously. Wait before sending the first task.
+    await pi.setActiveTools([...new Set(tools)]);
     heartbeat = setInterval(() => syncNative(binding, true), 5000);
     return binding;
   }
@@ -289,8 +290,11 @@ export default function workbench(pi: ExtensionAPI) {
     clearInterval(heartbeat);
     clearNative(binding);
     binding.questions.clear();
-    pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName && name !== verifyToolName && name !== childToolName));
-    await report(binding, "inactive").catch(() => {});
+    try {
+      await pi.setActiveTools(pi.getActiveTools().filter(name => name !== toolName && name !== verifyToolName && name !== childToolName));
+    } finally {
+      await report(binding, "inactive").catch(() => {});
+    }
   }
 
   function markQuestion(ctx: ExtensionContext, questionId: string, version: number, kind: Kind, summary: string) {

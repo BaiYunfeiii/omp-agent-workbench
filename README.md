@@ -4,6 +4,8 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+**看板工具更新（本地构建）。** 新版生成的派工配置让看板新建和接续的主 Worker 使用本机 OMP 的工具与审批设置，包括免审。旧启动文件保持原行为。启用前请阅读[配置与切换说明](docs/releases/board-tasks.md#配置-omp)。以下 v0.1.3 下载包未包含这项更新。
+
 ## Windows x64 · v0.1.3
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.3/omp-agent-workbench-v0.1.3-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.3/omp-agent-workbench-v0.1.3-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.3)
@@ -14,7 +16,7 @@
 2. 在「设置」里选择默认工作目录，点「＋ 新建任务」写下要求。可临时换目录。启用 OMP 自动派工后，也能从「已有会话」搜索并选择已退出的会话，沿用原目录。任务类型由 Agent 判断。
 3. 左键点托盘图标打开看板，右键查看两个进程的状态并管理。关掉看板仍可收件。点「退出工作台」并确认会结束本次启动的全部进程，中断运行中的工作。
 
-默认只收件，无需安装 OMP。默认启动会将缺失的两枚凭据保存为 Windows 当前用户环境变量，**同账号程序可以读取明文凭据**。要自动派工或接续会话，请先确认 OMP 可正常对话，再按[配置 OMP](docs/releases/board-tasks.md#配置-omp)指定可信目录。生成的配置默认只支持受限调研。工作台已用官方独立版 OMP 19.2.1 和本机模拟模型联测。
+默认只收件，无需安装 OMP。默认启动会将缺失的两枚凭据保存为 Windows 当前用户环境变量，**同账号程序可以读取明文凭据**。要自动派工或接续会话，请先确认 OMP 可正常对话，再按[v0.1.3 配置说明](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.3/docs/releases/board-tasks.md#配置-omp)指定可信目录。v0.1.3 生成的配置默认只支持受限调研。工作台已用官方独立版 OMP 19.2.1 和本机模拟模型联测。
 
 [启动、会话接续与升级指南](docs/releases/board-tasks.md) · [托盘操作与验收](docs/releases/tray.md) · [分步启动、凭据轮换和独立监听器](docs/releases/QUICKSTART.md)
 

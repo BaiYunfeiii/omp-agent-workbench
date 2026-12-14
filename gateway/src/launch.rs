@@ -55,6 +55,9 @@ pub struct Launch {
     omp_router: Option<Vec<String>>,
     worker: Option<Vec<String>>,
     board_worker: Option<Vec<String>>,
+    // Older custom board workers relied on the gateway appending always-ask.
+    #[serde(default)]
+    board_inherit_approval: bool,
     #[serde(skip)]
     pub config_key: String,
     development_worker: Option<Vec<String>>,
@@ -127,6 +130,9 @@ impl Launch {
         }
         if (launch.router.is_some() || launch.omp_router.is_some()) != launch.worker.is_some() {
             return Err("set both router and worker to enable managed execution".into());
+        }
+        if launch.board_inherit_approval && launch.board_worker.is_none() {
+            return Err("boardInheritApproval requires boardWorker".into());
         }
         if launch.development_worker.is_some() && !launch.dispatch_enabled() {
             return Err("developmentWorker requires an enabled Router and research Worker".into());
@@ -540,7 +546,7 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
                     .as_deref()
                     .ok_or_else(|| io::Error::other("no claim"))?,
             ));
-            if launch.has_board_worker() {
+            if launch.has_board_worker() && !launch.board_inherit_approval {
                 arguments.extend(["--approval-mode".into(), "always-ask".into()]);
             }
         }
