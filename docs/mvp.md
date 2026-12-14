@@ -75,6 +75,8 @@
 
 ### MVP 后续迭代
 
+**待确认的看板改进。** [卡片整理和操作评审](poc/012-board-review/README.md)建议分开归档、移入回收站与叫停。当前 Worker 仍使用独立原生控制台。早期 ConPTY 定位测试验证了命中问题与手切提示，[后台按需接入](poc/012-board-review/terminal.md)尚未实现。
+
 **Windows 托盘入口。** [B078 · v0.1.3](releases/tray.md)把后台服务与看板放在一个入口下管理。关看板继续收件，退出托盘结束本次启动的整组进程。外部监听器仍由原启动者管理。
 
 **v0.1.3 本机已联测。** 看板用[「新建任务」一个入口](architecture.md#d43-统一提交入口)交办。可独立新办，也可从最近会话中选取已退出的 OMP 对话。工作台自动新建或沿用工单，[任务类型由 Agent 判断](architecture.md#d42-任务类型由-agent-判断)。实际能力受启动配置限制，见[操作与验证](releases/board-tasks.md)。

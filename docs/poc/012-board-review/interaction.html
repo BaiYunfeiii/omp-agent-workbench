@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>OMP 工作台 · 卡片整理与终端接入</title>
+<style>
+*{box-sizing:border-box} :root{--ink:#183347;--muted:#526978;--teal:#087969;--line:#dbe4e8;--red:#ac3735}
+body{margin:0;background:#f6f8fa;color:var(--ink);font:14px/1.56 "Segoe UI","Microsoft YaHei UI",sans-serif}
+button,input{font:inherit;color:inherit}button{cursor:pointer;background:white;border:1px solid var(--line);border-radius:7px;padding:6px 13px;white-space:nowrap;font-weight:550;transition:background .12s}
+button:hover{background:#edf6f5;color:#09665b}button:disabled{cursor:default;opacity:.55}button.primary{background:var(--teal);border-color:var(--teal);color:white}button.primary:hover{background:#055b51}button.alert{color:#fff;background:var(--red);border-color:var(--red)}
+button.danger{color:var(--red)}button.quiet{border-color:transparent;background:transparent}button.quiet:hover{background:#e6efef}button:focus-visible,input:focus-visible{outline:3px solid #119b916b;outline-offset:2px}
+h1,h2,h3,p{margin:0}h1{font-size:20px;letter-spacing:-.5px}h2{font-size:21px;line-height:1.45}h3{font-size:16px}small,.hint{font-size:13px;color:var(--muted)}
+header,.row,.segment,.logo,.spread,.actions,.line,.badge{display:flex;align-items:center;gap:10px}
+header{padding:13px max(22px,calc((100vw - 1440px)/2));background:white;border-bottom:1px solid var(--line);gap:22px;flex-wrap:wrap}
+.spread{justify-content:space-between}.grow{flex:1}.logo{height:33px;width:33px;justify-content:center;gap:4px;border-radius:9px;background:#09665b}
+.logo i{width:3px;height:12px;background:white;border-radius:3px}.logo i:nth-child(2){height:21px}.logo i:nth-child(3){height:15px}
+.badge{font-size:12px;font-weight:600;color:#546a7b;border:1px solid var(--line);padding:2px 7px;border-radius:5px}
+nav{display:flex;gap:4px}nav button{border-color:transparent}nav .on{color:#07685c;background:#e4f3ef}
+main{margin:auto;width:calc(100% - 48px);max-width:1440px;padding:22px 0 32px}.bar{display:flex;justify-content:space-between;gap:12px;align-items:center;margin:0 0 16px;flex-wrap:wrap}
+.segment{padding:3px;background:#e8edf1;border-radius:9px;gap:1px}.segment button{border:none;color:#536878;background:transparent;padding:6px 15px}
+.segment .on{background:white;color:var(--ink);box-shadow:0 1px 3px #233a4c20}.segment b{font-size:12px;font-weight:500;opacity:.78;margin-left:7px}
+input{min-width:0;padding:8px 12px;border:1px solid #cddbe1;background:white;border-radius:7px}#find{width:266px}
+.lanes,.flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.lane{padding:0 11px 15px;min-height:clamp(350px,calc(100vh - 245px),730px);border-radius:15px;background:var(--tone)}
+.lane h3{height:51px;padding:0 6px;display:flex;align-items:center;gap:8px}
+.lane h3 i{display:flex;align-items:center;justify-content:center;border:2px solid currentColor;font-style:normal;font-size:12px;color:var(--dot);border-radius:50%;width:17px;height:17px}
+.count{background:#ffffffda;min-width:24px;text-align:center;font-size:12px;color:var(--muted);padding:1px 6px;border-radius:6px;font-weight:500}
+.card,.line,.sheet,.step{border:1px solid #e2e9ec;box-shadow:0 2px 4px #1c374112;background:white;border-radius:11px}
+.card{cursor:pointer;margin-bottom:11px;padding:13px 14px;position:relative}.card:hover{box-shadow:0 3px 9px #1c37411f}
+.card a{color:inherit}.title{text-align:left;white-space:normal;border:0;padding:0;line-height:1.45;overflow-wrap:anywhere;font-weight:650;font-size:16px}
+.title:hover{background:transparent;color:var(--teal);text-decoration:underline;text-underline-offset:4px}
+.card .spread:first-child{align-items:flex-start}.card .dots{margin:-5px -6px 0 0;padding:1px 7px;font-size:18px;line-height:1.5;letter-spacing:1px}
+.card .desc{color:var(--muted);margin-top:6px;font-size:13px;min-height:20px}.status,.tag{border-radius:5px;padding:2px 7px;display:inline-block;font-size:12px;white-space:nowrap}
+.status{color:#315991;background:#e8effe}.wait{color:#8b520b;background:#fff1dc}.done{color:#116958;background:#e0f4ec}.stopped{color:#556575;background:#edf1f4}
+.tag{color:#7557a5;background:#f2eef9}.card .foot{margin-top:14px}.caption{font-size:12px;color:#637685}
+.mini{padding:3px 10px;font-size:13px;color:var(--teal);border-color:#c9dfda}
+.note{font-size:13px;color:#526977;margin-top:16px;padding:3px 1px}.note strong{color:var(--teal)}
+.line{gap:16px;padding:16px 20px;margin-bottom:10px}.line .grow{min-width:180px}.line .title{display:block}.line small{display:block;margin-top:4px}
+.blank{text-align:center;padding:32px 4px;color:#607483}
+dialog{color:var(--ink);border:1px solid var(--line);padding:0;width:min(555px,94vw);max-height:90vh;border-radius:15px;box-shadow:0 24px 80px #0f243535;overflow:auto}
+dialog::backdrop{background:#102b4060}
+.pad{padding:22px 25px}.eyebrow{color:var(--teal);font-size:12px;font-weight:600;letter-spacing:.5px;margin-bottom:7px}.pad p{margin:12px 0;color:#4d6573}.actions{margin-top:22px;justify-content:flex-end;flex-wrap:wrap}
+.warn{background:#fff6e9;color:#80551b;padding:12px 15px;border-radius:8px;font-size:13px;margin-top:14px}
+#popup{position:fixed;inset:auto;top:0;left:0;padding:6px;max-width:calc(100vw - 24px);width:239px;border-radius:11px;box-shadow:0 8px 35px #19344533}
+#popup::backdrop{background:transparent}#popup button{display:block;text-align:left;border:0;width:100%;padding:9px 12px}#popup small{display:block;padding:8px 12px}
+#snack{position:fixed;z-index:10;bottom:30px;left:50%;transform:translateX(-50%);max-width:94%;padding:10px 14px;background:#183646;color:white;border-radius:10px;box-shadow:0 4px 22px #152d4c31;display:flex;align-items:center;gap:12px}
+#snack:empty,[hidden]{display:none!important}#snack button{background:none;border:0;color:#82eee0;padding:2px 5px}
+.sheet{padding:26px;max-width:1010px;margin:10px auto}.sheet .sub{max-width:750px;margin:10px 0 24px;color:var(--muted)}
+.step{padding:20px;box-shadow:none;background:#f7f9fb}.step:nth-child(2){background:#e9f5f2;border-color:#cce6dd}.step p{color:var(--muted);margin-top:8px;font-size:13px}
+.runrow{margin-top:22px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.term{background:#142b37;padding:18px;font:14px/1.8 Consolas,"Microsoft YaHei UI",monospace;color:#e3eff4;border-radius:10px;margin-top:15px;overflow-wrap:anywhere}.term em{color:#8ae7c8;font-style:normal}.term .q{color:#ffce85}
+@media(max-width:850px){header{padding:12px 14px;gap:8px}header nav{order:3;width:100%;overflow:auto}main{width:calc(100% - 24px);padding-top:13px}.lanes,.flow{grid-template-columns:1fr}.lane{min-height:auto;padding-bottom:4px}.bar{gap:9px}.line{flex-wrap:wrap;padding:13px;gap:10px}.line .grow{min-width:100%;order:-1}#find{width:100%}.segment{width:100%;justify-content:space-around}.segment button{padding:6px 8px}.card .foot{gap:4px}.pad,.sheet{padding:17px}.head-tip{display:none}.actions{gap:7px}h1{font-size:18px}}
+</style></head><body>
+<header>
+<div class="row"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span><h1>OMP 工作台</h1><span class="badge">交互稿</span></div>
+<nav id="nav" aria-label="方案"><button data-a="board">卡片整理</button><button id="terminal" data-a="term">按需接入</button></nav>
+<div class="grow"></div><small class="head-tip">离线样例 · 不连接工作台</small><button data-a="reset">重置演示</button>
+</header>
+<main>
+<div id="bar" class="bar"><div id="views" class="segment" aria-label="卡片位置"></div><input id="find" type="search" placeholder="搜索标题、工单 ID 或标签" aria-label="搜索当前视图"></div>
+<div id="content"></div>
+</main>
+<dialog id="popup" aria-label="卡片操作"></dialog><dialog id="modal" aria-label="卡片详情"></dialog><div id="snack" role="status"></div>
+<script>
+const $=s=>document.querySelector(s), content=$('#content'), pop=$('#popup'), modal=$('#modal'), snack=$('#snack');
+const sample=[
+ [41,'确定升级时数据保留多久','审批','等待你确认是否写入迁移方案','工作台','board','wk-41'],
+ [42,'复核中断的导出任务','停止','停令已生效，进程已退出','报表','board','wk-42',true],
+ [43,'检查移动端布局','执行','正在检查小屏截图和间距','前端','board','wk-43'],
+ [44,'重复提交的试运行','排队','尚未分派，没有创建会话','测试','board',''],
+ [45,'补齐使用说明','完成','已更新安装和升级步骤','文档','board','wk-45'],
+ [46,'试用旧版导入方式','停止','已确认进程退出，未交付','测试','board','wk-46'],
+ [47,'整理会话恢复规则','完成','已核对历史会话归属','工作台','archived','wk-47'],
+ [48,'不再需要的测试卡','停止','空白测试，已结束','测试','trash','']
+];
+const tabs={board:'看板',archived:'已归档',trash:'回收站'}, stateText={审批:'待审批',执行:'运行中',排队:'排队中',完成:'已交付',停止:'已叫停'};
+const groups=[['待我处理','!','#f5f0e9','#a55e07'],['进行中','◐','#e9eff8','#2a60bd'],['已结束','✓','#e5f2ee','#087969']];
+let items,view='board',section='board',queries={},undo,timer,clock=0;
+const idOf=n=>items.find(x=>x.id===Number(n)), lane=x=>x.hold?0:({审批:0,执行:1,排队:1,完成:2,停止:2}[x.s]);
+const btn=(a,t,n='',cls='')=>'<button data-a="'+a+'" data-id="'+n+'" class="'+cls+'">'+t+'</button>';
+const badge=x=>x.hold?'<span class="status wait">已叫停 · 占用待核对</span>':'<span class="status '+(lane(x)===0?'wait':x.s==='完成'?'done':x.s==='停止'?'stopped':'')+'">'+stateText[x.s]+'</span>';
+const stamp=x=>x.seq>10?'刚刚':'12 月 13 日';
+function seed(){items=sample.map(([id,title,s,desc,tag,loc,sid,hold=false],i)=>({id,title,s,desc,tag,loc,sid,hold,origin:'board',seq:10-i,opens:0}));view='board';queries={};clock=10;clearSnack()}
+function clearSnack(){clearTimeout(timer);undo=null;snack.innerHTML=''}
+function note(text,back){clearSnack();undo=back;snack.innerHTML='<span>'+text+'</span>'+(back?btn('undo','撤销'):'')+btn('hide','关闭');timer=setTimeout(clearSnack,8500)}
+function nav(which){section=which;$('#bar').hidden=which!=='board';document.querySelectorAll('#nav button').forEach(b=>{b.classList.toggle('on',b.dataset.a===section);b.setAttribute('aria-pressed',String(b.dataset.a===section))});draw()}
+function draw(){
+ if(section==='term')return drawTerminal();
+ $('#views').innerHTML=Object.entries(tabs).map(([key,t])=>btn('view',t+'<b>'+items.filter(x=>x.loc===key).length+'</b>',key,view===key?'on':'')).join('');
+ $('#find').value=queries[view]||'';
+ const q=$('#find').value.trim().toLowerCase(),data=items.filter(x=>x.loc===view&&[x.title,'#'+x.id,x.tag].some(v=>v.toLowerCase().includes(q)));
+ if(view==='board'){
+ content.innerHTML='<div class="lanes">'+groups.map(([t,s,c,d],i)=>{
+ const list=data.filter(x=>lane(x)===i);
+ return '<section class="lane" style="--tone:'+c+';--dot:'+d+'"><h3><i>'+s+'</i>'+t+'<span class="count">'+list.length+'</span></h3>'+(list.map(card).join('')||'<div class="blank">没有符合条件的工单</div>')+'</section>'
+ }).join('')+'</div><p class="note"><strong>试一试</strong>　点右上角的「⋯」归档已交付的卡，或取消误建的排队任务。已结束包含已交付和已叫停，两种结果分别保留。</p>'
+ }else{
+ content.innerHTML=(data.sort((a,b)=>b.seq-a.seq).map(x=>'<div class="line"><div class="grow">'+btn('detail',x.title,x.id,'title')+'<small>#'+x.id+'　'+x.tag+'　'+stamp(x)+'移入</small></div>'+badge(x)+(view==='trash'?btn('restore','还原到'+tabs[x.origin],x.id):btn('restore','恢复到看板',x.id)+btn('trash','移入回收站',x.id,'danger'))+'</div>').join('')||'<div class="blank">没有符合条件的工单</div>')+'<p class="note">'+(view==='trash'?'回收站保留记录。还原只回到原来的位置，已取消的任务不会重新派工。':'归档的工单不计入主看板。恢复后保留原卡、会话和工作结果。')+'</p>';
+ }
+}
+function card(x){
+ const quick=x.s==='审批'?btn('connect','去答复',x.id,'mini'):x.s==='执行'?btn('connect','接入终端',x.id,'mini'):x.hold?btn('check','核对占用',x.id,'mini'):'<span class="caption">'+(x.sid?'1 个会话':'未启动')+'</span>';
+ return '<article class="card" data-open="'+x.id+'"><div class="spread">'+btn('detail',x.title,x.id,'title')+'<button title="整理卡片" class="dots quiet" aria-label="'+x.title+'的更多操作" data-a="menu" data-id="'+x.id+'">⋯</button></div><div class="desc">'+x.desc+'</div><div class="spread foot"><div class="row">'+badge(x)+'<span class="tag">'+x.tag+'</span></div>'+quick+'</div></article>'
+}
+function controls(x){
+ if(x.loc==='trash')return btn('restore','还原到'+tabs[x.origin],x.id);
+ if(x.loc==='archived')return btn('restore','恢复到看板',x.id)+btn('trash','移入回收站',x.id,'danger');
+ if(lane(x)===2)return btn('archive','归档',x.id)+btn('trash','移入回收站',x.id,'danger');
+ if(x.s==='排队')return btn('cancel','取消排队并移入回收站',x.id,'danger');
+ if(x.hold)return btn('check','核对占用',x.id);
+ return btn('connect',x.s==='审批'?'去答复':'接入终端',x.id)+btn('stop','叫停工单',x.id,'danger')
+}
+function reason(x){
+ if(x.loc!=='board'||lane(x)===2)return '';
+ if(x.s==='排队')return '仅限尚未启动且没有关联会话的新单。';
+ return x.hold?'需先核对工作树占用，才能整理。':'任务尚未结束，暂不能归档或删除。'
+}
+function menu(x,el){
+ const p=el.getBoundingClientRect();
+ pop.innerHTML=controls(x)+(reason(x)?'<small>'+reason(x)+'</small>':'');
+ pop.showModal();
+ pop.style.left=Math.max(10,Math.min(innerWidth-pop.offsetWidth-10,p.right-pop.offsetWidth))+'px';
+ pop.style.top=(p.bottom+pop.offsetHeight+12<innerHeight?p.bottom+3:Math.max(10,p.top-pop.offsetHeight-3))+'px'
+}
+function dialog(x,label,body,actions,back='返回'){
+ if(modal.open)modal.close();
+ modal.innerHTML='<div class="pad"><div class="eyebrow">#'+x.id+'　'+label+'</div><h2>'+x.title+'</h2>'+body+'<div class="actions">'+btn('dismiss',back,x.id)+actions+'</div></div>';
+ modal.showModal()
+}
+function detail(x){
+ const buttons='<div id="detail-more" class="actions" hidden>'+controls(x)+'</div>';
+ dialog(x,tabs[x.loc]+'　/　'+x.tag,'<p>'+badge(x)+'　'+x.desc+'</p><p>会话　'+(x.sid||'未创建')+'</p>'+(reason(x)?'<div class="warn">'+reason(x)+'</div>':'')+buttons,'');
+ const head=modal.querySelector('h2');
+ head.className='spread'; head.insertAdjacentHTML('beforeend','<button aria-label="更多操作" aria-expanded="false" data-a="more">⋯</button>');
+}
+function move(x,loc,cancel=false){
+ const old=x.loc, origin=x.origin, seq=x.seq;
+ if(cancel){x.s='停止';x.desc='排队已取消，未启动会话'}
+ if(loc==='trash')x.origin=old;
+ x.loc=loc;x.seq=++clock;draw();
+ note('#'+x.id+' '+(cancel?'已取消排队并移入回收站':loc==='trash'?'已移入回收站':loc==='archived'?'已归档':'已恢复到看板'),cancel?null:()=>{x.loc=old;x.origin=origin;x.seq=seq;draw();note('已撤销位置变化')})
+}
+function drawTerminal(){
+ const runs=items.filter(x=>x.s==='审批'||x.s==='执行');
+ content.innerHTML='<article class="sheet"><div class="eyebrow">拟议交互　/　模拟终端</div><h2>平时后台运行，需要时接入同一个会话</h2><p class="sub">当前 Windows 版本会新开控制台。这里演示拟议的按需接入方式，所有命令、审批和输出均为样例，不会在本机执行。</p><div class="flow">'+
+ [['01　后台运行','宿主从启动起持有 Worker 的终端。看板不必常开。'],['02　接入与答复','按会话定位，只有一个窗口可输入。原生审批留在 OMP。'],['03　断开显示','关闭视图不结束 Worker。重连后还是原来的进程和会话。']].map(([t,d])=>'<div class="step"><h3>'+t+'</h3><p>'+d+'</p></div>').join('')+'</div>'+
+ (runs.map(x=>'<div class="runrow"><div><strong>'+x.title+'</strong><br><small>'+x.sid+'　·　PID '+(4800+x.id)+'　·　'+stateText[x.s]+'　·　已接入 '+x.opens+' 次</small></div>'+btn('connect','接入终端',x.id,'primary')+'</div>').join('')||'<p>已无正在运行的样例。重置演示可重新体验。</p>')+
+ '<p class="note">手开的外部终端仍由原窗口管理。托盘确认退出仍会结束工作台启动的整组进程。</p></article>'
+}
+function terminal(x){
+ if(!['审批','执行'].includes(x.s))return;
+ x.opens++;draw();
+ const text='<div class="term"><em>OMP　'+x.sid+'　·　PID '+(4800+x.id)+'</em><br>› '+x.title+'<br>✓ 已读取项目说明<br>'+(x.s==='审批'?'<span class="q">请求写入 migration-plan.md，允许这次操作吗？</span>':x.answered?'<em>'+x.answered+'</em><br>› 原会话继续执行中':'› 正在核对截图尺寸和页面间距…')+'</div>';
+ dialog(x,'终端接入模拟　·　第 '+x.opens+' 次连接',text+'<p>断开显示后任务仍在运行。此处仅模拟 OMP 的交互结果。</p>',x.s==='审批'?btn('deny','拒绝',x.id)+btn('allow','本次允许',x.id,'primary'):'','断开显示')
+}
+function confirmAction(x,a){
+ const info={
+  trash:['移入回收站','可还原到「'+tabs[x.loc]+'」。工单、原生会话记录与项目文件均保留。','移入回收站'],
+  cancel:['取消排队并移入回收站','此任务尚未启动。还原只会恢复已取消记录，不会重新派工。','取消排队并移入回收站'],
+  stop:['叫停工单','将中断本工单的受管执行，之前的文件更改不会撤销。这个示例结束后需核对占用。','确认叫停']
+ }[a];
+ dialog(x,info[0],'<p>'+info[1]+'</p>',btn(a+'-ok',info[2],x.id,'alert'),'取消')
+}
+function check(x){
+ dialog(x,'核对占用','<p>示例进程已退出，仍需确认项目目录中的文件变更。请写明检查结果。</p><label>核对依据<input id="proof" style="width:100%;margin-top:5px" placeholder="例如，已核对导出文件，无残留进程" maxlength="180"></label>',btn('verify','确认核对',x.id,'primary'),'取消');
+ const go=modal.querySelector('[data-a=verify]');go.disabled=true;$('#proof').oninput=e=>{go.disabled=!e.target.value.trim()}
+}
+function endModal(){for(const dialog of [pop,modal]){if(dialog.open)dialog.close();dialog.replaceChildren()}}
+pop.addEventListener('click',e=>{if(e.target===pop)pop.close()});
+$('#find').addEventListener('input',e=>{queries[view]=e.target.value;draw()});
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button[data-a]'); if(!b){const c=e.target.closest('[data-open]');if(c)detail(idOf(c.dataset.open));return} if(b.disabled)return;
+ const a=b.dataset.a,id=b.dataset.id,x=idOf(id);
+ if(a==='more'){const box=$('#detail-more');box.hidden=!box.hidden;b.setAttribute('aria-expanded',String(!box.hidden));return}
+ if(a==='menu'){clearSnack();menu(x,b);return}
+ if(a==='verify'&&!$('#proof').value.trim())return;
+ if(a==='undo'){if(undo)undo();return}
+ endModal();clearSnack();
+ switch(a){
+ case 'view':view=id;draw();break;
+ case 'board':case 'term':location.hash=a==='term'?'terminal':a;nav(a);break;
+ case 'reset':seed();nav(section);note('示例已重置');break;
+ case 'detail':detail(x);break;
+ case 'archive':move(x,'archived');break;
+ case 'restore':move(x,x.loc==='trash'?x.origin:'board');break;
+ case 'cancel':case 'trash':case 'stop':confirmAction(x,a);break;
+ case 'cancel-ok':case 'trash-ok':move(x,'trash',a==='cancel-ok');break;
+ case 'stop-ok':x.s='停止';x.hold=true;x.desc='已叫停，等待核对工作树';draw();note('模拟执行已退出，请核对占用');break;
+ case 'check':check(x);break;
+ case 'verify':x.hold=false;x.desc='已退出，占用已核对';draw();note('已核对占用，保留原停令');break;
+ case 'connect':terminal(x);break;
+ case 'deny':case 'allow':x.s='执行';x.answered=a==='allow'?'已允许本次操作':'已拒绝写入';x.desc=x.answered+'，会话继续';draw();note('模拟答复已送达，重新接入可查看结果');break;
+ case 'dismiss':if(b.textContent==='断开显示')note('已断开显示，模拟任务仍在运行');break;
+ }
+});
+const hashTab=()=>location.hash==='#terminal'?'term':'board';
+window.addEventListener('hashchange',()=>{const next=hashTab();if(next!==section){endModal();nav(next)}});
+seed();nav(hashTab());
+</script></body></html>
