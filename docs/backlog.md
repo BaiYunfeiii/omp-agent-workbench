@@ -64,18 +64,18 @@
 
 ### B085–B088 分派与验收
 
-[交互稿](poc/014-routing-review/interaction.html) · [现状、复验与提案](poc/014-routing-review/README.md)。[V18 用法与验证](releases/owner-review.md)。
+[交互稿](poc/014-routing-review/interaction.html) · [现状、复验与提案](poc/014-routing-review/README.md)。[v0.1.6 用法与验证](releases/owner-review.md)。
 
 | 编号 | 状态 | 工作项 |
 | --- | --- | --- |
-| B085 | V18 本地预览已验 | 按轮次看 Router 的输入、建议、理由及工作台最终处理，定位该调整哪一步 |
-| B086 | V18 本地预览已验 | 定位本次 Worker 实际启用的工具与启动配置，避免静默回退 |
-| B087 | V18 本地预览已验 | 卡片和详情可以选取文字，也能复制完整内容 |
-| B088 | V18 本地预览已验 | 所有任务须本人验收才算完成，进程退出与验收分开 |
+| B085 | v0.1.6 本机已验 | 按轮次看 Router 的输入、建议、理由及工作台最终处理，定位该调整哪一步 |
+| B086 | v0.1.6 本机已验 | 定位本次 Worker 实际启用的工具与启动配置，避免静默回退 |
+| B087 | v0.1.6 本机已验 | 卡片和详情可以选取文字，也能复制完整内容 |
+| B088 | v0.1.6 本机已验 | 所有任务须本人验收才算完成，进程退出与验收分开 |
 
 ### B089 交付后退出与卡片操作
 
-**V18 本地预览已验，待发布。** 交付后可单独结束会话并保留成果，空闲且结果稳定时可由本人验收并退出。卡面直达回答、归档与恢复，其他操作在一个详情区展开。见[操作走查与点击对照](poc/014-routing-review/operations.md)、[可点击交互稿](poc/014-routing-review/interaction.html)。[复验证据与边界](releases/owner-review.md)。持续观察不同终端和未正常退出实例的恢复。
+**v0.1.6 本机已验。** 交付后可单独结束会话并保留成果，空闲且结果稳定时可由本人验收并退出。卡面直达回答、归档与恢复，其他操作在一个详情区展开。见[操作走查与点击对照](poc/014-routing-review/operations.md)、[可点击交互稿](poc/014-routing-review/interaction.html)。[复验证据与边界](releases/owner-review.md)。持续观察不同终端和未正常退出实例的恢复。
 
 ## 相关验证项
 
