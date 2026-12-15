@@ -146,6 +146,7 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/board/save-session", post(save_session))
         .route("/v2/board/reply", post(reply_saved))
         .route("/v2/tickets/{id}/visibility", post(move_card))
+        .route("/v2/tickets/{id}/diagnostics", get(diagnostics))
         .route(
             "/v2/board/settings",
             get(board_settings).post(save_board_settings),
@@ -581,6 +582,18 @@ async fn history(
 ) -> Result<Json<Snapshot>> {
     app.control(&headers)?;
     Ok(Json(app.db().snapshot(page, app.launch.as_ref())?))
+}
+
+async fn diagnostics(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(ticket): Path<String>,
+) -> Result<Json<crate::diagnostics::History>> {
+    app.control(&headers)?;
+    if !key(&ticket) {
+        return Err(Failure::Invalid);
+    }
+    Ok(Json(app.db().diagnostics(&ticket)?))
 }
 
 async fn move_card(

@@ -294,6 +294,8 @@ class SameTicketWorkE2E(GatewayE2E):
         self.assertEqual(self.budget()["occupied"], 0)
         self.assertIn(self.ticket(ticket)["state"], ("review", "waiting_children"))
         self.assertEqual(len(self.starts()), 2)
+        history = self.ok(request(self.url, f"/v2/tickets/{ticket}/diagnostics", self.control))
+        self.assertEqual([(r["component"], r["exitCode"]) for r in history["attempts"]], [("child", 7)])
 
     def test_same_worktree_child_waits_for_exact_claim_even_with_free_slot(self):
         ticket, parent, child_id = self.report_after_yield(project=MAIN, cap=2)

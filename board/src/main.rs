@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod compose;
+mod diagnostics;
 mod library;
 use library::{Library, Sheet};
 mod gateway;
@@ -350,6 +351,7 @@ enum SyncState {
 }
 
 struct Board {
+    errors: Option<diagnostics::Dialog>,
     composer: compose::Composer,
     client: Option<Client>,
     snapshot: Option<Snapshot>,
@@ -389,6 +391,7 @@ impl Board {
             Err(problem) => (None, SyncState::Unavailable(problem)),
         };
         let mut board = Self {
+            errors: None,
             composer: compose::Composer::new(cx),
             client,
             snapshot: None,
@@ -1032,9 +1035,10 @@ impl Board {
                 .join("、")
         };
         let execution_color = match ticket.state.as_str() {
+            "failed" => 0xa53024,
             _ if ticket.lane() == 0 => AMBER,
             "delivered" if ticket.is_delivered() => TEAL,
-            "clarify" | "failed" | "delivered" | "review" => AMBER,
+            "clarify" | "delivered" | "review" => AMBER,
             "stopped" => MUTED,
             _ if ticket.paused == Some(true) => PURPLE,
             _ => 0x2c58ab,
@@ -1096,7 +1100,11 @@ impl Board {
                 |card, at| card.child(text(library::wait_label(at), 12., MUTED)),
             )
             .when(
-                configure || show_usage || !ticket.sessions.is_empty() || !ticket.tags.is_empty(),
+                ticket.has_failure()
+                    || configure
+                    || show_usage
+                    || !ticket.sessions.is_empty()
+                    || !ticket.tags.is_empty(),
                 |card| {
                     card.child(
                         row()
@@ -1118,6 +1126,9 @@ impl Board {
                                     text(format!("{} 个会话", ticket.sessions.len()), 12., MUTED)
                                         .whitespace_nowrap(),
                                 )
+                            })
+                            .when(ticket.has_failure(), |r| {
+                                r.child(self.error_button(ticket, cx))
                             })
                             .when(configure, |r| {
                                 r.child(
@@ -1454,7 +1465,7 @@ impl Board {
                 },
             )
             .when(
-                matches!(ticket.state.as_str(), "review" | "unknown" | "failed"),
+                matches!(ticket.state.as_str(), "review" | "unknown") && !ticket.has_failure(),
                 |body| {
                     body.when_some(ticket.waiting_reason(), |body, reason| {
                         body.child(text(reason.to_owned(), 13., MUTED).whitespace_normal())
@@ -1819,6 +1830,12 @@ impl Board {
                     )
                 })
                 .child(div().flex_1())
+                .when_some(
+                    ticket.filter(|t| {
+                        self.tag_draft.is_none() && (t.has_failure() || t.error_summary.is_some())
+                    }),
+                    |header, t| header.child(self.error_button(t, cx)),
+                )
                 .when(
                     ticket.is_some_and(|ticket| {
                         ticket.on_board() && ticket.tags_revision.is_some() && ticket.card.is_none()
@@ -1962,6 +1979,15 @@ impl Render for Board {
             .text_size(px(14.))
             .line_height(px(21.))
             .on_key_down(cx.listener(|board, key: &KeyDownEvent, window, cx| {
+                if board.errors.is_some() {
+                    if key.keystroke.key == "escape" {
+                        board.errors = None;
+                        board.focus.focus(window);
+                        cx.notify()
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if board.composer.opened() {
                     board.composer_key(key, window, cx);
                     return;
@@ -2018,13 +2044,17 @@ impl Render for Board {
             )
             .when_some(
                 self.selected.as_deref().filter(|_| {
-                    !(self.library.from_card
-                        && (self.library.sheet.is_some() || self.pending.is_some()))
+                    self.errors.is_none()
+                        && !(self.library.from_card
+                            && (self.library.sheet.is_some() || self.pending.is_some()))
                 }),
                 |board, id| board.child(self.detail(id, cx)),
             )
             .when_some(self.library.sheet, |board, sheet| {
                 board.child(self.sheet(sheet, cx))
+            })
+            .when_some(self.errors.as_ref(), |board, d| {
+                board.child(d.render(self.selected.is_some(), cx))
             })
             .when(self.composer.opened(), |board| {
                 board.child(self.composer_view(cx))

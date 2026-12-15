@@ -136,15 +136,15 @@ impl ConsoleChild {
         }
     }
 
-    pub fn clean_exit(&self) -> io::Result<bool> {
+    pub fn exit_code(&self) -> io::Result<u32> {
         if !self.exited()? {
-            return Ok(false);
+            return Err(io::Error::other("process still running"));
         }
         let mut code = 0;
         if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(code == 0)
+        Ok(code)
     }
 
     pub fn terminate(&self) -> io::Result<()> {
@@ -227,7 +227,7 @@ mod tests {
                 WAIT_OBJECT_0
             );
             assert!(child.exited().unwrap());
-            assert_eq!(child.clean_exit().unwrap(), clean);
+            assert_eq!(child.exit_code().unwrap() == 0, clean);
         }
     }
 }

@@ -1,6 +1,8 @@
 # 任务失败时，怎样找出卡在哪一步
 
-2026-12-15 · B084 · 基线 v0.1.4 · 交互设计，待确认
+2026-12-15 · B084 · 基线 v0.1.4 · 交互已确认，原型和旧版复现记录
+
+**后续进展**　[原生看板和 Gateway 的用法与验证](../../releases/diagnostics.md)见 V17 本地预览。[D49](../../architecture.md#d49-按任务查看失败记录) 采用数据库保存失败详情。文件轮换后仍能查看，下面的交互示例和字段以设计当时为准。
 
 **[打开「查看错误」交互稿](interaction.html)** · [弹窗截图](preview.png)　离线示例，不读取本机日志。打开时直接展示一个解析错误。切到「上一次」看超时，关闭后还可试执行中断、启动文件缺失和旧版无日志。点卡片标题可从任务详情再次进入。
 
@@ -33,7 +35,7 @@
 | 认领后正常退出但未报告交付 | OMP Worker 已退出，需核对交付情况 | 进程已退出，无法据此认定完成 |
 | 用户主动停止 | 已叫停 | 不应当成故障，已产生的文件变化仍须检查 |
 
-[创建子进程](../../../gateway/src/launch.rs#L383)时分派和验证的标准错误被丢弃。[读取结果](../../../gateway/src/launch.rs#L400)时非零退出没有保留数值。解析错误、超时和非法结果又在[分派处理](../../../gateway/src/launch.rs#L734)中走相似的清理路径。[托盘](../../../gateway/src/bin/tray/manager.rs#L232)未保存 Gateway 的标准错误。[结束执行](../../../gateway/src/store.rs#L2089)时，未能启动和已运行后失败共用提示。历史记录里 `runs.state=done` 只代表该次运行已结束。
+[创建子进程](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.4/gateway/src/launch.rs#L383)时分派和验证的标准错误被丢弃。[读取结果](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.4/gateway/src/launch.rs#L400)时非零退出没有保留数值。解析错误、超时和非法结果又在[分派处理](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.4/gateway/src/launch.rs#L734)中走相似的清理路径。[托盘](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.4/gateway/src/bin/tray/manager.rs#L232)未保存 Gateway 的标准错误。[结束执行](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.4/gateway/src/store.rs#L2089)时，未能启动和已运行后失败共用提示。历史记录里 `runs.state=done` 只代表该次运行已结束。
 
 ## 旧版还能查什么
 
@@ -91,4 +93,4 @@ SELECT substr(t.id, -8) AS task_suffix,
 
 **交互稿已验。** 本地无头浏览器在 1366 × 768、980 × 540 和 390 × 844 下验证了从卡片和详情进入、切换历史、排除交错日志、技术细节、关闭返回、复制成功与手选降级、旧版空状态。使用模拟剪贴板，没有覆盖系统剪贴板。这里只验证交互，未接入正式程序或真实日志。
 
-**实现时还要验证。** 逐个复跑上面的反例，核实界面与日志编号一致。额外验证子任务失败、验证程序异常、保存后恢复失败、用户主动停止、日志目录不可写、轮换、并发、重启和同卡多次失败。向输入、环境变量和输出放入合成敏感标记，检查日志及复制内容均不含这些标记。
+**设计时列出的实现验收项。** 逐个复跑上面的反例，核实界面与日志编号一致。额外验证子任务失败、验证程序异常、保存后恢复失败、用户主动停止、日志目录不可写、轮换、并发、重启和同卡多次失败。向输入、环境变量和输出放入合成敏感标记，检查日志及复制内容均不含这些标记。

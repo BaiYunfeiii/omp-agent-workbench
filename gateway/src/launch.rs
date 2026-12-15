@@ -18,6 +18,7 @@ use tokio::{
 
 use crate::{
     api::App,
+    diagnostics::{Attempt, Code, Hint},
     projects::{self, Project, ProjectConfig, Projects},
     resources::Resource,
     store::{Completion, Failure, ProfilePin, Role, Run, Scope, Target},
@@ -385,49 +386,109 @@ fn json_process(command: &mut Command) -> io::Result<Child> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
 }
 
-async fn json_io<T: DeserializeOwned>(
-    child: &mut Child,
-    input: &impl Serialize,
-    output_limit: usize,
-) -> io::Result<T> {
-    exchange(child, &serde_json::to_vec(input)?, output_limit).await
+// Drain concurrently even after the sample fills. No raw bytes reach a
+// diagnostic, the clipboard, a panic or a log file.
+async fn stderr_hint(mut pipe: tokio::process::ChildStderr) -> Option<Hint> {
+    let mut buffer = [0u8; 4096];
+    let mut sample = Vec::with_capacity(16384);
+    while let Ok(n) = pipe.read(&mut buffer).await {
+        if n == 0 {
+            break;
+        }
+        let keep = (16384 - sample.len()).min(n);
+        sample.extend_from_slice(&buffer[..keep]);
+    }
+    Hint::classify(&sample)
 }
 
 async fn exchange<T: DeserializeOwned>(
     child: &mut Child,
     payload: &[u8],
     output_limit: usize,
+    mut log: Option<&mut Attempt>,
 ) -> io::Result<T> {
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(payload).await?;
-        stdin.shutdown().await?;
-    }
-    let mut output = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        stdout
-            .take(output_limit as u64 + 1)
-            .read_to_end(&mut output)
-            .await?;
-    }
+    let input = child.stdin.take();
+    let out = child.stdout.take();
+    let write = async {
+        if let Some(mut stdin) = input {
+            stdin.write_all(payload).await?;
+            stdin.shutdown().await?;
+        }
+        Ok::<(), io::Error>(())
+    };
+    let read = async {
+        let mut output = Vec::new();
+        if let Some(stdout) = out {
+            stdout
+                .take(output_limit as u64 + 1)
+                .read_to_end(&mut output)
+                .await?;
+        }
+        Ok::<_, io::Error>(output)
+    };
+    let (write, output) = tokio::join!(write, read);
+    let output = output.inspect_err(|e| {
+        if let Some(t) = log.as_deref_mut() {
+            t.io(Code::Output, e)
+        }
+    })?;
     if output.len() > output_limit {
-        return Err(io::Error::other("subprocess response exceeds limit"));
+        if let Some(t) = log.as_deref_mut() {
+            t.fail(Code::TooLarge)
+        }
+        return Err(io::Error::other("response too large"));
     }
-    if !child.wait().await?.success() {
-        return Err(io::Error::other("subprocess did not complete"));
+    let exit = child.wait().await.inspect_err(|e| {
+        if let Some(t) = log.as_deref_mut() {
+            t.io(Code::Unconfirmed, e)
+        }
+    })?;
+    if let Some(t) = log.as_deref_mut() {
+        t.exit_code(exit.code().map(i64::from));
     }
-    Ok(serde_json::from_slice(&output)?)
+    if !exit.success() {
+        if let Some(t) = log.as_deref_mut() {
+            t.fail(Code::Exit)
+        }
+        return Err(io::Error::other("process failed"));
+    }
+    write.inspect_err(|e| {
+        if let Some(t) = log.as_deref_mut() {
+            t.io(Code::Input, e)
+        }
+    })?;
+    if let Some(t) = log.as_deref_mut() {
+        t.response(output.len())
+    }
+    if output.iter().all(u8::is_ascii_whitespace) {
+        if let Some(t) = log.as_deref_mut() {
+            t.fail(Code::NoOutput)
+        }
+        return Err(io::Error::other("empty response"));
+    }
+    serde_json::from_slice(&output).map_err(|e| {
+        if let Some(t) = log {
+            t.invalid_json(&e, &output)
+        }
+        io::Error::other("invalid response")
+    })
 }
 
 async fn run_activation(command: &mut Command, target: &Target) -> io::Result<ActivationOutcome> {
-    let mut child = json_process(command)?;
-    json_io(&mut child, target, 32 * 1024).await
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    exchange(&mut child, &serde_json::to_vec(target)?, 32 * 1024, None).await
 }
 
 pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
+    let mut queue_error = false;
     let mut cadence = tokio::time::interval(Duration::from_millis(150));
     loop {
         cadence.tick().await;
@@ -438,55 +499,78 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
             .reserve(launch.owned_console_job, &launch)
             .map(|job| {
                 job.map(|run| {
-                    let child = launch.check_cwd(run.project.as_ref()).and_then(|()| {
-                        if run.board.as_ref().is_some_and(|target| !target.check()) {
-                            return Err(io::Error::other("board directory changed"));
+                    let native = match run.role {
+                        Role::Router => launch.omp_router.is_some(),
+                        Role::Verifier => false,
+                        _ => {
+                            launch.omp_router.is_some()
+                                && matches!(run.scope, Scope::Agent | Scope::Research)
                         }
-                        match run.role {
-                            Role::Router => {
-                                let args = launch
-                                    .omp_router
-                                    .as_ref()
-                                    .or(launch.router.as_ref())
-                                    .expect("configured Router");
-                                let mut process = launch.command(args, run.project.as_ref());
-                                if let Some(target) = &run.board {
-                                    process.current_dir(&target.cwd);
-                                }
-                                let native = launch.omp_router.is_some();
-                                if native {
-                                    process.args([
-                                        "--print",
-                                        "--no-session",
-                                        "--no-tools",
-                                        "--no-lsp",
-                                    ]);
-                                }
-                                json_process(&mut process)
-                                    .map(|child| Spawned::Router(child, native))
+                    };
+                    let mut trace = Attempt::begin(&run, native);
+                    let child = launch
+                        .check_cwd(run.project.as_ref())
+                        .inspect_err(|e| trace.io(Code::Directory, e))
+                        .and_then(|()| {
+                            if run.board.as_ref().is_some_and(|target| !target.check()) {
+                                trace.fail(Code::Directory);
+                                return Err(io::Error::other("board directory changed"));
                             }
-                            Role::Worker | Role::Child => spawn_worker(&launch, &run, &url),
-                            Role::Verifier => json_process(
-                                &mut launch.command(
-                                    launch
-                                        .verifier_args(run.project.as_ref())
-                                        .expect("configured verifier"),
-                                    run.project.as_ref(),
-                                ),
-                            )
-                            .map(Spawned::Verifier),
-                        }
-                    });
-                    (run, child)
+                            match run.role {
+                                Role::Router => {
+                                    let args = launch
+                                        .omp_router
+                                        .as_ref()
+                                        .or(launch.router.as_ref())
+                                        .expect("configured Router");
+                                    let mut process = launch.command(args, run.project.as_ref());
+                                    if let Some(target) = &run.board {
+                                        process.current_dir(&target.cwd);
+                                    }
+                                    let native = launch.omp_router.is_some();
+                                    if native {
+                                        process.args([
+                                            "--print",
+                                            "--no-session",
+                                            "--no-tools",
+                                            "--no-lsp",
+                                        ]);
+                                    }
+                                    json_process(&mut process)
+                                        .map(|child| Spawned::Router(child, native))
+                                }
+                                Role::Worker | Role::Child => {
+                                    spawn_worker(&launch, &run, &url, &mut trace)
+                                }
+                                Role::Verifier => json_process(
+                                    &mut launch.command(
+                                        launch
+                                            .verifier_args(run.project.as_ref())
+                                            .expect("configured verifier"),
+                                        run.project.as_ref(),
+                                    ),
+                                )
+                                .map(Spawned::Verifier),
+                            }
+                        });
+                    if child.is_ok() {
+                        trace.started()
+                    }
+                    (run, child, trace)
                 })
             });
+        if next.is_err() && !queue_error {
+            crate::diagnostics::service("queue_failed", true, None);
+        }
+        queue_error = next.is_err();
         match next {
-            Ok(Some((run, child))) => {
+            Ok(Some((run, child, trace))) => {
                 tokio::spawn(execute(
                     app.clone(),
                     launch.development_args(run.project.as_ref()).is_some(),
                     run,
                     child,
+                    trace,
                 ));
             }
             Ok(None) => (),
@@ -495,16 +579,29 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
     }
 }
 
-async fn execute(app: Arc<App>, can_implement: bool, run: Run, child: io::Result<Spawned>) {
+async fn execute(
+    app: Arc<App>,
+    can_implement: bool,
+    run: Run,
+    mut child: io::Result<Spawned>,
+    mut trace: Attempt,
+) {
+    let stderr = match &mut child {
+        Ok(Spawned::Router(c, _) | Spawned::Verifier(c) | Spawned::Worker(c)) => {
+            c.stderr.take().map(|pipe| tokio::spawn(stderr_hint(pipe)))
+        }
+        _ => None,
+    };
     let result = match child {
         Ok(Spawned::Router(mut child, native)) => {
-            route(&app, &run, &mut child, can_implement, native).await
+            route(&app, &run, &mut child, can_implement, native, &mut trace).await
         }
-        Ok(Spawned::Verifier(mut child)) => verify(&app, &run, &mut child).await,
-        Ok(Spawned::Worker(mut child)) => wait_worker(&app, &run, &mut child).await,
+        Ok(Spawned::Verifier(mut child)) => verify(&app, &run, &mut child, &mut trace).await,
+        Ok(Spawned::Worker(mut child)) => wait_worker(&app, &run, &mut child, &mut trace).await,
         #[cfg(windows)]
-        Ok(Spawned::Console(child)) => wait_console(&app, &run, &child).await,
+        Ok(Spawned::Console(child)) => wait_console(&app, &run, &child, &mut trace).await,
         Err(error) => {
+            trace.io(Code::Start, &error);
             eprintln!(
                 "Gateway launch failed for {}: {}",
                 run.ticket_id,
@@ -513,6 +610,12 @@ async fn execute(app: Arc<App>, can_implement: bool, run: Run, child: io::Result
             Completion::NotStarted
         }
     };
+    if let Some(mut task) = stderr {
+        match timeout(Duration::from_millis(150), &mut task).await {
+            Ok(Ok(hint)) => trace.hint(hint),
+            _ => task.abort(),
+        }
+    }
     let candidate = if run.role == Role::Worker && matches!(result, Completion::Exited) {
         app.db().checkpoint(&run.token).ok().flatten()
     } else {
@@ -526,12 +629,13 @@ async fn execute(app: Arc<App>, can_implement: bool, run: Run, child: io::Result
     } else {
         None
     };
-    if let Err(error) = app.db().finish(&run, result, proof) {
+    if let Err(error) = app.db().finish(&run, result, proof, &mut trace) {
+        trace.store_error();
         eprintln!("Gateway could not record process completion: {error:?}");
     }
 }
 
-fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
+fn spawn_worker(launch: &Launch, run: &Run, url: &str, trace: &mut Attempt) -> io::Result<Spawned> {
     let (program, instructions) = match run.scope {
         Scope::Agent => (
             launch.board_worker.as_deref().or(launch.worker.as_deref()),
@@ -629,7 +733,12 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
                     .is_some_and(|f| f == "workbench.ts")
         }) {
             let config = Path::new(&extension[1]).with_file_name("independent.yml");
-            if std::fs::read_to_string(&config)?.trim() != "autoResume: false" {
+            if std::fs::read_to_string(&config)
+                .inspect_err(|e| trace.io(Code::SessionConfig, e))?
+                .trim()
+                != "autoResume: false"
+            {
+                trace.fail(Code::SessionConfig);
                 return Err(io::Error::other("invalid independent session config"));
             }
             arguments.extend(["--config".into(), config.to_string_lossy().into_owned()]);
@@ -665,25 +774,43 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str) -> io::Result<Spawned> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
     }
     command.spawn().map(Spawned::Worker)
 }
 
 #[cfg(windows)]
-async fn wait_console(app: &App, run: &Run, child: &crate::console::ConsoleChild) -> Completion {
+async fn wait_console(
+    app: &App,
+    run: &Run,
+    child: &crate::console::ConsoleChild,
+    trace: &mut Attempt,
+) -> Completion {
     let mut stop_deadline = None;
     loop {
         match child.exited() {
             Ok(true) => {
-                return if child.clean_exit().unwrap_or(false) {
-                    Completion::Exited
-                } else {
-                    Completion::Failed
+                return match child.exit_code() {
+                    Ok(0) => {
+                        trace.exit_code(Some(0));
+                        Completion::Exited
+                    }
+                    Ok(n) => {
+                        trace.exit_code(Some(i64::from(n)));
+                        trace.fail(Code::Exit);
+                        Completion::Failed
+                    }
+                    Err(e) => {
+                        trace.io(Code::Unconfirmed, &e);
+                        Completion::Unconfirmed
+                    }
                 };
             }
             Ok(false) => (),
-            Err(_) => return Completion::Unconfirmed,
+            Err(e) => {
+                trace.io(Code::Unconfirmed, &e);
+                return Completion::Unconfirmed;
+            }
         }
         if stop_deadline.is_none() && app.db().stopped(run).unwrap_or(true) {
             let _ = child.terminate();
@@ -702,6 +829,7 @@ async fn route(
     child: &mut Child,
     can_implement: bool,
     native: bool,
+    trace: &mut Attempt,
 ) -> Completion {
     let mut input = json!({
         "ticketId": run.ticket_id, "text": run.text, "scope": run.scope,
@@ -731,7 +859,7 @@ async fn route(
         (input.to_string(), 32 * 1024)
     };
     let proposal = tokio::select! {
-        result = timeout(Duration::from_secs(90), exchange::<Proposal>(child, payload.as_bytes(), limit)) => result,
+        result = timeout(Duration::from_secs(90), exchange::<Proposal>(child, payload.as_bytes(), limit,Some(trace))) => result,
         () = wait_stop(app, run) => return terminate(child).await,
     };
     match proposal {
@@ -744,7 +872,10 @@ async fn route(
                 Action::Dispatch | Action::Research if run.scope == Scope::Agent => {
                     Completion::Dispatch(proposal.reason)
                 }
-                Action::Dispatch => Completion::Failed,
+                Action::Dispatch => {
+                    trace.fail(Code::Disallowed);
+                    Completion::Failed
+                }
                 Action::Implement if run.scope == Scope::Agent => {
                     if app.launch.as_ref().is_some_and(|l| {
                         l.has_board_worker() && l.verifier_args(run.project.as_ref()).is_some()
@@ -755,36 +886,52 @@ async fn route(
                     }
                 }
                 Action::Research => Completion::Research(proposal.reason),
-                Action::Implement if run.scope != Scope::Implement => Completion::Failed,
+                Action::Implement if run.scope != Scope::Implement => {
+                    trace.fail(Code::Disallowed);
+                    Completion::Failed
+                }
                 Action::Implement if can_implement => Completion::Implement(proposal.reason),
                 Action::Implement => Completion::Clarify("当前项目配置还缺实施 Worker".into()),
                 Action::Clarify => Completion::Clarify(proposal.reason),
             }
         }
-        _ => terminate(child).await,
+        Ok(Ok(_)) => {
+            trace.fail(Code::BadReason);
+            Completion::Failed
+        }
+        Ok(Err(_)) => terminate(child).await,
+        Err(_) => {
+            trace.fail(Code::Timeout);
+            terminate(child).await
+        }
     }
 }
 
-async fn verify(app: &App, run: &Run, child: &mut Child) -> Completion {
+async fn verify(app: &App, run: &Run, child: &mut Child, trace: &mut Attempt) -> Completion {
     let input = json!({
         "ticketId": run.ticket_id, "basis": run.verification, "ownerEvidence": run.evidence,
     });
+    let payload = input.to_string();
     let output = tokio::select! {
-        result = timeout(Duration::from_secs(90), json_io::<VerificationReport>(child, &input, 2 * 1024 * 1024)) => result,
+        result = timeout(Duration::from_secs(90), exchange::<VerificationReport>(child,payload.as_bytes(),2*1024*1024,Some(trace))) => result,
         () = wait_stop(app, run) => return terminate(child).await,
     };
     match output {
         Ok(Ok(report)) => Completion::Verification(report),
-        _ => terminate(child).await,
+        Ok(Err(_)) => terminate(child).await,
+        Err(_) => {
+            trace.fail(Code::Timeout);
+            terminate(child).await
+        }
     }
 }
 
-async fn wait_worker(app: &App, run: &Run, child: &mut Child) -> Completion {
+async fn wait_worker(app: &App, run: &Run, child: &mut Child, trace: &mut Attempt) -> Completion {
     tokio::select! {
         result = child.wait() => match result {
-            Ok(status) if status.success() => Completion::Exited,
-            Ok(_) => Completion::Failed,
-            Err(_) => Completion::Unconfirmed,
+            Ok(status) if status.success() => {trace.exit_code(Some(0));Completion::Exited},
+            Ok(status) => {trace.exit_code(status.code().map(i64::from));trace.fail(Code::Exit);Completion::Failed},
+            Err(e) => {trace.io(Code::Unconfirmed,&e);Completion::Unconfirmed},
         },
         () = wait_stop(app, run) => terminate(child).await,
     }

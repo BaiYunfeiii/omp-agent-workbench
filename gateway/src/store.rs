@@ -16,6 +16,7 @@ use crate::{
     child_work::{self, ChildView},
     deployment_events::{self, DeploymentEvent, DeploymentReceipt},
     deployment_review::{self, ReviewView},
+    diagnostics::{Attempt, Code},
     launch::Launch,
     limits::{self, ExecutionLimit},
     projects::Project,
@@ -204,6 +205,10 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_error: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved: Option<handoff::Saved>,
     card: visibility::Card,
@@ -1552,6 +1557,10 @@ impl Store {
         Ok(())
     }
 
+    pub fn diagnostics(&self, ticket: &str) -> Result<crate::diagnostics::History> {
+        crate::diagnostics::history(&self.db, ticket)
+    }
+
     pub fn snapshot(&self, page: visibility::Page, launch: Option<&Launch>) -> Result<Snapshot> {
         const HISTORY_LIMIT: usize = 40;
         let view = if page.view.is_empty() {
@@ -1573,8 +1582,11 @@ impl Store {
         let paged = view != "board" && page.ticket_id.is_none();
         let mut cursor = None;
         let mut tickets = self.db.prepare(
-            "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,b.request_text,t.move_seq
+            "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,b.request_text,t.move_seq,
+             diag.summary, diag.ticket_revision=t.revision AND t.state IN ('failed','review','unknown')
              FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id
+             LEFT JOIN run_diagnostics diag ON diag.seq=(
+                SELECT d.seq FROM run_diagnostics d WHERE d.ticket_id=t.id ORDER BY d.seq DESC LIMIT 1)
              WHERE ((?1 IS NULL AND t.visibility=?2) OR t.id=?1)
              AND (?3 IS NULL OR t.move_seq<?3)
              AND (?4='' OR instr(lower(t.title),lower(?4)) OR instr(lower(t.id),lower(?4)) OR EXISTS(
@@ -1646,6 +1658,8 @@ impl Store {
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
             cards.push(TicketView {
+                error_summary: row.get(16)?,
+                current_error: row.get::<_, Option<bool>>(17)?.filter(|current| *current),
                 saved: handoff::saved(&self.db, &ticket)?,
                 card: visibility::card(&self.db, &ticket, launch)?.0,
                 decision_revision: row.get(11)?,
@@ -1958,8 +1972,31 @@ impl Store {
         run: &Run,
         result: Completion,
         proof: Option<(String, String)>,
+        attempt: &mut Attempt,
     ) -> Result<()> {
+        if self.stopped(run)? {
+            attempt.stop()
+        }
+        if matches!(result, Completion::Unconfirmed) {
+            attempt.unconfirmed()
+        }
         let tx = self.db.transaction()?;
+        Self::finish_run(&tx, run, result, proof, attempt)?;
+        // A rejected diagnostic row must not leave a completed process active.
+        if attempt.settle(&tx).is_err() {
+            attempt.store_error();
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn finish_run(
+        tx: &rusqlite::Transaction<'_>,
+        run: &Run,
+        result: Completion,
+        proof: Option<(String, String)>,
+        attempt: &mut Attempt,
+    ) -> Result<()> {
         let run_state = if matches!(result, Completion::Unconfirmed) {
             "unknown"
         } else {
@@ -1974,32 +2011,41 @@ impl Store {
         }
         tx.execute("UPDATE sessions SET seen=-1 WHERE run=?1", [&run.token])?;
         if run.role == Role::Worker && run.board.is_some() {
-            if handoff::settle_save(&tx, run, proof.as_ref())? {
-                tx.commit()?;
+            let saving: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_parks WHERE run=?1 AND status='saving')",
+                [&run.token],
+                |r| r.get(0),
+            )?;
+            if handoff::settle_save(tx, run, proof.as_ref())? {
                 return Ok(());
             }
+            if saving {
+                attempt.outcome(Code::Save);
+            }
             if tx.execute("UPDATE session_parks SET status='failed' WHERE resume_run=?1 AND status='delivering'",[&run.token])?!=0{
-                resources::mark_uncertain(&tx,&run.token)?;
+                resources::mark_uncertain(tx,&run.token)?;
+                attempt.outcome(Code::Reply);
                 tx.execute("UPDATE tickets SET state='review',waiting='未确认回复是否送达，请检查原会话',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
-                tx.commit()?;
+
                 return Ok(())
             }
             // Failure before a resumed claim cannot discard the previous run's effects.
             if run.board.as_ref().is_some_and(|b| b.checkpoint.is_some())
                 && tx.execute("DELETE FROM board_claims WHERE token=?1", [&run.token])? != 0
             {
-                resources::mark_uncertain(&tx, &run.token)?;
+                resources::mark_uncertain(tx, &run.token)?;
                 tx.execute(
                     "UPDATE session_parks SET status='failed' WHERE resume_run=?1",
                     [&run.token],
                 )?;
+                attempt.outcome(Code::Resume);
                 tx.execute("UPDATE tickets SET state='review',waiting='恢复未通过检查，没有发送回复',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
-                tx.commit()?;
+
                 return Ok(());
             }
         }
         if matches!(result, Completion::NotStarted) {
-            resources::release_confirmed(&tx, &run.token, &run.effects)?;
+            resources::release_confirmed(tx, &run.token, &run.effects)?;
         }
         if run.role == Role::Child {
             let exit = match result {
@@ -2007,25 +2053,26 @@ impl Store {
                 Completion::Unconfirmed => child_work::ChildExit::Unconfirmed,
                 _ => child_work::ChildExit::Unclean,
             };
-            child_work::finish(&tx, &run.token, exit)?;
+            child_work::finish(tx, &run.token, exit)?;
             let completed: bool = tx.query_row(
                 "SELECT state='completed' FROM ticket_children WHERE run_token=?1",
                 [&run.token],
                 |row| row.get(0),
             )?;
             if !completed {
-                resources::mark_uncertain(&tx, &run.token)?;
+                attempt.fail(Code::ChildNoResult);
+                resources::mark_uncertain(tx, &run.token)?;
             }
             tx.execute(
                 "UPDATE tickets SET revision=revision+1 WHERE id=?1",
                 [&run.ticket_id],
             )?;
-            tx.commit()?;
+
             return Ok(());
         }
         if run.role == Role::Verifier && run_state == "done" {
-            finish_verification(&tx, run, result)?;
-            tx.commit()?;
+            finish_verification(tx, run, result, attempt)?;
+
             return Ok(());
         }
         if run.role == Role::Worker && matches!(result, Completion::Exited) {
@@ -2038,7 +2085,6 @@ impl Store {
                 |row| row.get(0),
             )?;
             if handed_off {
-                tx.commit()?;
                 return Ok(());
             }
         }
@@ -2051,15 +2097,22 @@ impl Store {
                 |r| r.get::<_, bool>(0),
             )?;
             if unclaimed || delivered {
-                resources::release_confirmed(&tx, &run.token, &run.effects)?;
+                resources::release_confirmed(tx, &run.token, &run.effects)?;
                 if unclaimed {
+                    attempt.outcome(
+                        if run.board.as_ref().is_some_and(|b| b.resume_id.is_some()) {
+                            Code::Resume
+                        } else {
+                            Code::NoClaim
+                        },
+                    );
                     tx.execute("UPDATE tickets SET state='review',waiting='会话未通过接续检查，未派发本次任务',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
                 }
-                tx.commit()?;
+
                 return Ok(());
             }
         }
-        resources::mark_uncertain(&tx, &run.token)?;
+        resources::mark_uncertain(tx, &run.token)?;
         if run.role == Role::Router
             && matches!(
                 result,
@@ -2076,9 +2129,18 @@ impl Store {
                     "UPDATE tickets SET state='queued', waiting='委托依据有更新，等 Router 复核', revision=revision+1
                      WHERE id=?1 AND state='routing'", [&run.ticket_id],
                 )?;
-                tx.commit()?;
+
                 return Ok(());
             }
+        }
+        if matches!(result, Completion::Exited)
+            && tx.query_row(
+                "SELECT state<>'delivered' FROM tickets WHERE id=?1",
+                [&run.ticket_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            attempt.fail(Code::NoDelivery);
         }
         let (state, waiting) = match &result {
             Completion::Dispatch(_) | Completion::Research(_) | Completion::Implement(_) => {
@@ -2086,7 +2148,7 @@ impl Store {
             }
             Completion::Clarify(_) => ("clarify", "需核对委托范围"),
             Completion::Exited => ("unknown", "OMP Worker 已退出，需核对交付情况"),
-            Completion::Failed | Completion::NotStarted => ("failed", "启动或执行失败，待核对"),
+            Completion::Failed | Completion::NotStarted => ("failed", attempt.summary()),
             Completion::Unconfirmed => ("unknown", "进程结局未确认，名额保留"),
             Completion::Verification(_) => unreachable!("verified report belongs to verifier"),
         };
@@ -2115,8 +2177,8 @@ impl Store {
              WHERE id=?1 AND state NOT IN ('stopped','delivered')",
             params![run.ticket_id, state, waiting, reason, worker_scope],
         )?;
-        child_work::retire_stale_queued(&tx, &run.ticket_id)?;
-        tx.commit()?;
+        child_work::retire_stale_queued(tx, &run.ticket_id)?;
+
         Ok(())
     }
 }
@@ -2416,7 +2478,12 @@ fn effective_decisions(db: &Connection, ticket: &str) -> rusqlite::Result<Vec<De
         .collect()
 }
 
-fn finish_verification(db: &Connection, run: &Run, result: Completion) -> Result<()> {
+fn finish_verification(
+    db: &Connection,
+    run: &Run,
+    result: Completion,
+    attempt: &mut Attempt,
+) -> Result<()> {
     let unavailable = VerificationReport {
         before: None,
         after: None,
@@ -2448,6 +2515,7 @@ fn finish_verification(db: &Connection, run: &Run, result: Completion) -> Result
         Assessment::ActionableFailure => ("ready", Some("已定位缺陷，等待范围内修复并复测")),
         Assessment::Stale(_) => ("review", Some("验证依据或版本已变化，当前结果待核对")),
         Assessment::Incomplete(_) | Assessment::Rejected(_) => {
+            attempt.fail(Code::Verification);
             ("review", Some("独立验证证据不足，待核对"))
         }
     };

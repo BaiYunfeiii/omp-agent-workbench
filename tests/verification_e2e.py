@@ -108,6 +108,8 @@ def verifier(directory, node=None):
     attempt = int((directory / "wallet-deployed-version").read_text(encoding="utf-8"))
     assert pinned == basis(attempt), pinned
     observed = {name: value for name, value in pinned.items() if name != "decisionRevision"}
+    if scenario == "verifier-exit":
+        raise SystemExit(23)
     if scenario == "old-deployment":
         observed["deployment"] = "wallet-fixture-service-0"
     record(directory, "verifier", {"ticketId": job["ticketId"], "basis": pinned})
@@ -206,6 +208,15 @@ class VerificationE2E(GatewayE2E):
         self.assertIn("AC-06", retry_context["priorVerification"]["failedCases"][0]["id"])
         self.assertIn("400", retry_context["priorVerification"]["failedCases"][0]["details"])
         self.assertEqual(len(self.observations("router")), 1)
+
+    def test_verifier_exit_reports_the_process_error_before_incomplete_evidence(self):
+        ticket = self.commission("verifier-exit")
+        (self.directory / "release-implementation").touch()
+        self.wait_for_status(ticket, "review")
+        reply = request(self.url, f"/v2/tickets/{ticket}/diagnostics", self.control)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual([(r["component"], r["code"], r["exitCode"]) for r in reply.body["attempts"]],
+                         [("verifier", "exit", 23)])
 
     def test_valid_looking_result_for_old_deployment_does_not_repair_or_deliver(self):
         ticket = self.commission("old-deployment")

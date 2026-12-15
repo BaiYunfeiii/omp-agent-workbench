@@ -4,6 +4,8 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+**本地预览 · 尚未发布**　失败卡片和任务详情可点[「查看错误」](docs/releases/diagnostics.md)。本地构建会升级到 V17，请先退出工作台并备份数据库。下方下载的 v0.1.4 使用 V16，无法打开升级后的库。
+
 ## Windows x64 · v0.1.4
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.4/omp-agent-workbench-v0.1.4-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.4/omp-agent-workbench-v0.1.4-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.4)
@@ -18,7 +20,7 @@
 
 默认启动会将缺失的两枚凭据保存为 Windows 当前用户环境变量，**同账号程序可以读取明文凭据**。已用 OMP 19.2.1 和本机模拟模型联测。
 
-[启动、配置与升级](docs/releases/board-tasks.md) · [后台终端与保存会话](docs/releases/background-sessions.md) · [整理卡片与查看占用](docs/releases/card-cleanup.md) · [托盘管理](docs/releases/tray.md) · [分步启动与凭据轮换](docs/releases/QUICKSTART.md)
+[v0.1.4 启动、配置与升级](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.4/docs/releases/board-tasks.md) · [后台终端与保存会话](docs/releases/background-sessions.md) · [整理卡片与查看占用](docs/releases/card-cleanup.md) · [托盘管理](docs/releases/tray.md) · [分步启动与凭据轮换](docs/releases/QUICKSTART.md)
 
 ## 从这里开始
 

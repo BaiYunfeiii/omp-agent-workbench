@@ -66,6 +66,10 @@ pub struct Terminal {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    #[serde(rename = "errorSummary")]
+    pub error_summary: Option<String>,
+    #[serde(default, rename = "currentError")]
+    pub current_error: bool,
     pub saved: Option<Saved>,
     pub card: Option<Card>,
     #[serde(rename = "workingDirectory")]
@@ -384,9 +388,19 @@ impl Ticket {
         self.scope.as_deref().and_then(scope_label)
     }
 
+    pub fn has_failure(&self) -> bool {
+        self.state == "failed" || self.current_error
+    }
+
     /// The persisted waiting text can outlive the configuration that produced it.
     /// Use live state for the card and keep explanations in the detail pane.
     pub fn headline(&self, dispatch: bool) -> &str {
+        if self.current_error
+            && self.state != "unknown"
+            && let Some(summary) = self.error_summary.as_deref()
+        {
+            return summary;
+        }
         let running = self.card.as_ref().is_some_and(|c| c.running > 0);
         if let Some(c) = &self.card {
             if c.unknown > 0 {
@@ -1016,6 +1030,20 @@ impl Client {
         }
         Ok(snapshot)
     }
+    pub fn diagnostics(&self, id: &str) -> Result<crate::diagnostics::History, Problem> {
+        let ticket = utf8_percent_encode(id, NON_ALPHANUMERIC);
+        let mut response = self
+            .agent
+            .get(format!("{}/v2/tickets/{ticket}/diagnostics", self.origin))
+            .header("Authorization", &self.authorization)
+            .call()
+            .map_err(|_| Problem::Offline)?;
+        Problem::from_http(response.status().as_u16())?;
+        response
+            .body_mut()
+            .read_json()
+            .map_err(|_| Problem::Protocol)
+    }
     pub fn snapshot(&self) -> Result<Snapshot, Problem> {
         let mut response = self
             .agent
@@ -1253,6 +1281,8 @@ mod tests {
         let ticket = Ticket {
             saved: None,
             card: None,
+            error_summary: None,
+            current_error: false,
             instruction: None,
             working_directory: None,
             id: "t1".into(),
@@ -1359,6 +1389,8 @@ mod tests {
         let ticket = Ticket {
             saved: None,
             card: None,
+            error_summary: None,
+            current_error: false,
             instruction: None,
             working_directory: None,
             id: "ticket".into(),
@@ -1424,6 +1456,8 @@ mod tests {
         let mut ticket = Ticket {
             saved: None,
             card: None,
+            error_summary: None,
+            current_error: false,
             instruction: None,
             working_directory: None,
             id: "wallet".into(),
@@ -1512,6 +1546,8 @@ mod tests {
         let mut ticket = Ticket {
             saved: None,
             card: None,
+            error_summary: None,
+            current_error: false,
             instruction: None,
             working_directory: None,
             id: "parent".into(),

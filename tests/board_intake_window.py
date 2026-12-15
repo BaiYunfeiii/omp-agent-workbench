@@ -6,7 +6,7 @@ from unittest.mock import patch
 import os
 import sys
 import time
-from board_window_smoke import desktop, POST, TEAL, click, capture, filled_rows, close, board_env
+from board_window_smoke import desktop, POST, TEAL, click, capture, filled_rows, close, board_env, CAPTURES
 from gateway_e2e import GatewayE2E, request
 
 
@@ -68,12 +68,24 @@ def main(gateway, board):
                 def press(x,y):
                     click(hwnd,x,y,dpi)
                     time.sleep(.6)
+
+                def wait_for_save(name, x):
+                    # The native picker closes before the board paints its selection.
+                    def ready():
+                        desktop.check(POST(hwnd, 0x200, 0, 0))
+                        time.sleep(.25)
+                        path = CAPTURES / (name + ".png")
+                        if desktop.screenshot(hwnd, path, sparse=True) == "saved":
+                            rows = filled_rows(path, x, dpi, TEAL)
+                            return rows[-1] if rows else None
+                    return desktop.wait_for(ready, "enabled save after folder choice")
+
                 time.sleep(2)
                 press(200, 27)
                 path = capture(hwnd, "board-settings")
                 press(928, 325)
                 choose_folder(desk,pid,test.project)
-                y = filled_rows(capture(hwnd,'board-folder'), 938, dpi, TEAL)[-1]
+                y = wait_for_save('board-folder', 938)
                 press(941,y)
                 test.wait_for("saved setting",lambda: prefs()['cwd'] == str(test.project))
                 press(285, 27)
@@ -84,8 +96,7 @@ def main(gateway, board):
                 rows = filled_rows(path,935,dpi,TEAL)
                 press(936, rows[-1]-81)
                 choose_folder(desk,pid,other)
-                path = capture(hwnd,"board-once")
-                press(935,filled_rows(path,935,dpi,TEAL)[-1])
+                press(935, wait_for_save("board-once", 935))
                 received = test.wait_for("new ticket", lambda: next((item for item in test.snapshot()
                     if item["text"] == "核对这份方案"), None))
                 assert received["workingDirectory"] == str(other) and received["paused"],received

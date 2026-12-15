@@ -302,18 +302,29 @@ def incompatible_peer(port):
             thread.join()
 
 
-def wait_for_controls(hwnd, name, dpi, enabled, disabled):
+def wait_for_controls(hwnd, name, dpi, enabled, disabled, *, changed_from=None):
     path = CAPTURES / (name + ".png")
 
     def check():
-        if desktop.screenshot(hwnd, path) == "saved":
-            live = filled_rows(path, 1030, dpi, TEAL)
-            muted = filled_rows(path, 1030, dpi, DISABLED)
+        # Drive repaints in the test HWND without giving it the user's desktop.
+        desktop.check(POST(hwnd, 0x200, 0, point(1200, 110 + int(time.monotonic() * 10) % 8, dpi)))
+        time.sleep(.15)
+        if desktop.screenshot(hwnd, path, sparse=True) == "saved":
+            # Sample the right padding. At x=1030 a Chinese glyph can split
+            # the disabled Stop button into two apparent controls.
+            live = filled_rows(path, 1041, dpi, TEAL)
+            muted = filled_rows(path, 1041, dpi, DISABLED)
             if (len(live), len(muted)) == (enabled, disabled):
+                if changed_from:
+                    # A GET reaching the server does not imply GPUI has repainted.
+                    with Image.open(changed_from) as before, Image.open(path) as after:
+                        area = (before.width // 2, 0, before.width, round(56 * dpi / 96))
+                        if before.crop(area).tobytes() == after.crop(area).tobytes():
+                            return None
                 return live, muted
-        time.sleep(0.15)
+        time.sleep(0.2)
 
-    result = desktop.wait_for(check, f"{name}: {enabled} enabled and {disabled} disabled controls")
+    result = desktop.wait_for(check, f"{name}: {enabled} enabled and {disabled} disabled controls", 23)
     print(f"Captured {name}", flush=True)
     return result
 
@@ -343,10 +354,9 @@ def run_reconnect_test(test, executable):
             # Its request log observes control attempts even if the UI masks them.
             with incompatible_peer(port) as requests:
                 desktop.wait_for(lambda: len(requests) >= 2, "incompatible snapshots")
-                _, disabled = wait_for_controls(hwnd, "incompatible", dpi, enabled=0, disabled=4)
-                with Image.open(CAPTURES / "offline.png") as offline, Image.open(CAPTURES / "incompatible.png") as incompatible:
-                    status_area = (offline.width // 2, 0, offline.width, round(56 * dpi / 96))
-                    assert offline.crop(status_area).tobytes() != incompatible.crop(status_area).tobytes()
+                _, disabled = wait_for_controls(
+                    hwnd, "incompatible", dpi, enabled=0, disabled=4, changed_from=CAPTURES / "offline.png"
+                )
                 click(hwnd, 1030, disabled[2], dpi)
                 click(hwnd, 1030, disabled[3], dpi)
                 click(hwnd, 1030, disabled[3], dpi)

@@ -4,6 +4,7 @@ mod child_work;
 mod console;
 mod deployment_events;
 mod deployment_review;
+mod diagnostics;
 #[cfg(windows)]
 mod foreground;
 mod launch;
@@ -53,6 +54,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     };
+    let database = local::database()?;
+    let _log = diagnostics::start(&database);
+    diagnostics::service("starting", false, None);
+    let result = serve(supervised, database).await;
+    match &result {
+        Ok(()) => diagnostics::service("stopped", false, None),
+        Err(e) => diagnostics::service(
+            "service_failed",
+            true,
+            e.downcast_ref::<std::io::Error>()
+                .and_then(|e| e.raw_os_error()),
+        ),
+    }
+    result
+}
+
+async fn serve(supervised: bool, database: PathBuf) -> Result<(), Box<dyn Error>> {
     let port = env::var("OMP_WORKBENCH_PORT")
         .unwrap_or_else(|_| "41741".into())
         .parse()?;
@@ -67,15 +85,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Ok("off") => false,
         _ => return Err("OMP_WORKBENCH_NOTIFICATIONS must be on or off".into()),
     };
-    let database = local::database()?;
     let launch = env::var_os("OMP_WORKBENCH_LAUNCH")
         .map(|path| Launch::read(PathBuf::from(path)))
-        .transpose()?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+        .transpose()
+        .inspect_err(|_| diagnostics::service("launch_config_failed", true, None))?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .inspect_err(|e| diagnostics::service("listen_failed", true, e.raw_os_error()))?;
     let address = listener.local_addr()?;
     let (control, source) = local::credentials(port, &database)?;
     let app = Arc::new(App::new(
-        Store::open(&database, limit, notifications)?,
+        Store::open(&database, limit, notifications)
+            .inspect_err(|_| diagnostics::service("database_open_failed", true, None))?,
         control,
         source,
         launch,
@@ -99,6 +120,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     tokio::spawn(review_deployments(app.clone()));
     #[cfg(windows)]
     let _online = supervisor::online_marker(address.port());
+    diagnostics::service("ready", false, None);
     println!("OMP_WORKBENCH_URL=http://{address}");
     #[cfg(windows)]
     let signal = supervisor::shutdown(supervised, app.clone());
