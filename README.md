@@ -25,6 +25,8 @@
 
 ## 从这里开始
 
+- [版本检查规划](docs/poc/015-update-check/README.md) · [试用交互稿](docs/poc/015-update-check/interaction.html)（待确认，v0.1.6 尚未提供）
+
 - [分派记录、Worker 工具和本人验收](docs/poc/014-routing-review/README.md) · [交付后退出与卡片操作评审](docs/poc/014-routing-review/operations.md) · [试用交互稿](docs/poc/014-routing-review/interaction.html)（设计示例，实际用法见上方 v0.1.6 说明）
 
 - [卡片归档与回收站设计](docs/poc/012-board-review/README.md) · [交互稿](docs/poc/012-board-review/interaction.html) · [53 项操作评审](docs/poc/012-board-review/controls.md) · [为什么 Worker 会打开终端](docs/poc/012-board-review/terminal.md)（历史评审与交互稿，实际用法见上方 v0.1.6 说明）

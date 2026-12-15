@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'">
+<title>OMP 工作台 · 检查更新交互稿</title>
+<style>
+:root{font:14px/1.55 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:#153343;background:#f4f7f9;--fg:#153343;--muted:#59707f;--teal:#087666;--line:#dae4e9;--amber:#8c500d}
+*{box-sizing:border-box}body,h1,h2,h3,p{margin:0}button,select,a{font:inherit}button,select{cursor:pointer;color:inherit}button,a{touch-action:manipulation}button:disabled{opacity:.55;cursor:default}button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #66b8a9;outline-offset:3px}
+[hidden]{display:none!important}button,a{display:inline-flex;align-items:center;justify-content:center;gap:7px;text-decoration:none;font-weight:550}button{background:none;border:none;padding:0}a{color:var(--teal)}svg{width:17px;height:17px;flex:none;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linejoin:round;stroke-linecap:round}
+header,.brand,.row,.tools,.actions,.line,.trayhead,.setting{display:flex;align-items:center;gap:10px}
+header{padding:14px 28px;background:white;justify-content:space-between;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{font-size:18px;font-weight:680}.brand small{font-size:12px;font-weight:500;letter-spacing:.03em;color:#346d64;background:#edf7f5;border-radius:6px;padding:3px 7px}
+.logo{display:flex;align-items:center;justify-content:center;gap:4px;width:32px;height:32px;background:#086458;border-radius:9px}
+.logo i{width:3px;height:14px;border-radius:2px;background:#fff}.logo i:nth-child(2){height:21px}
+.tools{font-size:13px;flex-wrap:wrap}.tools label{color:var(--muted)}select,.btn{background:white;border:1px solid #cfdee4;border-radius:7px;padding:7px 12px;min-height:35px}
+.btn:hover:not(:disabled),select:hover{background:#f1f8f7;border-color:#8fb9b1}.primary{background:var(--teal);border-color:var(--teal);color:white}.primary:hover{background:#066253}
+main{max-width:1036px;padding:clamp(30px,8vh,84px) 26px 34px;margin:auto}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 252px;gap:36px;align-items:start}
+.zone{color:#536b78;font-size:13px;font-weight:550;margin:0 0 12px 3px;display:flex;align-items:center;gap:8px}
+.panel,.menu{background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 4px 15px #17344808,0 1px 2px #22364505}
+.panel{padding:24px 26px 0}
+h1{font-size:20px;letter-spacing:.01em;font-weight:660}h2{font-size:18px;line-height:1.5}p{overflow-wrap:anywhere}
+.grow{flex:1;min-width:0}.minor,.sub{color:var(--muted);font-size:13px}.top{gap:16px;flex-wrap:wrap}.top .minor{margin-top:4px}
+#check{color:#125f56;white-space:nowrap;font-size:13px}
+#status{margin-top:23px}.signal{border-radius:10px;background:#eaf6f2;color:#0b5f53;border:1px solid #cae7df;padding:18px;display:flex;gap:13px;align-items:flex-start}
+.symbol{display:grid;place-items:center;border:1px solid #bcdfd5;background:white;border-radius:50%;width:33px;height:33px;flex:none;color:var(--teal)}.symbol svg{width:20px;height:20px}
+.signal p{margin-top:4px;color:#385d59;font-size:14px}.signal.amber{background:#fff7e9;border-color:#f1dcc1;color:var(--amber)}.amber .symbol{color:var(--amber);border-color:#eed9bf}.amber p{color:#755331}
+.signal.plain{background:#f5f8fb;border-color:#e0e8ee;color:var(--fg)}.plain .symbol{color:#48657a;border-color:#d8e3eb}.plain p{color:var(--muted)}
+.actions{margin-top:16px;gap:18px;flex-wrap:wrap}.actions button{color:#48646e;font-size:13px}.actions button:hover,.link:hover{text-decoration:underline}
+#note{margin-top:14px;font-size:13px;color:var(--muted);line-height:1.7}#note strong{font-weight:650;color:#865115}
+#stamp{margin:16px 0 18px;color:var(--muted);font-size:12px}
+.setting{border-top:1px solid #e4ebee;padding:19px 0 21px;gap:18px}
+.setting strong{font-weight:600;font-size:14px}.setting p{margin-top:3px}
+.toggle{flex:none;width:39px;height:23px;padding:3px;border-radius:20px;background:#acbbc4;justify-content:start}
+.toggle i{height:17px;width:17px;border-radius:50%;background:white;box-shadow:0 1px 3px #253a4a25}
+.toggle[aria-checked=true]{background:var(--teal);justify-content:end}
+.menu{padding:8px;border-radius:11px;box-shadow:0 6px 25px #142f3b0d}
+.trayhead{padding:9px 10px 12px;font-weight:650;border-bottom:1px solid #e6ecef}.trayhead .logo{width:24px;height:24px;border-radius:7px;gap:3px}.trayhead .logo i{width:2px;height:11px}.trayhead .logo i:nth-child(2){height:16px}
+.line{padding:9px 11px;color:#58707c;font-size:13px;justify-content:space-between}.line+.line{padding-top:0}.line span{display:flex;align-items:center;gap:6px}.dot{height:7px;width:7px;border-radius:50%;background:#0b8a74}.off{background:#96a7b3}
+#trayAction{border-top:1px solid #e6ecef;padding-top:7px}.traybtn{width:100%;padding:9px 10px;border-radius:6px;justify-content:flex-start;font-size:14px;color:#17594e;background:#eff8f5}
+.traybtn:hover{background:#dcefe9}.traybtn+.traybtn{margin-top:3px;color:#385462;background:transparent}.traybtn+.traybtn:hover{background:#f0f4f6}
+.asideNote{color:var(--muted);font-size:13px;margin:15px 3px;line-height:1.7}
+footer{color:#617887;border-top:1px solid var(--line);margin-top:30px;padding:16px 0;font-size:12px;display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap}
+#reset{color:var(--teal);font-size:13px}
+#reset:hover{text-decoration:underline}
+.spin svg{animation:turn 1.3s linear infinite}@keyframes turn{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spin svg{animation:none}}
+@media(max-width:840px){.layout{grid-template-columns:minmax(0,1fr);gap:22px}main{max-width:682px;padding-top:24px}.asideNote{margin-bottom:0}.menu{max-width:340px}}
+@media(max-width:540px){main{padding:22px 13px 14px}header{padding:12px 15px;gap:12px}.tools{width:100%}select{min-width:0;flex:1}.panel{padding:16px 15px 0}.signal{padding:13px;gap:9px}.actions{gap:12px}.symbol{width:25px;height:25px}.symbol svg{width:16px;height:16px}.top{gap:8px}.top .minor{font-size:12px}#check{padding:6px 9px}h1{font-size:18px}h2{font-size:16px}#status{margin-top:16px}.actions .btn{padding:6px 10px}footer{margin-top:16px}}
+</style>
+<header>
+ <div class="brand"><div class="logo" aria-hidden="true"><i></i><i></i><i></i></div>OMP 工作台<small>交互预览</small></div>
+ <div class="tools"><label for="scene">演示场景</label><select id="scene">
+ <option value="update">发现新版</option><option value="current">已是最新版</option>
+ <option value="first">首次使用</option><option value="offline">网络失败，有历史结果</option>
+ <option value="limit">访问受限</option><option value="pending">附件未就绪</option>
+ <option value="unknown">本地版本未知</option><option value="preview">本地预览版</option>
+ <option value="ahead">本机版本更高</option><option value="stopped">后台已停止</option>
+ </select><button id="reset">重置</button></div>
+</header>
+<main>
+<div class="layout">
+ <section>
+ <div class="zone"><span id="gear"></span>看板设置 · 更新区域</div>
+ <div class="panel">
+  <div class="row top">
+   <div class="grow"><h1>工作台更新</h1><p id="installed" class="minor"></p></div>
+   <button class="btn" id="check"></button>
+  </div>
+  <div id="status" aria-live="polite" aria-atomic="true"></div>
+  <p id="note"></p><p id="stamp"></p>
+  <div class="setting">
+   <div class="grow"><strong id="label">自动检查更新</strong><p class="minor" id="privacy">开启后，托盘每天最多连接一次 GitHub。只提醒，不自动安装。</p></div>
+   <button class="toggle" id="auto" role="switch" aria-checked="false" aria-labelledby="label" aria-describedby="privacy"><i></i></button>
+  </div>
+ </div>
+ </section>
+ <aside>
+ <div class="zone"><span id="trayIcon"></span>托盘右键 · 菜单节选</div>
+ <div class="menu">
+ <div class="trayhead"><div class="logo" aria-hidden="true"><i></i><i></i><i></i></div>OMP 工作台</div>
+ <div class="line">Gateway <span id="gateway"></span></div>
+ <div class="line">看板 <span id="board"></span></div>
+ <div id="trayAction"></div>
+ </div>
+ <p class="asideNote" id="asideNote"></p>
+ </aside>
+</div>
+<footer><span>模拟数据 · 检查、跳过和开关仅在本页生效。点击发布页才会连接 GitHub。</span><span>示例版本 v0.1.5 → v0.1.6</span></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const icons={
+ gear:'M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4h4v4H9zM14 10h4v4h-4zM6 16h4v4H6z',
+ tray:'M3 4h18v12H3zM12 16v4M8 20h8',
+ check:'M5 12l4 4L19 6',update:'M12 20V4m-7 7 7-7 7 7',
+ sync:'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
+ info:'M12 6v7m0 4v.1M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20',
+ link:'M10 5H5v14h14v-5M14 4h6v6M20 4l-9 9',
+ clock:'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M12 6v6l4 2'
+};
+const icon=id=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[id]+'"/></svg>';
+$('gear').innerHTML=icon('gear');$('trayIcon').innerHTML=icon('tray');
+const base='https://github.com/BaiYunfeiii/omp-agent-workbench/releases';
+const stable='v0.1.6';
+const valid=v=>/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v);
+function compare(v,w){
+ if(!valid(v)||!valid(w))return null;
+ const a=v.slice(1).split('.'), b=w.slice(1).split('.');
+ for(let i=0;i<3;i++){
+  if(a[i].length!==b[i].length)return Math.sign(a[i].length-b[i].length);
+  if(a[i]!==b[i])return a[i]>b[i]?1:-1;
+ }
+ return 0;
+}
+let state,auto=false,skipped='',timer,justChecked=false;
+const pageLink=(title,tag=stable,cls='primary btn')=>'<a target="_blank" rel="noreferrer noopener" class="'+cls+'" href="'+base+(valid(tag)?'/tag/'+tag:'')+'">'+title+' '+icon('link')+'</a>';
+function scene(){
+ clearTimeout(timer);
+ const id=$('scene').value;
+ const local=({current:stable,unknown:'无法识别',preview:'本地预览版',ahead:stable})[id]||'v0.1.5';
+ const phase=({first:'first',unknown:'unknown',preview:'preview',offline:'offline',limit:'limit',pending:'pending',stopped:'first'})[id]||'ok';
+ state={id,local,phase,remote:id==='ahead'?'v0.1.5':stable};
+ justChecked=false;draw();
+}
+function check(){
+ if(['checking','limit','unknown','preview'].includes(state.phase))return;
+ state.phase='checking';draw();
+ timer=setTimeout(()=>{
+   state.phase='ok';justChecked=true;draw();
+ },760);
+}
+function draw(){
+ const {local,remote,phase,id}=state,off=id==='stopped';
+ const diff=compare(remote,local),ready=phase==='ok'&&diff===1;
+ const muted=skipped===remote;
+ let symbol='info',title='',desc='',style='plain',buttons='',note='',stamp='尚未成功检查';
+ $('installed').textContent='当前版本　'+local+'  ·  Windows x64';
+ $('auto').setAttribute('aria-checked',String(auto));
+ $('auto').closest('.setting').hidden=['unknown','preview'].includes(phase);
+ $('check').hidden=['unknown','preview'].includes(phase);
+ $('check').disabled=['limit','checking'].includes(phase);
+ $('check').innerHTML=icon('sync')+(phase==='checking'?'检查中…':phase==='offline'?'重试':'检查更新');
+ $('check').classList.toggle('spin',phase==='checking');
+ if(phase==='checking'){
+    symbol='sync';title='正在检查更新…';desc='可以继续使用工作台。';stamp='正在连接 GitHub';
+ }else if(phase==='first'){
+    symbol='sync';title='还没有检查过更新';desc='检查会连接 GitHub，获取工作台的最新正式版。';
+ }else if(phase==='offline'||phase==='limit'){
+    title=phase==='limit'?'GitHub 暂时限制了访问':'本次检查失败';
+    style='amber';desc=phase==='limit'?'请在 15:30 后重试。':'无法连接 GitHub，暂时无法确认最新版本。';
+    if(phase==='offline'){
+       buttons=pageLink('查看上次发现的 '+remote,remote,'link');
+       stamp='上次成功检查　昨天 18:20';
+    }else buttons=pageLink('打开发布列表','','link');
+ }else if(phase==='unknown'||phase==='preview'){
+    title=phase==='unknown'?'无法确认当前版本':'当前使用本地预览版';
+    desc=phase==='unknown'?'请确认已完整解压，安装目录中应有 BUILDINFO.json。':'预览版不参与正式版比较，你可以自行查看发布列表。';
+    buttons=pageLink('打开发布列表','','link');stamp='未进行版本比较';
+ }else if(phase==='pending'){
+    symbol='clock';style='amber';title='新版附件尚未就绪';desc='已发布 '+remote+'，Windows x64 压缩包或校验文件还未齐全。';
+    buttons=pageLink('查看发布页',remote,'link');stamp='上次成功检查　今天 14:32';
+ }else{
+    stamp='上次成功检查　'+(justChecked?'刚刚':'今天 14:32');
+    if(ready){
+      symbol='update';style=muted?'plain':'';title=muted?'已跳过 '+remote:'发现新版本 '+remote;
+      desc=muted?'不会再提醒这一版。更高版本仍会提醒。':'Windows x64 压缩包和校验文件已就绪。';
+      buttons=pageLink('查看发布页',remote)+'<button id="skip">'+(muted?'恢复提醒':'跳过此版本')+'</button>';
+      note='<strong>升级前</strong>　先处理已保存的会话，等任务结束后退出工作台，备份数据库和启动配置。';
+    }else if(diff===0){
+      symbol='check';style='';title='已是最新正式版';desc='当前版本与 GitHub 上的正式版一致。';
+      buttons=pageLink('查看更新说明',remote,'link');
+    }else{
+      title='本机版本更高';desc='发布页当前标记的最新版本是 '+remote+'，无需降级。';
+      buttons=pageLink('查看发布页',remote,'link');
+    }
+ }
+ $('status').innerHTML='<div class="signal '+style+'"><span class="symbol '+(phase==='checking'?'spin':'')+'">'+icon(symbol)+'</span><div class="grow"><h2>'+title+'</h2><p>'+desc+'</p>'+(buttons?'<div class="actions">'+buttons+'</div>':'')+'</div></div>';
+ $('note').innerHTML=note;$('note').hidden=!note;$('stamp').textContent=stamp;
+ if($('skip'))$('skip').onclick=()=>{skipped=muted?'':remote;draw();$('skip').focus()};
+ function status(online){return '<i class="dot '+(online?'':'off')+'"></i>'+(online?'运行中':'已停止')}
+ $('gateway').innerHTML=status(!off);$('board').innerHTML=status(!off);
+ const linkOnly=['unknown','preview'].includes(phase);
+ const showRelease=ready&&!muted;
+ const manual='<button class="traybtn" id="trayCheck" '+(['checking','limit'].includes(phase)?'disabled':'')+'>'+icon('sync')+(phase==='checking'?'检查中…':phase==='limit'?'15:30 后可重试':'检查更新')+'</button>';
+ $('trayAction').innerHTML=linkOnly?pageLink('查看发布列表','','traybtn'):(showRelease?pageLink('查看新版 '+remote,remote,'traybtn'):'')+manual;
+ if($('trayCheck'))$('trayCheck').onclick=check;
+ $('asideNote').textContent=off?'托盘可以单独检查。不会启动 Gateway 或看板。':showRelease?'可直接打开 GitHub 发布页，也能随时重新检查。':muted&&ready?'已关闭这一版的主动提醒，仍可手动检查。':'两个入口共用结果。托盘检查的结果在左侧演示。';
+}
+$('check').onclick=check;$('scene').onchange=scene;
+$('auto').onclick=()=>{auto=!auto;$('auto').setAttribute('aria-checked',String(auto))};
+$('reset').onclick=()=>{auto=false;skipped='';$('scene').value='update';scene()};
+function route(){
+ const k=location.hash.slice(1);
+ if([...$('scene').options].some(x=>x.value===k))$('scene').value=k;
+ scene();
+}
+window.addEventListener('hashchange',route);route();
+</script>
+</html>
