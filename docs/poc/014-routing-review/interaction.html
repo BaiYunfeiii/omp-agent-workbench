@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
-<title>OMP 工作台 · 分派记录与验收</title>
+<title>OMP 工作台 · 任务收尾与验收</title>
 <style>
 :root{--ink:#153342;--muted:#566e7e;--line:#dde6eb;--teal:#087666;--bg:#f6f8fa;--amber:#92500b;--blue:#285e9d;--red:#ae392d;--rail:46px;font:14px/1.6 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
 *{box-sizing:border-box}
@@ -28,7 +28,7 @@ svg{display:inline-block;vertical-align:middle;flex-shrink:0}
 .wrap{flex-wrap:wrap}.grow{flex:1;min-width:0}.between{justify-content:space-between}
 .muted,.meta,small{color:var(--muted);font-size:13px}
 .meta{gap:7px;flex-wrap:wrap}
-.lab{height:var(--rail);background:#133643;color:#e6f4f4;position:relative;z-index:3;padding:0 24px;font-size:13px;gap:14px;justify-content:center}
+.lab{height:var(--rail);background:#133643;color:#e6f4f4;position:sticky;top:0;z-index:3;padding:0 24px;font-size:13px;gap:14px;justify-content:center}
 .lab b{font-weight:600}
 .lab select,.lab button{min-height:29px;padding:3px 9px;border-radius:6px;color:#fff;border-color:#53717c;background:#244854;font-size:13px}
 .lab option{background:white;color:var(--ink)}
@@ -39,13 +39,13 @@ header{height:60px;padding:0 24px;border-bottom:1px solid var(--line);background
 .logo{border-radius:9px;width:32px;height:32px;background:#086458;display:flex;align-items:center;justify-content:center;gap:4px}
 .logo i{height:14px;width:3px;border-radius:2px;background:white}
 .logo i:nth-child(2){height:21px}
-#board{padding:21px 24px 26px}
+#cardsView{padding:21px 24px 26px}
 .columns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .lane{border-radius:15px;padding:0 10px 13px;min-height:calc(100vh - 156px);background:var(--tint)}
 .lane h2{display:flex;align-items:center;gap:9px;font-size:16px;height:48px;padding:0 6px}
 .lane h2 svg{color:var(--tone)}
 .count{font-size:13px;font-weight:500;padding:0 7px;border-radius:6px;background:#ffffffd9}
-.card{position:relative;border:1px solid #dce5eb;border-radius:11px;background:white;padding:13px 14px;margin-bottom:9px;cursor:pointer;box-shadow:0 2px 4px #1433450b}
+.card{scroll-margin-top:calc(var(--rail) + 8px);position:relative;border:1px solid #dce5eb;border-radius:11px;background:white;padding:13px 14px;margin-bottom:9px;cursor:pointer;box-shadow:0 2px 4px #1433450b}
 .card:hover{border-color:#a5bdbd}
 .card h3{font-size:16px;line-height:1.55}
 .card h3,.card p,.selectable,.step p,.copytext,h1,.result,.status{user-select:text;cursor:text;overflow-wrap:anywhere}
@@ -119,23 +119,120 @@ textarea:focus{border-color:var(--teal)}
 .chip{font-size:12px;background:#f0f4f6;border-radius:5px;color:#456275;padding:2px 7px;display:inline-block}
 .copy{color:#657e8c}.copy:hover{color:var(--teal)}
 #toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#103e3b;color:#fff;box-shadow:0 5px 25px #113a4230;border-radius:8px;padding:9px 16px;z-index:10;font-size:13px;max-width:92vw}
-#fallback{border:1px solid var(--line);border-radius:12px;width:min(520px,90vw);color:var(--ink);padding:20px}
-#fallback::backdrop{background:#10263855}
-#fallback textarea{min-height:170px}
+#fallback{border:1px solid var(--line);border-radius:9px;background:#f6f9fb;color:var(--ink);padding:12px;margin:10px auto;max-width:95%}
+#fallback textarea{min-height:96px}
+#undo{position:sticky;top:calc(var(--rail) + 6px);z-index:1}
 @media(max-height:716px) and (min-width:701px){#veil{padding-block:10px}.head{padding-top:13px}.head .meta{margin:0}.tabs{margin-top:6px}#body{padding-block:12px}.step{padding-bottom:12px}footer{padding-block:10px}}
 @media(max-width:900px){.columns{grid-template-columns:1fr}.lane{min-height:auto}.lab span{display:none}}
-@media(max-width:680px){:root{font-size:14px}.lab{gap:7px;padding:0 10px}.lab b{display:none}.lab select{min-width:0;max-width:calc(100% - 80px);flex:1}.lab button{flex-shrink:0}header{padding:0 14px}.brand{font-size:16px}#board{padding:12px}#veil{padding:6px}.head{padding:14px 15px 0}.head .meta{gap:5px}.head h1{font-size:18px}.tabs{gap:18px}.tabs button{font-size:14px}#body{padding:15px}.step{grid-template-columns:27px minmax(0,1fr);gap:8px;padding-bottom:17px}.node{width:27px;height:27px}.step:not(:last-child):before{left:13px;top:26px}.step .top{flex-wrap:wrap;gap:4px}.step .top .time{display:none}.railhead{padding-bottom:12px;gap:6px}.railhead .meta{font-size:12px}.result,.box{padding:11px}.result h2{font-size:16px}footer{padding:11px 14px;gap:7px}footer .meta{display:none}footer button{font-size:13px;padding:6px 9px}.grid{grid-template-columns:80px minmax(0,1fr)}.toolLine{padding:9px;gap:5px}.toolLine .mono{width:51px}.toolLine small{font-size:11px}.toolLine .pill{font-size:11px}.card h3{font-size:15px}#panel{border-radius:12px}.time{font-size:11px}}
+@media(max-width:680px){:root{font-size:14px}.lab{gap:7px;padding:0 10px}.lab b{display:none}.lab select{min-width:0;max-width:calc(100% - 80px);flex:1}.lab button{flex-shrink:0}header{padding:0 14px}.brand{font-size:16px}#cardsView{padding:12px}#veil{padding:6px}.head{padding:14px 15px 0}.head .meta{gap:5px}.head h1{font-size:18px}.tabs{gap:18px}.tabs button{font-size:14px}#body{padding:15px}.step{grid-template-columns:27px minmax(0,1fr);gap:8px;padding-bottom:17px}.node{width:27px;height:27px}.step:not(:last-child):before{left:13px;top:26px}.step .top{flex-wrap:wrap;gap:4px}.step .top .time{display:none}.railhead{padding-bottom:12px;gap:6px}.railhead .meta{font-size:12px}.result,.box{padding:11px}.result h2{font-size:16px}footer{padding:11px 14px;gap:7px}footer .meta{display:none}footer button{font-size:13px;padding:6px 9px}.grid{grid-template-columns:80px minmax(0,1fr)}.toolLine{padding:9px;gap:5px}.toolLine .mono{width:51px}.toolLine small{font-size:11px}.toolLine .pill{font-size:11px}.card h3{font-size:15px}#panel{border-radius:12px}.time{font-size:11px}}
+
+/* The board owns the next action. A single inspector owns all task detail. */
+:root{--line:#dce5ea}
+#toolbar{display:flex;gap:5px;align-items:center}
+#toolbar button{font-size:13px;color:#536b78;padding:5px 11px;border:0}
+#toolbar [aria-pressed=true]{color:#076958;background:#e3f3ee;font-weight:650}
+#toolbar #usage{margin-left:12px;color:var(--blue);background:#eff5fd}
+#toolbar #usage[aria-pressed=true]{background:#d6e8ff}
+#cardsView{padding:18px 22px}
+.columns{gap:15px}
+.lane{min-height:calc(100vh - 142px)}
+.card{padding:14px 15px 13px;margin-bottom:11px;box-shadow:0 2px 5px #223d510a;border-color:#d8e2e7;transition:border-color .14s}
+.card:hover{border-color:#73ac9f}
+.card:last-child{margin-bottom:0}
+.card p{font-size:14px;line-height:1.55;color:#425b69;margin:6px 0 13px}
+.card h3{font-weight:650}
+.card .wrap{gap:7px}
+.card .status{display:inline-flex;align-items:center;gap:5px;font-weight:600;font-size:13px}
+.card .row{gap:6px}
+.card .titleArea{min-width:0;display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.card button:not(.icon){min-height:30px;padding:4px 10px;font-size:13px}
+.card .status:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:2px}
+.card .quiet{color:#586e79}
+.card .primary{background:#087668}
+.card .marker{padding:2px 6px;background:#f0f4f6;color:#536b78;border-radius:5px;font-size:12px;line-height:1.5}
+.card .meta{font-size:12px}
+.card .tag{font-size:12px;color:#5d648b;background:#f0effb;padding:1px 6px;border-radius:4px;overflow-wrap:anywhere}
+.card .plain{border:0;color:#697e8c}
+#undo{margin:10px 22px 0;padding:7px 13px;background:#e5f3ef;border:1px solid #c9e8df;border-radius:8px;display:flex;align-items:center;gap:12px}
+#undo span{overflow-wrap:anywhere}
+#undo button{min-width:35px}
+#veil{justify-content:flex-end;padding:0;background:#14364438}
+#panel{max-height:100%;height:100%;width:min(688px,100%);border-radius:0;box-shadow:-8px 0 34px #1534481a}
+#head{padding:20px 25px 0}
+#body{padding:20px 25px 24px;flex:1}
+#body .result{margin:12px 0 0}
+#body>.result:first-child{margin-top:0}
+#body .checks{margin-top:10px}
+.head .row strong{font-size:16px}
+.head .tagbar{margin:9px 0 0}
+.head .tagbar button{font-size:13px;max-width:180px;overflow-wrap:anywhere}
+header{padding:0 23px;gap:18px}
+footer{padding:15px 23px}
+footer button{min-height:36px}
+footer .stop{color:#a5372b}
+.formbox{background:#f6f9fb;padding:15px 16px;border:1px solid var(--line);border-radius:10px;margin-top:12px;overflow-wrap:anywhere}
+.formbox.warn{background:#fff7ed;border-color:#ead6b7}
+.formbox.danger{background:#fff4f1;border-color:#f2d3cf}
+.formbox p{margin:4px 0 12px;line-height:1.65}
+.formbox .row{flex-wrap:wrap;gap:9px}
+.dangerbtn,.dangerbtn:hover{background:#ae352b;border-color:#ae352b;color:white}
+.options{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:20px 0}
+.options button{font-size:13px}
+.occupancy{display:flex;align-items:center;gap:9px;padding:10px 13px;background:#f2f6fa;border:1px solid #e3eaf0;border-radius:9px;flex-wrap:wrap;margin-top:18px}
+.occupancy.busy{background:#fff8ed;border-color:#f0dfc7}
+.occupancy .row{flex-wrap:wrap;gap:6px}
+.occupancy strong,.occupancy p,.formbox .muted{font-size:13px}
+.occupancy p{color:#4c6677}
+.occupancy .grow{min-width:195px}
+.occupancy button{font-size:13px}
+.notice{padding:9px 12px;background:#e8f5f0;border-radius:7px;color:#146451;margin-bottom:12px;font-size:13px}
+.history{max-width:900px;margin:auto}
+.history h2{font-size:17px;margin-bottom:15px}
+.history .card{cursor:pointer}
+#body .step .result{margin-top:4px}
+#body .out{background:#eef7f6;padding:14px 16px;border:1px solid #cfe6e1;margin:7px 0 20px}
+#body .out p{line-height:1.8}
+#body .inlineEditor{margin:19px 0 12px}
+#body .inlineEditor label{font-weight:650}
+#body .inlineEditor small{font-weight:400}
+#body textarea{max-height:40vh;min-height:92px;font-size:14px}
+#head .editTag{font-size:12px}
+#foot .stop,#body .stop{color:#a6382d}
+#head .tag{max-width:170px;overflow-wrap:anywhere}
+@media(max-width:680px){.card .marker{display:inline-block;font-size:11px;padding:1px 5px}.card .cardEnd{gap:5px}.card .cardEnd .row{gap:5px}.card .cardEnd .row button{font-size:12px;padding:4px 7px}.tabs{gap:12px}.tabs button{font-size:13px}.occupancy .grow{min-width:156px}#foot button{font-size:13px;min-height:34px}}
+@media(max-width:380px){.card .cardEnd .marker{flex:1}.card .cardEnd .row{margin-left:auto}}
+#tagValue{width:160px;max-width:38vw;border:1px solid #ccdbdf;border-radius:6px;padding:5px 8px}
+#body details .row{margin-top:7px}
+#foot:empty{display:none}
+#toast{bottom:72px;pointer-events:none;max-width:88%;z-index:6}
+#toast[hidden]{display:none}
+@media(min-width:901px) and (max-width:1150px){.card .cardEnd{align-items:flex-start;flex-direction:column}.card .marker{display:none}.card .cardEnd .grow{display:none}}
+@media(max-width:900px){.lane{min-height:0}.card{margin-bottom:9px}}
+@media(max-width:680px){
+ header{height:auto;padding:10px 12px;flex-wrap:wrap;gap:9px}
+ #toolbar{width:100%;flex-wrap:wrap;gap:5px}#toolbar button{padding:5px 6px;min-height:30px}#toolbar #usage{margin-left:0}
+ #cardsView{padding:10px}#panel{border-radius:0}
+ #head{padding:13px 15px 0}#body{padding:14px 15px}
+ .card{padding:11px 12px}.card .marker{display:none}
+ .card .cardEnd{gap:6px}.card button:not(.icon){padding:4px 8px}
+ .card p{margin-bottom:11px}footer{padding:10px 12px;gap:7px}
+ footer .plain{padding-inline:2px}
+ .formbox{padding:12px}.head .meta{font-size:12px;gap:5px}.toolLine{font-size:13px}
+ #undo{margin:8px 10px 0;gap:8px;padding:5px 9px}
+}
+
 </style>
 </head>
 <body>
 <div class="lab" aria-label="原型演示"><b>交互预览</b><span>示例数据，不连接 OMP</span>
 <select id="scenario" aria-label="切换演示场景"></select><button id="reset">重置示例</button></div>
 <div id="app">
-<header><div class="brand"><div class="logo"><i></i><i></i><i></i></div>OMP 工作台</div><div class="grow"></div><span class="meta">任务看板</span></header>
-<main id="board" aria-label="任务看板"></main></div>
+<header><div class="brand"><div class="logo"><i></i><i></i><i></i></div>OMP 工作台</div><div class="grow"></div><nav id="toolbar" aria-label="看板视图"></nav></header>
+<div id="undo" role="status" hidden></div>
+<main id="cardsView" aria-label="任务看板"></main></div>
 <div id="veil" hidden><div id="panel" role="dialog" aria-labelledby="title"><div class="head" id="head"></div><div id="body" tabindex="-1"></div><footer id="foot"></footer></div></div>
 <div id="toast" role="status" hidden></div>
-<dialog id="fallback"><div class="row between"><strong>选中后按 Ctrl+C 复制</strong><button id="doneCopy">关闭</button></div><textarea id="clipboard" readonly aria-label="待复制的文字"></textarea></dialog>
+<aside hidden id="fallback"><div class="row between"><strong>选中后按 Ctrl+C 复制</strong><button id="doneCopy">关闭</button></div><textarea id="clipboard" readonly aria-label="待复制的文字"></textarea></aside>
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
@@ -177,7 +274,7 @@ const demo={
    ask:'比较本机缓存和共享缓存的取舍。',kind:'live',start:'14:36',caption:'已发给 Router，等待返回。'},
  working:{name:'分派正常，执行中',id:'143',title:'检查新手引导文案',status:'执行中',tone:'blue',lane:1,tab:'route',ask:'检查新手引导里的术语，列出不易理解的地方。',kind:'normal',start:'13:18',time:'1.6 秒',suggest:'dispatch',why:'检查文案即可，不涉及代码实施。',final:'dispatch',outcome:'工作台采纳了建议',desc:'主 Worker 已启动，正在检查文案。',caption:'正在核对设置页的说明。',worker:'normal'},
  failed:{name:'没有拿到有效结果',id:'142',title:'核对上线清单',status:'分派失败',tone:'red',lane:0,tab:'route',ask:'对照发布规范核对清单，列出漏项。',kind:'failed',start:'13:15',time:'0.9 秒',outcome:'没有可用的分派结果',desc:'返回内容缺少 action 字段。Worker 未启动。',caption:'分派失败，点开查看错误。'},
- old:{name:'旧版没有记录',id:'128',title:'整理接口变更说明',status:'旧版交付 · 未验收',tone:'amber',lane:0,tab:'route',ask:'整理一份 API 变更说明。',kind:'old',caption:'旧版记录了交付，未记录本人验收。',worker:'unknown',submitted:'补充了新增参数、兼容范围和迁移步骤。',sent:'昨天 18:25'},
+ old:{name:'旧版没有记录',id:'128',title:'整理接口变更说明',status:'旧版交付 · 未验收',tone:'amber',lane:0,tab:'task',ask:'整理一份 API 变更说明。',kind:'old',caption:'旧版记录了交付，未记录本人验收。',worker:'unknown',submitted:'补充了新增参数、兼容范围和迁移步骤。',sent:'昨天 18:25'},
  done:{name:'已由我验收',id:'141',title:'更新安装指南',status:'已验收',tone:'green',lane:2,tab:'task',ask:'更新安装和升级步骤。',kind:'normal',start:'12:41',time:'1.4 秒',suggest:'dispatch',why:'只需要更新文档。',final:'dispatch',outcome:'工作台采纳了建议',desc:'由看板主 Worker 执行。',caption:'你已验收安装指南。',worker:'normal',submitted:'新增升级前备份步骤，更新首次启动说明。',sent:'12:58',accepted:true}
 };
 const labels={dispatch:'交给 Worker 处理',implement:'改代码并验证',clarify:'先问你'};
@@ -186,29 +283,149 @@ const routes={
  config:'verifier_missing',intent:'accepted',restricted:'worker_fallback',failed:'missing_action',review:'accepted',exit:'accepted',normal:'accepted',old:'unknown',live:'pending'
 };
 const earlier={ask:demo.config.ask,extra:'',kind:'intent',start:'14:28',time:'1.3 秒',suggest:'clarify',why:'尚未明确是要先给出方案，还是直接改代码并验证。',final:'clarify',outcome:'工作台采纳了建议，已收到你的补充',desc:'这轮没有启动 Worker。你的补充已交给下一轮分派。'};
-const scenarios=['config','intent','worker','review','exit','live','working','failed','old','done'];
-const cardOrder=['review','config','intent','worker','exit','failed','old','live','working','done'];
-let data, key, task, tab, prior, sheet, values={}, copyValues={}, noticeTimer;
+
+Object.assign(demo.exit,{name:'提交后会话还没退出',caption:'已汇总 28 条反馈，建议先调整导出入口。',run:'idle',busy:false});
+Object.assign(demo.worker,{question:'当前会话没有读取和搜索工具。是否先根据已有材料整理排查思路？',caption:'缺少读取和搜索工具，是否先根据已有材料排查？',run:'question'});
+Object.assign(demo.working,{run:'running'});
+Object.assign(demo.live,{run:'router'});
+Object.assign(demo,{
+ busy:{...demo.exit,id:'150',title:'导出月度报表',name:'提交后还有操作在运行',run:'busy',status:'校验中',tone:'blue',lane:1,ask:'导出本月订单报表并校验金额。',submitted:'订单已导出。请结合下方的金额校验记录核对结果。',caption:'报表已生成，仍在校验金额。',evidence:'金额校验尚未结束。'},
+ unknown:{...demo.exit,id:'151',title:'整理导出文件',name:'无法确认进程是否退出',status:'待核对',run:'unknown',ask:'整理导出的文件，检查是否有重复内容。',submitted:'检查了 6 个文件，未发现重复内容。',caption:'连接中断，暂时无法确认进程是否退出。'},
+ manual:{...demo.exit,id:'152',title:'核对发布说明',name:'手动打开的终端',run:'manual',worker:'unknown',ask:'核对变更说明与本次改动。',submitted:'已核对本次发布的 3 项变化，说明已更新。',caption:'手动关联的终端仍开着。',manual:true},
+ parked:{...demo.working,id:'153',title:'整理调研材料',name:'保存后回复',status:'等你回复',tone:'amber',lane:0,tab:'task',ask:'把参考资料按主题整理好。',question:'按主题汇总，还是同时保留每条原始链接？',caption:'是否保留每条原始链接？',run:'saved',why:'整理已有材料即可。'},
+ stopped:{...demo.done,id:'139',title:'测试另一套配色',name:'已停止，保留结果',status:'已停止',tone:'muted',accepted:false,submitted:null,caption:'已停止，原有文件已保留。',ask:'在样例页上对比两套配色。',why:'对比配色并给出建议。',stopped:true,run:'closed'},
+ archive:{...demo.done,id:'135',title:'整理安装问题',name:'已归档的任务',location:'archive',caption:'已归档，可恢复到看板。',ask:'整理安装时遇到的问题。',submitted:'整理了缺少程序、升级提示和配置三类问题。'},
+ recycled:{...demo.done,id:'134',title:'更新项目词表',name:'回收站还原到原位置',location:'trash',from:'archive',ask:'删除词表中的重复项。',submitted:'合并了两组重复词条。',caption:'从已归档移入回收站。'}
+});
+demo.unstarted={id:'154',title:'草拟活动通知',name:'取消误建的任务',status:'尚未启动',tone:'blue',lane:1,tab:'task',ask:'为读书小组写一份周五活动通知。',caption:'你暂停了自动启动。',kind:'unstarted',run:'unstarted'};
+demo.busy.busyCheck=true;demo.busy.postCheck=true;
+const scenarios=['exit','busy','unknown','manual','review','worker','parked','working','config','intent','failed','live','old','done','stopped','unstarted','archive','recycled'];
+const cardOrder=['exit','review','worker','config','intent','parked','busy','unknown','manual','failed','old','working','live','unstarted','done','stopped','archive','recycled'];
+let data,key,task,tab,prior,sheet,values={},copyValues={},noticeTimer,view='board',undo=null,previousScroll=0,origin=null;
 const round=()=>prior?{...task,...earlier}:task;
 const input=r=>r.ask+(r.extra?'\n本人补充：'+r.extra:'');
 const group=(...v)=>v.filter(Boolean).join('\n');
-const CTA=t=>t.feedback?'查看详情':t.submitted&&!t.accepted?'查看成果':t.kind==='restricted'?'查看工具':t.kind==='failed'?'查看错误':t.lane===2?'查看详情':'分派记录';
+const locationOf=t=>t.location||'board';
+const visible=t=>view==='occupied'?occupies(t):locationOf(t)===view;
+const occupies=t=>['idle','busy','deferred','exiting','unknown','question','running','router'].includes(t.run);
+const needsCheck=t=>['unknown','check'].includes(t.run);
+const stable=t=>t.submitted&&!t.feedback&&!t.stopped&&!t.accepted&&!t.busyCheck&&!occupies(t)&&!needsCheck(t);
+const dispatchable=t=>!!t&&locationOf(t)==='board'&&!t.stopped&&!t.accepted&&!t.feedback&&!t.submitted&&!t.run;
+const finished=t=>(t.accepted||t.stopped)&&!needsCheck(t)&&!occupies(t);
+const reviewable=t=>t.submitted&&!t.accepted&&!t.stopped&&!t.feedback;
+const restoreLabel=t=>t.from==='archive'&&locationOf(t)==='trash'?'还原到已归档':'恢复到看板';
+const room=t=>t.run==='unknown'?'占用待核实':occupies(t)?'占用 1 个名额':t.run==='saved'?'已保存 · 不占名额':t.run==='manual'?'手动终端':t.run==='check'?'需检查改动':'';
+const selectTitle={board:'看板',archive:'已归档',trash:'回收站',occupied:'占用名额的任务'};
+const cardAction=(op,name,primary=false)=>b(op,name,(primary?'primary ':'')+'go');
 function setup(){
-  data=JSON.parse(JSON.stringify(demo)); values={};copyValues={};
+  data=JSON.parse(JSON.stringify(demo));values={};copyValues={};undo=null;view='board';
   $('scenario').innerHTML='<option value="board">看板 · 所有示例</option>'+scenarios.map(k=>`<option value="${k}">${data[k].name}</option>`).join('');
   board();
 }
+function next(t){
+ if(locationOf(t)!=='board')return cardAction('restore',restoreLabel(t));
+ if(needsCheck(t))return cardAction(t.run==='unknown'?'inspect':'check',t.run==='unknown'?'检查进程':'检查改动',true);
+ if(finished(t))return cardAction('archive','归档');
+ if(t.run==='unstarted')return cardAction('cancel-new','取消任务')+cardAction('start','开始任务');
+ if(t.run==='closed'&&t.busyCheck&&!t.stopped)return cardAction('revise','要求修改',true);
+ if(reviewable(t)){
+    const exit=t.run==='idle'?cardAction('leave','结束会话'):t.run==='busy'?cardAction('defer','空闲后退出'):t.run==='deferred'?cardAction('undefer','取消等待'):'';
+    return exit+cardAction('task','查看成果',true);
+ }
+ if(t.run==='saved')return cardAction('reply','回复并继续',true);
+ if(t.run==='question')return cardAction('answer','去回答',true);
+ if(t.run==='running')return cardAction('terminal','接入终端');
+ if(t.feedback||t.run==='queued')return cardAction('task','查看进度');
+ if(t.kind==='config')return cardAction('config','检查配置',true);
+ if(t.kind==='intent')return cardAction('clarify','补充说明',true);
+ if(t.kind==='failed')return cardAction('error','查看错误',true);
+ return cardAction('route','分派记录');
+}
+function card(k){
+  const t=data[k];
+  copyValues['card-'+k]=group(t.title,t.status,t.caption);
+  const marker=room(t);
+  return `<article class="card" data-id="${k}" tabindex="0" aria-label="${t.title}，打开详情">
+    <div class="row between"><div class="titleArea"><h3>${esc(t.title)}</h3>${t.tag?'<span class="tag">'+esc(t.tag)+'</span>':''}</div>${copy('card-'+k,'复制卡片文字')}</div>
+    <p>${esc(t.caption)}</p><div class="wrap cardEnd"><span class="status ${t.tone}">${t.status}</span>${marker?'<span class="marker">'+marker+'</span>':''}<span class="grow"></span><div class="row">${next(t)}</div></div>
+  </article>`;
+}
 function board(){
-  $('board').innerHTML='<div class="columns">'+[['待我处理','info','#f5f0e9','#945312'],['进行中','wait','#eaf0f8','#2b65a8'],['已结束','done','#e5f1ee','#087666']].map(([title,symbol,bg,tone],i)=>{
-    const keys=cardOrder.filter(k=>data[k].lane===i);
-    const list=keys.map(k=>{
-      const t=data[k];
-      copyValues['card-'+k]=group(t.title,t.status,t.caption);
-      return `<article class="card" data-id="${k}" tabindex="0" aria-label="${t.title}，打开详情"><div class="row between"><h3>${t.title}</h3>${copy('card-'+k,'复制卡片文字')}</div>
-      <p>${esc(t.caption)}</p><div class="row between"><span class="status ${t.tone}">${t.status}</span>${b('go-'+k,CTA(t),'go')}</div></article>`;
-    }).join('');
-    return `<section class="lane" style="--tint:${bg};--tone:${tone}"><h2>${icon(symbol,17)}${title}<span class="count">${keys.length}</span></h2>${list||'<p class="muted">暂无任务</p>'}</section>`;
-  }).join('')+'</div>';
+ const keys=cardOrder.filter(k=>visible(data[k]));
+ const num=loc=>cardOrder.filter(k=>loc==='occupied'?occupies(data[k]):locationOf(data[k])===loc).length;
+ $('toolbar').innerHTML=Object.keys(selectTitle).map(loc=>`<button data-view="${loc}" aria-pressed="${view===loc}" ${loc==='occupied'?'id="usage"':''}>${loc==='occupied'?'占用':selectTitle[loc]} ${num(loc)}</button>`).join('');
+ $('undo').hidden=!undo;
+ if(undo)$('undo').innerHTML=`<span class="grow">${esc(undo.text)}</span>${b('undo',undo.cancelled?'还原卡片':'撤销','link')}${b('dismiss','关闭','plain')}`;
+ if(view!=='board'){
+   $('cardsView').innerHTML=`<section class="history"><h2>${selectTitle[view]}</h2>${keys.map(card).join('')||'<p class="muted">这里没有任务。</p>'}</section>`;return;
+ }
+ $('cardsView').innerHTML='<div class="columns">'+[['待我处理','info','#f5f0e9','#945312'],['进行中','wait','#eaf0f8','#2b65a8'],['已结束','done','#e5f1ee','#087666']].map(([title,symbol,bg,tone],i)=>{
+   const list=keys.filter(k=>data[k].lane===i);
+   return `<section class="lane" style="--tint:${bg};--tone:${tone}"><h2>${icon(symbol,17)}${title}<span class="count">${list.length}</span></h2>${list.map(card).join('')||'<p class="muted">暂无任务</p>'}</section>`;
+ }).join('')+'</div>';
+}
+function navigate(loc){
+ hideCopy();
+ view=loc;board();window.scrollTo(0,0);
+}
+function move(k,op){
+ const t=data[k],old=locationOf(t);
+ if(!finished(t)&&op!=='restore')return;
+ if(op==='restore'&&old==='board')return;
+ const dest=op==='restore'?(old==='trash'?t.from:'board'):op;
+ if(!dest||old===dest)return;
+ const priorFrom=t.from;
+ if(op==='trash')t.from=old;
+ t.location=dest;
+ undo={k,old,dest,priorFrom,text:'「'+t.title+'」已移至'+selectTitle[dest]};
+ if(task)closePanel();else board();
+}
+function restoreMove(){
+ if(!undo)return;
+ const t=data[undo.k];
+ if(locationOf(t)===undo.dest){t.location=undo.old;t.from=undo.priorFrom}
+ const cancelled=undo.cancelled;undo=null;board();notice(cancelled?'已还原，任务仍为已取消':'已撤销移动');
+}
+function update(k,props,message){
+ Object.assign(data[k],props);board();
+ if(key===k&&task){sheet='';tab='task';prior=false;render()}
+ if(message)notice(message)
+}
+function leave(k,then='keep',feedback=''){
+ const t=data[k];if(t.run!=='idle'||!reviewable(t))return;
+ const submitted=t.submitted, evidence=t.evidence;
+ update(k,{run:'exiting',caption:'正在结束本次会话，保留成果。'});
+ setTimeout(()=>{
+  if(data[k]!==t||t.run!=='exiting')return;
+  t.run='closed';
+  if(t.submitted!==submitted||t.evidence!==evidence){
+    update(k,{caption:'结果有更新，请重新核对。'},'成果已变化，未代为验收');return;
+  }
+  if(then==='accept'&&stable(t)){
+    acceptResult(k);
+  }else if(then==='revise'){
+    update(k,{feedback,run:'queued',status:'已要求修改',lane:1,tone:'blue',caption:'保留上一版成果，等待修改。',tab:'task'},'原会话已退出，修改意见已提交');
+  }else update(k,{caption:'会话已退出，成果等你验收。'},'已释放 1 个名额，成果仍待验收');
+ },620);
+}
+function acceptResult(k){
+ const t=data[k];
+ if(!stable(t)||locationOf(t)!=='board')return;
+ Object.assign(t,{accepted:true,status:'已验收',lane:2,tone:'green',caption:'你已验收第 1 版成果。',tab:'task'});
+ if(task===t)closePanel();else board();
+ notice('已验收，任务移到「已结束」');
+}
+function defer(k){
+ const t=data[k];
+ if(t.run==='busy'){
+    update(k,{run:'deferred',caption:'正在校验金额，完成后自动退出。'},'已安排空闲后退出');
+    const n=t.plan=(t.plan||0)+1;
+    setTimeout(()=>{
+      if(t===data[k] && t.run==='deferred'&&t.plan===n)
+        update(k,{run:'closed',busyCheck:false,lane:0,status:'待验收',tone:'amber',evidence:'金额校验已通过。',caption:'校验已完成，等待你验收。'},'校验完成，会话已退出');
+    },6500);
+  }
+ else if(t.run==='deferred')update(k,{run:'busy',caption:'报表已生成，仍在校验金额。'},'已取消等待，当前操作仍会继续')
 }
 function notice(message){
   clearTimeout(noticeTimer);$('toast').textContent=message;$('toast').hidden=false;
@@ -217,18 +434,30 @@ function notice(message){
 async function toCopy(text){
   if(!text)return;
   try{await navigator.clipboard.writeText(text);notice('已复制')}
-  catch{$('clipboard').value=text;$('fallback').showModal();$('clipboard').focus();$('clipboard').select()}
+  catch{
+    const box=$('fallback');
+    if(task)$('body').prepend(box);else $('cardsView').before(box);
+    $('clipboard').value=text;box.hidden=false;$('clipboard').focus();$('clipboard').select();box.scrollIntoView({block:'nearest'})
+  }
 }
 function openCard(k,to){
+ hideCopy();
   if(!data[k])return;
+  previousScroll=0;
   $('toast').hidden=true;
   key=k;task=data[k];tab=to||task.tab;sheet='';prior=false;
   $('scenario').value=k;$('veil').hidden=false;$('app').inert=true;render();
 }
+function hideCopy(){
+ $('fallback').hidden=true;$('clipboard').value='';document.body.append($('fallback'));
+}
+$('doneCopy').onclick=hideCopy;
 function closePanel(){
+ hideCopy();
   $('veil').hidden=true;$('app').inert=false;$('scenario').value='board';board();
   const el=document.querySelector('[data-id="'+key+'"]');if(el){el.focus({preventScroll:true});el.scrollIntoView({block:'nearest'})}
   sheet='';key=null;task=null;
+  for(const id of ['head','body','foot'])$(id).replaceChildren();
 }
 function step(shape,color,title,inside,tail=''){
  return `<div class="step"><span class="node ${color}">${icon(shape,18)}</span><div><div class="row top"><h3 class="grow">${title}</h3>${tail}</div>${inside}</div></div>`
@@ -239,6 +468,7 @@ function safeRecord(r){
 }
 function routeView(){
  const r=round();
+ if(r.stopped&&r.kind==='live')return result('分派已停止','没有收到可用的建议，Worker 未启动。');
  if(r.kind==='old')return result('这次分派没有留下记录','旧版只保留了任务和交付结果，无法确认当时 Router 选了什么。')+
     section('已知信息',grid([['来源','看板新建'],['交付状态','有交付结果，没有本人验收记录']]));
  copyValues.reason=r.why;copyValues.input=input(r);copyValues.trace=safeRecord(r);
@@ -251,21 +481,20 @@ function routeView(){
     line+=step('wait','','工作台等待结果',paragraph('尚未启动 Worker。'));
  }else if(r.kind==='failed'){
     line+=step('fork','bad','Router 返回的内容不完整',paragraph('没有拿到可用的操作和理由。'));
-    line+=step('info','bad','工作台未派工',result(r.outcome,r.desc,'failure',b('error','查看错误','link')));
+    line+=step('info','bad','工作台未派工',result(r.outcome,r.desc,'failure'));
  }else{
     const isConfig=r.kind==='config';
     line+=step('fork','bot','Router 建议'+labels[r.suggest],paragraph(r.why),
       `<code>${r.suggest}</code>`+copy('reason','复制 Router 给出的理由'));
     const mark=isConfig?'工作台没有派工':r.final==='clarify'?'工作台决定先问你':r.final==='implement'?'工作台决定实施并验证':'工作台决定执行';
-    line+=step(isConfig?'info':'check',isConfig?'warn':'ok',mark,result(r.outcome,r.desc,isConfig?'warning':'',
-      isConfig?b('config','查看配置要求','link'):r.kind==='restricted'?b('tab-tools','查看 Worker 工具','link'):''),`<code>${r.final}</code>`);
+    line+=step(isConfig?'info':'check',isConfig?'warn':'ok',mark,result(r.outcome,r.desc,isConfig?'warning':''),`<code>${r.final}</code>`);
  }
  const facts=[['可选操作','dispatch、clarify、implement'],['规则来源','工作台内置分派指令 · 看板主任务'],['任务上下文','没有额外引用或续办说明'],['执行方式','OMP 单次分派，不启用工具']];
  const technical=`<details id="raw"><summary>技术细节 · 分派规则与返回值</summary>${grid(facts)}
  <pre>按本人原话判断工作步骤。一般工作含文档写作用 dispatch。明确要求修改代码并验证用 implement，不能仅凭引文或历史推断许可。缺少必要决定用 clarify。</pre>
  ${r.suggest?'<pre>'+esc(JSON.stringify({action:r.suggest,reason:r.why},null,2))+'</pre>':''}
  <pre>${esc(safeRecord(r).split('\n').slice(2).join('\n'))}</pre></details>`;
- return (task.feedback?'<p class="muted" style="margin-bottom:12px">上一轮分派记录 · 最新意见尚未分派</p>':'')+top+'<div>'+line+'</div>'+technical;
+ return ((task.feedback||task.run==='queued')?'<p class="muted" style="margin-bottom:12px">上一轮分派记录 · 等待下一轮</p>':'')+top+'<div>'+line+'</div>'+technical;
 }
 
 function toolsView(){
@@ -283,40 +512,101 @@ function toolsView(){
     (limited?`<div class="section" style="margin-top:16px"><h3 class="lineTitle">怎么恢复</h3><p>先核对托盘启动时用的配置。新配置需要有 <code>boardWorker</code>，并且不指定 <code>--tools</code>。旧会话不会随配置切换。</p></div>`:'')+
     `<details><summary>启动参数与审批</summary>${grid([['启动项',source],['工具参数',limited?'--tools ask,workbench_report':'未指定'],['审批','本次未覆盖本机设置'],['Router','分派阶段禁用工具，与 Worker 分开']])}</details>`
 }
+
+function sessionRow(t){
+ const status=(title,desc,actions='',style='')=>`<div class="occupancy ${style}">${icon('tool',17)}<div class="grow"><strong>${title}</strong><p>${desc}</p></div><div class="row">${actions}</div></div>`;
+ const term=b('terminal','接入终端','link');
+ const force=b('force','中断会话…','plain stop');
+ if(t.run==='closed'&&t.busyCheck&&!t.stopped)return status('校验未完成 · 不占名额','请要求补齐校验，或终止任务。','','busy');
+ if(t.run==='idle')return status('会话已空闲 · 占用 1 个名额','只结束会话会保留成果，稍后仍可验收。',term+b('leave','只结束会话'),'busy');
+ if(t.run==='exiting')return status('正在结束会话','等待进程退出。成果已保留。');
+ if(t.run==='busy'||t.run==='deferred'){
+   return status('后台正在校验金额 · 占用 1 个名额',t.run==='deferred'?'校验结束后退出。仍需你验收。':'建议等校验结束后再退出。',term+force,'busy')
+ }
+ if(t.run==='unknown')return status('连接中断 · 名额仍保留','需要先确认这个进程是否还在运行。','','busy');
+ if(t.run==='check')return status('进程已退出 · 名额已归还','请核对文件变化，工作目录暂时保留。','','busy');
+ if(t.manual&&t.stopped)return status('已结束跟进 · 不占名额','终端仍由你管理，工作台未关闭它。');
+ if(t.run==='manual')return status('手动打开的会话 · 不占名额','终端由你管理。工作台不会关闭该窗口。');
+ if(t.run==='saved')return status('进度已保存 · 不占名额','回复后会接续原会话，工作目录仍保留。');
+ if(t.run==='question')return status('会话在线 · 占用 1 个名额','需要你回答后才能继续。',b('save','保存并退出')+term);
+ if(t.run==='running')return status('正在执行 · 占用 1 个名额',t.paused?'当前操作仍会继续。后续步骤已暂停。':'当前没有待答的文字问题，无法保存并退出。',b('pause',t.paused?'恢复后续步骤':'暂停后续步骤','link'));
+ if(t.run==='queued')return status('已排队','等待可用名额。');
+ if(t.run==='sending')return status('正在恢复原会话','等待送达确认，请勿重复发送。');
+ if(t.run==='router')return status('Router 正在判断','Worker 尚未启动。');
+ if(t.run==='unstarted')return status('尚未启动','可以开始，或取消这张误建的任务。');
+ if(t.kind==='unstarted'&&t.stopped)return status('没有运行中的会话','这张卡不会自动启动。');
+ if(t.run==='closed'||t.submitted)return status('会话已退出 · 不占名额',t.accepted?'你已验收这版成果。':t.stopped?'已停止，原有结果保留。':'');
+ return '';
+}
 function taskView(){
-  const t=task;
-  copyValues.ask=input(t);copyValues.output=t.submitted;copyValues.feedback=t.feedback;
-  const request=section('任务要求',paragraph(input(t)),'ask');
-  const summary=section('本次进展',paragraph(t.caption),'caption');
-  const route=t.kind==='old'?'旧版未记录':t.kind==='live'?'等待 Router 返回':t.kind==='failed'?'返回内容不完整':
-    t.suggest!==t.final?'Router 建议实施，工作台暂未派工':t.final==='dispatch'?'已交给主 Worker':glyph[t.final];
-  let part=request;
-  if(t.submitted){
+ const t=task;
+ copyValues.ask=input(t);copyValues.output=t.submitted;copyValues.feedback=t.feedback;copyValues.question=t.question;
+ const request=section('任务要求',paragraph(input(t)),'ask');
+ const preview=section('本次进展',paragraph(t.caption),'caption');
+ let part='';
+ if(t.submitted){
     part=`<div class="row between wrap"><h3 class="lineTitle">第 1 版成果</h3><span class="meta">${t.sent} 提交 ${copy('output','复制交付内容')}</span></div>
-    <div class="box" style="margin:7px 0 18px">${paragraph(t.submitted)}${t.files?'<p class="muted">'+t.files+'</p>':''}</div>`;
-    if(t.evidence)part+=section('独立验证','<div class="row green">'+icon('done',17)+'<span>'+t.evidence+'</span></div>');
+      <div class="box out">${paragraph(t.submitted)}${t.files?'<p class="muted">'+esc(t.files)+'</p>':''}</div>`;
+    if(t.evidence)part+=section(t.postCheck?'校验记录':'独立验证','<div class="row '+(t.busyCheck?'amber':'green')+'">'+icon(t.busyCheck?'wait':'done',17)+'<span>'+esc(t.evidence)+'</span></div>');
     part+=request;
-    if(t.accepted)part+=result('你已验收通过','任务已移到「已结束」。');
-    else if(t.feedback)part+=section('你的修改意见',paragraph(t.feedback),'feedback')+result('已退回修改','保留原卡和上一版成果。新成果仍需你验收。');
-    else if(t.busy)part+=result('会话还在运行，暂占 1 个名额','可以先看成果。待会话安全退出后再确认，避免验收期间文件继续变动。','warning',b('simulate-exit','模拟会话退出','link'));
-    else if(t.kind==='old')part+=result('旧版未记录本人验收','请先核对成果。打开这张卡不会重新执行任务。','warning');
-    else part+=`<div class="meta" style="margin-top:18px">${icon('done',15)}会话已退出 · 不占名额</div>`;
-  }else{
-    part+=summary;
+    if(t.accepted)part+=result('你已验收通过','这版成果已完成。');
+    else if(t.stopped)part+=result(t.manual?'已结束跟进':'已停止','保留已提交的成果，未计入完成。','warning');
+    else if(t.feedback)part+=section('你的修改意见',paragraph(t.feedback),'feedback')+result('已要求修改',t.manual?'请在原窗口继续处理。':'沿用原卡，下一版仍需你验收。');
+    else if(t.kind==='old')part+=result('旧版未记录本人验收','请先核对成果。查看不会重新执行任务。','warning');
+ }else{
+    if(t.question&&['saved','question'].includes(t.run))part+=section('等你回复',`<div class="box">${paragraph(t.question)}</div>`,'question');
+    part+=request+preview;
     if(t.feedback)part+=section('你的补充',paragraph(t.feedback),'feedback');
-    part+=`<div class="box section"><div class="row wrap between"><strong>${route}</strong>${b('tab-route','查看分派记录','link')}</div></div>`;
-    if(t.worker)part+=`<div class="section wrap between"><span>看板主 Worker · 新建会话</span>${b('tab-tools','查看工具','link')}</div>`;
-  }
-  return part;
+    if(t.reply)part+=section('你的回复',paragraph(t.reply));
+ }
+ if(t.checkedText)part+=section('检查记录',paragraph(t.checkedText));
+ if(t.manual)part+='<p class="muted" style="margin-top:15px">手动关联，未经过 Router。</p>';
+ part+=sessionRow(t);
+ if(t.kind==='restricted'&&t.run==='question')part+=`<div class="options">${b('tab-tools','为什么没有本地工具？','link')}</div>`;
+ return part;
+}
+function form(title,desc,buttons,style='warn'){
+ return `<div class="formbox ${style}" id="inline"><h3 class="lineTitle">${title}</h3><p>${esc(desc)}</p><div class="row">${buttons}</div></div>`;
 }
 const check=(ok,text)=>`<div class="check"><span class="${ok?'green':'amber'}">${icon(ok?'done':'info',17)}</span>${text}</div>`;
+function field(question,hint,button,desc){
+ return `<div class="formbox inlineEditor" id="inline"><label>${question}<textarea id="edit" aria-label="${question}" placeholder="${hint}">${esc(values[key+':'+prior+':'+sheet]||'')}</textarea></label><p class="muted">${desc}</p>
+ <div class="row">${b('back','取消')}<button class="primary" id="submit" data-do="submit">${button}</button></div></div>`;
+}
+function inlineForm(){
+ const t=task;
+ if(!sheet)return '';
+ if(sheet==='revise')return field('哪里需要修改？','写下需要修改或补充的内容。','提交修改意见',t.manual?'意见留在原卡，由你在手动会话中继续。':t.run==='idle'?'结束本次空闲会话，原卡保留成果。修改后仍需你验收。':'保留原卡和这一版成果，修改后再交给你验收。');
+ if(sheet==='clarify')return field('补充这次的要求','例如，只比较方案，不用先选定登录方式。','提交补充说明','仅补充这张任务，等待重新分派。');
+ if(sheet==='reply'||sheet==='answer')return field(sheet==='reply'?'回复并继续':'回答当前问题',t.question,'发送回复',sheet==='reply'?'恢复同一个会话并发送一次。':'这里演示在原会话回答，工作台不代填原生表单或审批。');
+ if(sheet==='check')return field('检查了哪些变化？','例如，已检查文件和未完成的校验，没有其他进程在写入。','确认已检查','进程已确认退出。核实文件和外部操作后再释放工作目录，不会自动验收。');
+ const no=b('back','取消');
+ if(sheet==='cancel-new')return form('取消任务并移入回收站？','这张卡还没有启动。还原后仍为已取消，不会重新运行。',no+b('cancel-now','确认取消任务','dangerbtn'),'danger');
+ if(sheet==='stop'){
+  const label=t.manual?'结束跟进':t.submitted?'终止任务':'停止任务';
+  const desc=t.manual?'只停止工作台跟进，不关闭你的终端，不计为验收。':t.run==='saved'?'原问题将失效，不能再从这张卡回复。文件和对话记录保留。':
+     t.submitted?'终止这项任务及其受管执行，保留已提交的成果。这项任务不会计为完成。':'停止这项任务的受管执行和后续步骤。已有文件变化不会撤销。';
+  return form(label+'？',desc,no+b('stop-now','确认'+label,'dangerbtn'),'danger');
+ }
+ if(sheet==='force')return form('中断当前会话？','金额校验可能不完整。只中断这次受管执行，保留成果，退出后需检查文件。',no+b('force-now','确认中断','dangerbtn'),'danger');
+ if(sheet==='terminal')return form('原会话 · 接入示例',t.run==='busy'||t.run==='deferred'?'金额校验还在运行。关闭查看器后校验会继续。':'正式版会打开原有终端。关闭查看器只断开显示，不会释放名额。',b('back','断开显示')+(t.run==='question'?b('answer','去回答','primary'):''),'');
+ if(sheet==='inspect')return form('已检查本次进程','示例中已确认原进程退出。仍需核实操作中断前的文件变化。',b('check','检查改动','primary')+b('back','稍后处理'),'');
+ return '';
+}
+function configView(){
+ if(!dispatchable(task))return result('分派时缺少独立验证配置','仅保留当时的配置检查记录，不能从这里启动任务。','warning');
+ if(task.checked)return `<div class="cover"><h2>发现新的启动配置</h2>
+ <p>本次尚未启动 Worker。请核对变化，确认后才会按新配置重新分派。</p>
+ <div class="box">${grid([['工作目录','未改变'],['独立验证','原配置缺失 → 新配置可用'],['工具与审批','沿用本机设置，未改变']])}</div>
+ <small>演示数据。若项目、权限或已保存会话不兼容，不能直接切换。</small></div>`;
+ return `<div class="cover"><h2>缺少独立验证配置</h2><p>Router 建议改代码并验证。这个项目缺少验证程序，所以没有启动 Worker。</p>
+ <div class="checks" style="margin-top:0">${check(true,'看板主 Worker 已配置')+check(false,'独立验证程序未配置')}</div>
+ <div class="box"><h3 class="lineTitle">怎么处理</h3><p>核对项目启动文件里的 <code>verifier</code> 和实施配置。用新配置启动 Gateway 后，再回来重新检查。</p><p>若只需要方案，可补充说明，明确本次不实施。</p></div>
+ <small>此处模拟检查到新配置，不会改动真实设置。</small></div>`;
+}
 function inspectView(){
  const r=round();
- if(sheet==='config')return `<div class="cover"><h2>为什么没开始执行？</h2><p>Router 选了「改代码并验证」。工作台启动前检查了两项配置。</p>
-   <div class="checks" style="margin-top:0">${check(true,'看板主 Worker 已配置')+check(false,'当前项目缺少独立验证程序')}</div>
-   <div class="box"><h3 class="lineTitle">优先检查项目配置</h3><p>核对启动文件中的实施和验证配置。工作台需要独立验证程序 <code>verifier</code>，才会按本次建议执行。</p><p>若你只需要方案，可补充说明，明确这次不实施。</p></div>
-   <small>以上是分派当时的情况。修改配置不会自动重跑本任务。</small></div>`;
- if(sheet==='error')return `<div class="cover"><h2>分派失败</h2>${result('分派结果缺少 action 字段','没有启动 Worker。请检查 Router 的返回格式。','failure')}<pre>13:15:00.120  INFO    开始分派任务
+ if(tab==='error')return `<div class="cover"><h2>分派失败</h2>${result('分派结果缺少 action 字段','没有启动 Worker。请检查 Router 的返回格式。','failure')}<pre>13:15:00.120  INFO    开始分派任务
 13:15:00.135  INFO    进程已启动
 13:15:01.020  INFO    已收到返回内容，进程退出码 0
 <span class="red">13:15:01.021  ERROR   missing field &#96;action&#96; at line 1 column 2</span></pre></div>`;
@@ -328,52 +618,73 @@ function inspectView(){
    <small>默认只复制操作、原因代码和你的预期。不会改变规则或重跑任务。</small>
    <details><summary>预览复制内容</summary><pre id="note"></pre></details>
  </div>`;
- const fix=sheet==='revise';
- const msg=fix?'请明确需要修改的地方':'补充你希望这张卡如何处理';
- return `<div class="cover"><h2>${fix?'要求修改':'补充说明'}</h2>
- <div class="box"><strong>${fix?'第 1 版成果':'本轮要求'}</strong>${paragraph(fix?task.submitted:input(task))}</div>
- <label><strong>${msg}</strong><textarea id="edit" placeholder="${fix?'例如，请再检查一次空白行。':'例如，先写对比方案，不必先选定登录方式。'}">${esc(values[key+':'+prior+':'+sheet]||'')}</textarea></label>
- <small>${fix?'意见留在原卡。新成果要重新验收。':'只补充这一张卡的要求，不会改变其他任务的规则。'}本页仅演示状态变化。</small></div>`;
 }
-const leftInfo=message=>`<span class="meta">${message}</span>`;
+
 const spacer='<span class="grow"></span>';
+const stopButton=t=>b('stop',t.manual?'结束跟进':t.submitted?'终止任务':'停止任务','plain stop');
+const primary=(op,text)=>b(op,text,'primary');
 function actions(){
-  if(sheet){
-    const back=b('back',sheet==='revise'?'返回成果':sheet==='clarify'?'取消':'返回分派记录','plain','back');
-    if(sheet==='error')return back+spacer+b('safe','复制诊断信息','primary','copy');
-    if(sheet==='config')return back+spacer+b('safe','复制排查信息','','copy')+b('clarify','补充说明','primary');
-    return back+spacer+`<button class="primary" id="submit" data-do="submit">${sheet==='expected'?'复制对照记录':sheet==='revise'?'提交修改意见':'提交补充说明'}</button>`;
-  }
-  if(tab==='tools')return b('tab-task','返回任务','plain','back')+spacer+b('copy-tools','复制工具信息','','copy');
-  if(tab==='route'){
-    const t=round();
-    const back=b('tab-task','返回任务','plain','back')+spacer;
-    if(prior)return back+b('latest','看最新一次','primary');
-    if(task.feedback||t.kind==='old')return back+b('close','返回看板');
-    if(t.kind==='live')return back+b('simulate-router','模拟 Router 返回','primary');
-    if(t.kind==='failed')return back+b('error','查看错误','primary');
-    return back+b('expected','记录预期','plain')+(t.kind==='intent'?b('clarify','补充说明','primary'):b('safe','复制排查信息','','copy'));
-  }
-  if(task.submitted&&!task.accepted&&!task.feedback){
-    if(task.busy)return leftInfo('会话退出后可验收')+spacer+b('close','返回看板');
-    return leftInfo('只有你能确认完成')+spacer+b('revise','要求修改')+b('accept','验收通过','primary','check');
-  }
-  return b('close','返回看板','plain','back')+spacer+(!task.feedback&&['config','intent'].includes(task.kind)?b('clarify','补充说明','primary'):b('copy-ask','复制任务要求','','copy'));
+ const t=task;
+ if(sheet==='expected')return b('back','返回分派记录','plain','back')+spacer+'<button class="primary" id="submit" data-do="submit">复制对照记录</button>';
+ if(sheet)return '';
+ if(locationOf(t)!=='board')return (locationOf(t)==='archive'?b('trash','移入回收站','plain'):'')+spacer+primary('restore',restoreLabel(t));
+ if(tab==='tools')return b('copy-tools','复制工具信息','plain','copy')+spacer+
+   (t.run==='question'?primary('answer','去回答'):primary('tab-task',reviewable(t)?'查看成果':'返回任务'));
+ if(tab==='route'){
+   const back=b('tab-task','返回任务','plain','back')+spacer;
+   if(prior)return back+primary('latest','看最新一次');
+   if(t.feedback||t.kind==='old'||t.run==='queued'||t.stopped||t.accepted)return spacer+primary('tab-task',t.submitted?'查看成果':'返回任务');
+   if(t.kind==='live')return back+primary('simulate-router','模拟 Router 返回');
+   if(t.kind==='failed')return back+primary('tab-error','查看错误');
+   return b('safe','复制排查信息','plain','copy')+spacer+b('expected','对照预期')+
+     (t.kind==='config'?primary('tab-config','检查配置'):t.kind==='intent'?primary('clarify','补充说明'):
+      t.run==='question'?primary('answer','去回答'):t.run==='saved'?primary('reply','回复并继续'):primary('tab-task',t.submitted?'查看成果':'返回任务'));
+ }
+ if((tab==='config'||tab==='error')&&!dispatchable(t))return (tab==='error'?b('safe','复制诊断信息','plain','copy'):'')+spacer+b('tab-task','返回任务');
+ if(tab==='config')return b('tab-route','分派记录','plain','back')+spacer+(t.checked?
+   primary('redispatch','确认使用新配置并分派'):b('clarify','补充说明')+primary('recheck','重新检查配置'));
+ if(tab==='error')return b('safe','复制诊断信息','plain','copy')+spacer+primary('redispatch','重新分派');
+ if(finished(t))return b('trash','移入回收站','plain')+spacer+primary('archive','归档');
+ if(t.run==='unknown')return b('tab-route','查看分派记录','plain')+spacer+primary('inspect','检查进程');
+ if(t.run==='check')return '<span class="meta">进程已退出</span>'+spacer+primary('check','检查改动');
+ if(t.run==='exiting')return '<span class="meta">正在退出，成果会保留</span>'+spacer+b('close','返回看板');
+ if(t.run==='unstarted')return b('cancel-new','取消任务','plain stop')+spacer+primary('start','开始任务');
+ if(t.run==='idle'&&reviewable(t))return stopButton(t)+spacer+b('revise','要求修改')+b('accept-exit','验收并退出','primary','check');
+ if(t.run==='closed'&&t.busyCheck&&!t.stopped)return stopButton(t)+spacer+primary('revise','要求修改');
+ if(stable(t))return stopButton(t)+spacer+b('revise','要求修改')+b('accept','验收通过','primary','check');
+ const main=({
+    busy:primary('defer','空闲后退出'),deferred:b('undefer','取消等待'),
+    saved:primary('reply','回复并继续'),question:primary('answer','去回答'),running:primary('terminal','接入终端'),
+    router:b('tab-route','分派记录'),sending:b('close','返回看板'),queued:b('close','返回看板'),
+    manual:b('close','返回看板')
+ })[t.run]||({intent:primary('clarify','补充说明'),config:primary('tab-config','检查配置'),failed:primary('tab-error','查看错误')})[t.kind];
+ return (t.run==='sending'?'':stopButton(t))+spacer+(main||b('close','返回看板'));
 }
-function render(){
-  if(!task)return;
-  const tabs=[['task','任务详情'],['route','分派记录']];
-  if(task.worker)tabs.push(['tools','Worker 工具']);
-  copyValues.caption=task.caption;
-  $('head').innerHTML=`<div class="row"><div class="grow"><div class="meta"><span>任务 #${task.id}</span>${pill(task.status,task.tone)}</div><h1 id="title">${task.title}</h1></div><button class="plain icon" data-do="close" aria-label="返回看板" title="返回看板 · Esc">${icon('x',19)}</button></div>
-  <nav class="tabs" aria-label="任务内容">${tabs.map(([id,title])=>`<button aria-pressed="${tab===id}" data-do="tab-${id}">${title}</button>`).join('')}</nav>`;
-  $('body').innerHTML=sheet?inspectView():tab==='tools'?toolsView():tab==='route'?routeView():taskView();
-  $('foot').innerHTML=actions();
-  $('body').scrollTop=0;
-  if($('edit')){
-    $('includeText')?.addEventListener('change',draft);
-    $('edit').addEventListener('input',draft);draft();$('edit').focus({preventScroll:true});
-  }else $('body').focus({preventScroll:true});
+function render(scroll=false){
+ hideCopy();
+ if(!task)return;
+ const t=task;
+ const tabs=[['task','任务详情']];
+ if(!t.manual&&t.kind!=='unstarted')tabs.push(['route','分派记录']);
+ if(t.worker)tabs.push(['tools','Worker 工具']);
+ if(t.kind==='config'&&t.run!=='queued')tabs.push(['config','配置']);
+ if(t.kind==='failed'&&t.run!=='queued')tabs.push(['error','错误详情']);
+ copyValues.caption=t.caption;
+ const tag=locationOf(t)!=='board'?'':sheet==='tag'?
+  `<form id="tagForm" class="row tagbar"><input id="tagValue" aria-label="标签" placeholder="输入标签" maxlength="18" value="${esc(t.tag)}"><button class="primary" type="submit">保存</button><button type="button" class="plain" data-do="back">取消</button></form>`:
+  b('tag',t.tag?esc(t.tag):'＋ 标签','plain editTag');
+ $('head').innerHTML=`<div class="row"><div class="grow"><div class="meta"><span>任务 #${t.id}</span>${pill(t.status,t.tone)}${sheet==='tag'?'':tag}</div><h1 id="title">${esc(t.title)}</h1></div>${copy('card-'+key,'复制卡片文字')}<button class="plain icon" data-do="close" aria-label="返回看板" title="返回看板 · Esc">${icon('x',19)}</button></div>
+  ${sheet==='tag'?tag:''}<nav class="tabs" aria-label="任务内容">${tabs.map(([id,title])=>`<button aria-pressed="${tab===id}" data-do="tab-${id}">${title}</button>`).join('')}</nav>`;
+ const core=sheet==='expected'?inspectView():tab==='route'?routeView():tab==='tools'?toolsView():tab==='error'?inspectView():tab==='config'?configView():taskView();
+ $('body').innerHTML=core+inlineForm();
+ $('foot').innerHTML=actions();
+ $('body').scrollTop=scroll?previousScroll:0;
+ if($('edit')){
+   $('includeText')?.addEventListener('change',draft);
+   $('edit').addEventListener('input',draft);draft();$('edit').focus({preventScroll:true});
+ }else if($('tagValue'))$('tagValue').focus({preventScroll:true});
+ else $('body').focus({preventScroll:true});
+ if($('inline'))$('inline').scrollIntoView({block:'nearest'});
 }
 function draft(){
  const v=$('edit').value;
@@ -389,42 +700,105 @@ function draft(){
 function submit(){
  const v=$('edit')?.value.trim();if(!v)return;
  if(sheet==='expected'){toCopy($('note').textContent);return}
- const fix=sheet==='revise';
- task.feedback=v;task.status=fix?'已要求修改':'已补充 · 待分派';task.lane=1;task.tone='blue';
- task.caption=fix?'等待下一版成果，仍需你验收。':'已补充要求，等待下一轮分派。';task.tab='task';
- tab='task';sheet='';board();render();notice(fix?'示例已退回原卡':'示例已加入分派队列');
-}
-function act(action){
- if(action.startsWith('go-')){
-   const k=action.slice(3);openCard(k,data[k].tab);
-   if(k==='failed'){sheet='error';render()}return;
+ delete values[key+':'+prior+':'+sheet];
+ const k=key,t=task;
+ if(sheet==='check'){
+   const stopped=t.stopped;
+   update(k,{run:'closed',status:stopped?'已停止':t.busyCheck?'校验未完成':'待验收',lane:stopped?2:0,tone:stopped?'muted':'amber',caption:stopped?'占用已核对，任务未完成。':t.busyCheck?'金额校验已中断，需补齐后再验收。':'已核对改动，仍需你验收。',checkedText:v},'已核对，工作目录已释放');return;
  }
+ if(sheet==='answer'||sheet==='reply'){
+   const saved=sheet==='reply';
+   update(k,{reply:v,run:saved?'sending':'running',lane:1,status:saved?'正在恢复':'执行中',tone:'blue',caption:saved?'正在确认回复是否送达。':'已收到回复，继续处理。',tab:'task'},saved?'已提交回复':'已回复');
+   if(saved)setTimeout(()=>{
+     if(t===data[k]&&t.run==='sending')update(k,{run:'running',status:'执行中',caption:'回复已送达，原会话继续执行。'},'原会话已恢复');
+   },1250);
+   return;
+ }
+ if(sheet==='clarify'&&!dispatchable(t))return;
+ const fix=sheet==='revise';
+ if(fix&&t.run==='idle'){leave(k,'revise',v);return}
+ update(k,{feedback:v,run:t.manual?'manual':'queued',status:fix?'已要求修改':'已补充 · 待分派',lane:1,tone:'blue',
+   caption:fix?'保留上一版成果，等待修改。':'已补充要求，等待下一轮分派。',tab:'task'},fix?'已要求修改，保留原卡':'已加入分派队列');
+}
+function act(action,k=key){
+ const t=data[k];
+ if(action==='undo'){restoreMove();return}
+ if(action==='dismiss'){undo=null;board();return}
  if(action==='close'){closePanel();return}
+ if(['archive','restore','trash'].includes(action)){move(k,action);return}
+ if(action==='leave'){leave(k);return}
+ if(action==='accept-exit'&&t===task&&tab==='task'){leave(k,'accept');return}
+ if(action==='start'&&t.run==='unstarted'){
+   update(k,{run:'queued',kind:'unstarted',status:'已排队',tone:'blue',caption:'等待首次分派。'},'已开始排队');return
+ }
+ if(['defer','undefer'].includes(action)){defer(k);return}
+ if(!task){
+   const to=['route','config','error','tools','task'].includes(action)?action:'task';
+   openCard(k,to);
+   if(to===action)return;
+ }
+ if(['redispatch','recheck','clarify'].includes(action)&&!dispatchable(t))return;
  if(action==='submit'){submit();return}
  if(action.startsWith('copy-')){toCopy(copyValues[action.slice(5)]);return}
- if(action==='safe'){toCopy(sheet==='error'?$('body').innerText:safeRecord(round()));return}
+ if(action==='safe'){toCopy(tab==='error'?$('body').innerText:safeRecord(round()));return}
  if(action.startsWith('tab-')){tab=action.slice(4);sheet='';prior=false}
+ else if(action==='config'||action==='error'){tab=action;sheet=''}
  else if(action==='latest'){prior=false}
-  else if(action==='simulate-router'){
-    Object.assign(task,{kind:'normal',status:'执行中',worker:'normal',suggest:'dispatch',final:'dispatch',
+ else if(action==='simulate-router'){
+    if(t.run!=='router'||t.stopped||t.accepted)return;
+    update(k,{kind:'normal',status:'执行中',worker:'normal',run:'running',suggest:'dispatch',final:'dispatch',
       time:'2.5 秒',why:'要求是比较方案，没有要求改代码。',outcome:'已启动看板主 Worker',
-      desc:'Router 建议直接处理，工作台按建议派工。',caption:'正在比较两种缓存方案。'});
-    board();notice('已收到示例结果')
-  }
- else if(action==='back'){sheet=''}
- else if(action==='simulate-exit'){task.busy=false;task.caption='已提交汇总，等待你验收。';board();notice('示例会话已退出，名额已释放')}
+      desc:'工作台按建议派工。',caption:'正在比较两种缓存方案。'},'已收到示例结果');tab='route';
+ }
+ else if(action==='back'){sheet='';render(true);return}
+ else if(action==='recheck'){t.checked=true}
+ else if(action==='redispatch'){
+    if(!dispatchable(t)||!((tab==='config'&&t.kind==='config'&&t.checked)||(tab==='error'&&t.kind==='failed')))return;
+    update(k,{run:'queued',tone:'blue',lane:1,tab:'task',status:'已排队',caption:'已在原卡重新排队，尚未启动 Worker。'},'原任务已重新排队');return
+ }
+ else if(action==='save'){
+    if(t.run!=='question')return;
+    update(k,{run:'saved',status:'等你回复',caption:'进度已保存，回复后继续。',tab:'task'},'已保存，名额已释放');return
+ }
+ else if(action==='pause'){
+    update(k,{paused:!t.paused,status:t.paused?'执行中':'后续已暂停'},t.paused?'已恢复后续步骤':'当前操作仍会继续');return
+ }
+ else if(action==='inspect'){
+    if(t.run!=='unknown')return;
+    Object.assign(t,{run:'check',caption:'进程已退出，需检查工作目录。'});board();sheet='inspect';
+ }
+ else if(action==='force-now'){
+    if(sheet!=='force'||!['deferred','busy'].includes(t.run))return;
+    update(k,{run:'check',status:'待核对',evidence:'校验已中断，尚未确认结果。',caption:'进程已退出，请核对受影响的文件。'},'已中断会话，保留已提交的成果');return
+ }
+ else if(action==='cancel-now'){
+    if(sheet!=='cancel-new'||t.run!=='unstarted')return;
+    Object.assign(t,{stopped:true,run:'closed',status:'已取消',tone:'muted',lane:2,tab:'task',caption:'取消时尚未启动，恢复卡片不会重新派工。'});
+    move(k,'trash');undo.text='任务已取消 · 移入回收站';undo.cancelled=true;board();return
+ }
+ else if(action==='stop-now'){
+    if(sheet!=='stop'||t.accepted||t.stopped||needsCheck(t))return;
+    const check=occupies(t)&&t.run!=='router'||t.run==='saved';
+    update(k,{run:check?'check':'closed',stopped:true,paused:false,tone:check?'amber':'muted',lane:check?0:2,tab:'task',
+      caption:check?'已停止，请核对工作目录。':'保留历史结果，不计为完成。',status:check?'停止后待核对':t.manual?'已结束跟进':'已停止'},check?'已停止，需检查改动':'已停止，未验收');return
+ }
  else if(action==='accept'){
-   if(!task.submitted||task.accepted||task.feedback||task.busy)return;
-   task.accepted=true;task.status='已验收';task.lane=2;task.tone='green';task.caption='你已验收第 1 版成果。';task.tab='task';
-   closePanel();notice('已验收，任务移到「已结束」');return;
- }else sheet=action;
+    if(!stable(t)||locationOf(t)!=='board'||tab!=='task')return;
+    acceptResult(k);return;
+ }else{
+   previousScroll=$('body').scrollTop;
+   if(['answer','reply','revise','clarify','terminal'].includes(action))tab='task';
+   sheet=action
+ }
  render();
 }
 document.addEventListener('click',event=>{
  const button=event.target.closest('button');
  if(button){
-   if(button.dataset.copy)toCopy(copyValues[button.dataset.copy]);
-   else if(button.dataset.do)act(button.dataset.do);
+   if(event.detail>1)return;
+   if(button.dataset.view)navigate(button.dataset.view);
+   else if(button.dataset.copy)toCopy(copyValues[button.dataset.copy]);
+   else if(button.dataset.do)act(button.dataset.do,button.closest('[data-id]')?.dataset.id||key);
    return;
  }
  if(!window.getSelection().isCollapsed)return;
@@ -432,22 +806,25 @@ document.addEventListener('click',event=>{
  if(card)openCard(card.dataset.id,'task');
  else if(event.target===$('veil'))closePanel();
 });
+document.addEventListener('submit',e=>{
+ e.preventDefault();if(e.target.id!=='tagForm')return;
+ task.tag=$('tagValue').value.trim();sheet='';board();render(true);notice('标签已更新');
+});
 document.addEventListener('change',event=>{
  const e=event.target;
- if(e.id==='round'){prior=e.value==='previous';render()}
- if(e.id==='scenario'){if(e.value==='board'){closePanel();return}openCard(e.value)}
+ if(e.id==='round'){prior=e.value==='previous';sheet='';render()}
+ if(e.id==='scenario'){if(e.value==='board'){view='board';closePanel();return}navigate(locationOf(data[e.value]));openCard(e.value)}
 });
 document.addEventListener('keydown',e=>{
- if($('fallback').open)return;
- if(e.key==='Escape'&&task){e.preventDefault();if(sheet){sheet='';render()}else closePanel();return}
+ if(!$('fallback').hidden&&e.key==='Escape'){hideCopy();return}
+ if(e.key==='Escape'&&task){e.preventDefault();if(sheet)act('back');else closePanel();return}
  if(e.target.dataset.id&&['Enter',' '].includes(e.key)){e.preventDefault();openCard(e.target.dataset.id,'task')}
 });
-$('reset').onclick=()=>{const k=key;setup();if(k)openCard(k);else closePanel();notice('已重置示例')};
-$('doneCopy').onclick=()=>$('fallback').close();
+$('reset').onclick=()=>{const k=key;setup();if(k){navigate(locationOf(data[k]));openCard(k)}else closePanel();notice('已重置示例')};
 function loadScene(){
  const k=location.hash.slice(1);
- if(k==='board'){closePanel();return}
- openCard(Object.hasOwn(data,k)?k:'config');
+ if(!Object.hasOwn(data,k)){view='board';closePanel();return}
+ navigate(locationOf(data[k]));openCard(k);
 }
 setup();loadScene();window.addEventListener('hashchange',loadScene);
 </script></body></html>
