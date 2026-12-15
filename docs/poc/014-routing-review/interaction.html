@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>OMP 工作台 · 分派记录与验收</title>
+<style>
+:root{--ink:#153342;--muted:#566e7e;--line:#dde6eb;--teal:#087666;--bg:#f6f8fa;--amber:#92500b;--blue:#285e9d;--red:#ae392d;--rail:46px;font:14px/1.6 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box}
+body,h1,h2,h3,h4,p,pre,ol{margin:0}
+button,select,input,textarea{font:inherit;color:inherit}
+button,select{cursor:pointer;user-select:none}
+button,select,.select{border:1px solid #d3dfe6;background:white;border-radius:7px;font-weight:500;padding:6px 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;line-height:1.5;min-height:34px}
+button:hover,select:hover{border-color:#8db3ac;background:#f3f9f8}
+button.primary{background:var(--teal);border-color:var(--teal);color:white;font-weight:600}
+button.primary:hover{background:#056152}
+button:disabled{cursor:not-allowed;opacity:.5}
+button.plain{border-color:transparent;background:transparent;color:var(--muted);padding:4px 7px;min-height:28px}
+button.plain:hover{color:var(--teal);background:#eef6f4}
+button.icon{padding:5px;min-height:28px;height:28px;width:28px;flex-shrink:0}
+button.link{border:0;min-height:auto;padding:2px 0;color:var(--teal);background:transparent}
+button.link:hover{text-decoration:underline}
+button:focus-visible,summary:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex="0"]:focus-visible{outline:3px solid #72cbbd;outline-offset:2px}
+svg{display:inline-block;vertical-align:middle;flex-shrink:0}
+[hidden]{display:none!important}
+.row,.wrap,.brand,.meta,header,footer,.tabs,.toolLine,.lab{display:flex;align-items:center;gap:10px}
+.wrap{flex-wrap:wrap}.grow{flex:1;min-width:0}.between{justify-content:space-between}
+.muted,.meta,small{color:var(--muted);font-size:13px}
+.meta{gap:7px;flex-wrap:wrap}
+.lab{height:var(--rail);background:#133643;color:#e6f4f4;position:relative;z-index:3;padding:0 24px;font-size:13px;gap:14px;justify-content:center}
+.lab b{font-weight:600}
+.lab select,.lab button{min-height:29px;padding:3px 9px;border-radius:6px;color:#fff;border-color:#53717c;background:#244854;font-size:13px}
+.lab option{background:white;color:var(--ink)}
+.lab button:hover{background:#365967}
+.lab span{color:#b5ced3}
+header{height:60px;padding:0 24px;border-bottom:1px solid var(--line);background:white}
+.brand{font-size:18px;font-weight:700}
+.logo{border-radius:9px;width:32px;height:32px;background:#086458;display:flex;align-items:center;justify-content:center;gap:4px}
+.logo i{height:14px;width:3px;border-radius:2px;background:white}
+.logo i:nth-child(2){height:21px}
+#board{padding:21px 24px 26px}
+.columns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.lane{border-radius:15px;padding:0 10px 13px;min-height:calc(100vh - 156px);background:var(--tint)}
+.lane h2{display:flex;align-items:center;gap:9px;font-size:16px;height:48px;padding:0 6px}
+.lane h2 svg{color:var(--tone)}
+.count{font-size:13px;font-weight:500;padding:0 7px;border-radius:6px;background:#ffffffd9}
+.card{position:relative;border:1px solid #dce5eb;border-radius:11px;background:white;padding:13px 14px;margin-bottom:9px;cursor:pointer;box-shadow:0 2px 4px #1433450b}
+.card:hover{border-color:#a5bdbd}
+.card h3{font-size:16px;line-height:1.55}
+.card h3,.card p,.selectable,.step p,.copytext,h1,.result,.status{user-select:text;cursor:text;overflow-wrap:anywhere}
+.card p{color:#425e6c;margin:7px 0 14px}
+.card .status{font-size:13px;font-weight:600}
+.card .go{font-size:13px;min-height:29px;padding:4px 9px}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;font-size:12px;line-height:1.65;border-radius:6px;font-weight:600;background:#e5f4ef;color:var(--teal)}
+.amber{color:var(--amber)}.blue{color:var(--blue)}.green{color:var(--teal)}.red{color:var(--red)}
+.pill.amber{background:#fff0d8}
+.pill.blue{background:#e8f1ff}
+.pill.red{background:#ffece6}
+#veil{position:fixed;z-index:2;inset:var(--rail) 0 0;background:#17324455;display:flex;align-items:center;justify-content:center;padding:16px 20px}
+body:has(#veil:not([hidden])){overflow:hidden}
+#panel{background:white;border-radius:16px;width:765px;max-width:100%;max-height:100%;display:flex;flex-direction:column;box-shadow:0 14px 54px #18354626,0 3px 9px #1739490c;overflow:hidden}
+.head{padding:19px 25px 0;flex:none}
+.head .meta{margin-bottom:5px;font-size:12px}
+h1{font-size:21px;line-height:1.4}
+.tabs{margin-top:9px;gap:24px}
+.tabs button{border:0;border-radius:0;background:none;min-height:40px;position:relative;padding:8px 2px 11px;color:var(--muted);font-weight:500}
+.tabs button:hover,.tabs [aria-pressed=true]{color:var(--teal)}
+.tabs [aria-pressed=true]{font-weight:700}
+.tabs [aria-pressed=true]:after{content:"";height:3px;background:var(--teal);bottom:0;position:absolute;inset-inline:0;border-radius:3px 3px 0 0}
+#body{overflow-y:auto;overscroll-behavior:contain;min-height:0;border-top:1px solid var(--line);padding:18px 25px 21px}
+#body:focus{outline:none}
+footer{border-top:1px solid var(--line);padding:13px 25px;gap:9px;flex-wrap:wrap;flex:none}
+footer button{white-space:nowrap}
+footer .meta{font-size:12px}
+.step{display:grid;grid-template-columns:33px minmax(0,1fr);gap:11px;position:relative;padding:0 0 19px}
+.step:last-child{padding-bottom:0}
+.step:not(:last-child):before{content:"";position:absolute;width:1px;left:16px;top:31px;bottom:-2px;background:#d5e3e5}
+.step h3,.lineTitle{font-size:15px;line-height:1.5;font-weight:650}
+.step .top{min-height:31px}
+.step p{line-height:1.72;color:#355567}
+.step p+p{margin-top:5px}
+.node{display:grid;place-items:center;align-self:start;width:33px;height:33px;border-radius:50%;color:#466475;background:#edf2f6;position:relative}
+.node.bot{color:#2465a7;background:#eaf2ff}
+.node.ok{color:#087565;background:#e0f4ee}
+.node.warn{color:#a45b06;background:#ffefd6}
+.node.bad{color:var(--red);background:#ffebe6}
+.railhead{padding-bottom:17px}
+.railhead select{min-height:32px;font-size:13px;padding:4px 9px;max-width:100%}
+.railhead .meta{gap:11px}
+.time{font:12px/1.6 Consolas,monospace;color:#67808f;white-space:nowrap;font-variant-numeric:tabular-nums}
+.box,.result{border:1px solid #dae7e9;border-radius:10px;padding:13px 15px;background:#f7fafb}
+.result{margin-top:5px;background:#eff9f5;border-color:#cbe8db;color:#164e42}
+.result.warning{background:#fff8ec;border-color:#f1ddbd;color:#864a09}
+.result.failure{background:#fff3ef;border-color:#f5d5cd;color:var(--red)}
+.result h2,.box h2{font-size:17px;line-height:1.55}
+.result p,.box p{margin-top:4px;line-height:1.65}
+.result .link{margin-top:6px}
+.section+.section,.box+.section,.result+.section{margin-top:20px}
+.section>.lineTitle,.section>.row:first-child{margin-bottom:6px}
+.section p{text-wrap:pretty;overflow-wrap:anywhere}
+code,.mono{font:13px/1.55 Consolas,monospace}
+code{color:#35556d;background:#eef3f7;border-radius:4px;padding:1px 5px}
+details{border-top:1px solid var(--line);padding:11px 0 0;margin-top:17px}
+summary{color:#456274;cursor:pointer;font-size:13px;user-select:none;font-weight:500;width:fit-content}
+summary:hover{color:var(--teal)}
+details[open] summary{margin-bottom:12px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#2d485a;font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace;background:#f2f6f8;padding:12px 14px;border-radius:8px;margin-top:7px}
+.grid{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px 11px;align-items:baseline}
+.grid>div:nth-child(odd){font-size:13px;color:var(--muted)}
+.checks,.tools{margin-top:12px;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.toolLine,.check{padding:10px 14px;border-top:1px solid #e5edf0}
+.check{display:flex;align-items:center;gap:9px}
+.toolLine:first-child,.check:first-child{border:0}
+.toolLine .mono{width:80px;color:#315268}.toolLine .pill{margin-left:auto}
+.cover{display:flex;flex-direction:column;gap:14px}.cover h2{font-size:18px}
+textarea{resize:vertical;min-height:90px;width:100%;font:inherit;line-height:1.7;padding:10px 12px;outline:none;border:1px solid #bccfd8;border-radius:8px;background:white;margin-top:6px}
+textarea:focus{border-color:var(--teal)}
+.chip{font-size:12px;background:#f0f4f6;border-radius:5px;color:#456275;padding:2px 7px;display:inline-block}
+.copy{color:#657e8c}.copy:hover{color:var(--teal)}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#103e3b;color:#fff;box-shadow:0 5px 25px #113a4230;border-radius:8px;padding:9px 16px;z-index:10;font-size:13px;max-width:92vw}
+#fallback{border:1px solid var(--line);border-radius:12px;width:min(520px,90vw);color:var(--ink);padding:20px}
+#fallback::backdrop{background:#10263855}
+#fallback textarea{min-height:170px}
+@media(max-height:716px) and (min-width:701px){#veil{padding-block:10px}.head{padding-top:13px}.head .meta{margin:0}.tabs{margin-top:6px}#body{padding-block:12px}.step{padding-bottom:12px}footer{padding-block:10px}}
+@media(max-width:900px){.columns{grid-template-columns:1fr}.lane{min-height:auto}.lab span{display:none}}
+@media(max-width:680px){:root{font-size:14px}.lab{gap:7px;padding:0 10px}.lab b{display:none}.lab select{min-width:0;max-width:calc(100% - 80px);flex:1}.lab button{flex-shrink:0}header{padding:0 14px}.brand{font-size:16px}#board{padding:12px}#veil{padding:6px}.head{padding:14px 15px 0}.head .meta{gap:5px}.head h1{font-size:18px}.tabs{gap:18px}.tabs button{font-size:14px}#body{padding:15px}.step{grid-template-columns:27px minmax(0,1fr);gap:8px;padding-bottom:17px}.node{width:27px;height:27px}.step:not(:last-child):before{left:13px;top:26px}.step .top{flex-wrap:wrap;gap:4px}.step .top .time{display:none}.railhead{padding-bottom:12px;gap:6px}.railhead .meta{font-size:12px}.result,.box{padding:11px}.result h2{font-size:16px}footer{padding:11px 14px;gap:7px}footer .meta{display:none}footer button{font-size:13px;padding:6px 9px}.grid{grid-template-columns:80px minmax(0,1fr)}.toolLine{padding:9px;gap:5px}.toolLine .mono{width:51px}.toolLine small{font-size:11px}.toolLine .pill{font-size:11px}.card h3{font-size:15px}#panel{border-radius:12px}.time{font-size:11px}}
+</style>
+</head>
+<body>
+<div class="lab" aria-label="原型演示"><b>交互预览</b><span>示例数据，不连接 OMP</span>
+<select id="scenario" aria-label="切换演示场景"></select><button id="reset">重置示例</button></div>
+<div id="app">
+<header><div class="brand"><div class="logo"><i></i><i></i><i></i></div>OMP 工作台</div><div class="grow"></div><span class="meta">任务看板</span></header>
+<main id="board" aria-label="任务看板"></main></div>
+<div id="veil" hidden><div id="panel" role="dialog" aria-labelledby="title"><div class="head" id="head"></div><div id="body" tabindex="-1"></div><footer id="foot"></footer></div></div>
+<div id="toast" role="status" hidden></div>
+<dialog id="fallback"><div class="row between"><strong>选中后按 Ctrl+C 复制</strong><button id="doneCopy">关闭</button></div><textarea id="clipboard" readonly aria-label="待复制的文字"></textarea></dialog>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const paths={
+ x:'M6 6l12 12M18 6L6 18',copy:'M9 9h11v12H9z M5 15H3V3h11v2',
+ check:'M5 12l4 4L19 6',done:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M8 12l3 3 5-6',
+ wait:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M12 7v5l3 2',
+ info:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M12 7v6 M12 16v.2',
+ doc:'M5 3h9l5 5v13H5zM13 3v6h6M9 13h6M9 17h4',
+ fork:'M6 3v12a4 4 0 0 0 4 4h8 M6 13a6 6 0 0 1 6-6h6 M15 4l3 3-3 3 M15 16l3 3-3 3',
+ settings:'M4 6h4M12 6h8M4 12h10M18 12h2M4 18h2M10 18h10 M8 4h4v4H8z M14 10h4v4h-4z M6 16h4v4H6z',
+ tool:'M4 4h16v16H4zM8 9l3 3-3 3M13 15h3',back:'M10 6l-6 6 6 6M4 12h16',
+};
+const icon=(k,n=16)=>`<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
+const b=(action,label,cls='',ic='')=>`<button class="${cls}" data-do="${action}">${ic?icon(ic):''}${label}</button>`;
+const copy=(key,tip)=>`<button class="plain icon copy" title="${tip}" aria-label="${tip}" data-copy="${key}">${icon('copy',15)}</button>`;
+const pill=(label,tone='')=>`<span class="pill ${tone}">${esc(label)}</span>`;
+const section=(name,content,key)=>`<div class="section"><div class="row between"><h3 class="lineTitle">${name}</h3>${key?copy(key,'复制'+name):''}</div>${content}</div>`;
+const paragraph=x=>'<p class="copytext">'+esc(x).replaceAll('\n','<br>')+'</p>';
+const grid=rows=>`<div class="grid">${rows.map(([k,v])=>`<div>${k}</div><div class="selectable">${esc(v)}</div>`).join('')}</div>`;
+const result=(title,desc,style='',action='')=>`<div class="result ${style}"><h2>${esc(title)}</h2>${paragraph(desc)}${action}</div>`;
+
+const demo={
+ config:{name:'建议正确，配置缺失',id:'148',title:'给报表页加 CSV 导出',status:'需要配置',tone:'amber',lane:0,tab:'route',
+   ask:'给报表页加 CSV 导出。',extra:'直接改代码，并补上导出测试。',kind:'config',start:'14:32',time:'2.4 秒',suggest:'implement',
+   why:'你明确要求改代码并补测试，需要实施和独立验证。',final:'clarify',outcome:'当前项目没有配置独立验证',desc:'这项任务要求改代码并验证。请先检查项目配置，Worker 尚未启动。',caption:'Router 建议实施，工作台未启动执行。',before:true},
+ intent:{name:'Router 没理解我的要求',id:'147',title:'写一份登录改版方案',status:'等你补充',tone:'amber',lane:0,tab:'route',
+   ask:'先写一页登录改版方案，比较短信和邮箱登录。只写方案，先别改代码。',kind:'intent',start:'14:24',time:'1.7 秒',suggest:'clarify',
+   why:'还没有选定登录方式，需先确定是短信还是邮箱。',final:'clarify',outcome:'任务还没开始',desc:'工作台采纳了 Router 的建议。你可以补充说明，或记下这次误判，之后再调规则。',caption:'还没有选定登录方式，需先确定是短信还是邮箱。'},
+ worker:{name:'Worker 缺少本地工具',id:'146',title:'找出导出失败的原因',status:'等你回复',tone:'amber',lane:0,tab:'tools',
+   ask:'查一下导出接口为什么偶尔返回空文件，先列出可能的原因。',kind:'restricted',start:'14:12',time:'1.2 秒',suggest:'dispatch',why:'先查问题并说明原因，本次未要求改代码。',final:'dispatch',
+   outcome:'已启动看板主 Worker',desc:'启动时没有找到 boardWorker，沿用了工具受限的 worker。',caption:'会话提示缺少读取、搜索和命令工具。',worker:'limited'},
+ review:{name:'验证通过，等我验收',id:'145',title:'修复重复导出的表头',status:'待验收',tone:'amber',lane:0,tab:'task',
+   ask:'修复第二页开始重复出现表头的问题，补上跨页导出测试。',kind:'review',start:'13:45',time:'2.1 秒',suggest:'implement',why:'任务要求修复代码并新增跨页测试。',final:'implement',outcome:'已交给看板主 Worker 实施',desc:'项目的独立验证配置可用。验证通过后，仍需要你验收。',caption:'第二页不再重复表头，3 项测试已通过。',worker:'normal',submitted:'只在首行写入表头。导出三页共 120 条数据，文件里有 1 行表头、120 行数据。',evidence:'空表、单页、跨页 3 项测试均通过。',files:'改动了 2 个文件 · export.ts、export.test.ts',sent:'14:08'},
+ exit:{name:'提交后会话还在运行',id:'144',title:'整理上周客服反馈',status:'待验收',tone:'amber',lane:0,tab:'task',
+   ask:'按问题类型汇总反馈，并给出最值得先做的一项。',kind:'exit',start:'13:30',time:'1.8 秒',suggest:'dispatch',why:'需要汇总已有反馈，给出处理建议。',final:'dispatch',outcome:'已交给看板主 Worker 处理',desc:'无需独立验证，结果仍须本人验收。',caption:'已提交汇总，Worker 还占用 1 个名额。',worker:'normal',submitted:'共 28 条反馈。找不到导出入口 16 条，文件打开乱码 8 条，其他 4 条。建议先把导出入口放到表格上方。',sent:'13:52',busy:true},
+ live:{name:'Router 正在判断',id:'149',title:'比较两种缓存方案',status:'分派中',tone:'blue',lane:1,tab:'route',
+   ask:'比较本机缓存和共享缓存的取舍。',kind:'live',start:'14:36',caption:'已发给 Router，等待返回。'},
+ working:{name:'分派正常，执行中',id:'143',title:'检查新手引导文案',status:'执行中',tone:'blue',lane:1,tab:'route',ask:'检查新手引导里的术语，列出不易理解的地方。',kind:'normal',start:'13:18',time:'1.6 秒',suggest:'dispatch',why:'检查文案即可，不涉及代码实施。',final:'dispatch',outcome:'工作台采纳了建议',desc:'主 Worker 已启动，正在检查文案。',caption:'正在核对设置页的说明。',worker:'normal'},
+ failed:{name:'没有拿到有效结果',id:'142',title:'核对上线清单',status:'分派失败',tone:'red',lane:0,tab:'route',ask:'对照发布规范核对清单，列出漏项。',kind:'failed',start:'13:15',time:'0.9 秒',outcome:'没有可用的分派结果',desc:'返回内容缺少 action 字段。Worker 未启动。',caption:'分派失败，点开查看错误。'},
+ old:{name:'旧版没有记录',id:'128',title:'整理接口变更说明',status:'旧版交付 · 未验收',tone:'amber',lane:0,tab:'route',ask:'整理一份 API 变更说明。',kind:'old',caption:'旧版记录了交付，未记录本人验收。',worker:'unknown',submitted:'补充了新增参数、兼容范围和迁移步骤。',sent:'昨天 18:25'},
+ done:{name:'已由我验收',id:'141',title:'更新安装指南',status:'已验收',tone:'green',lane:2,tab:'task',ask:'更新安装和升级步骤。',kind:'normal',start:'12:41',time:'1.4 秒',suggest:'dispatch',why:'只需要更新文档。',final:'dispatch',outcome:'工作台采纳了建议',desc:'由看板主 Worker 执行。',caption:'你已验收安装指南。',worker:'normal',submitted:'新增升级前备份步骤，更新首次启动说明。',sent:'12:58',accepted:true}
+};
+const labels={dispatch:'交给 Worker 处理',implement:'改代码并验证',clarify:'先问你'};
+const glyph={dispatch:'执行',implement:'实施并验证',clarify:'等你补充'};
+const routes={
+ config:'verifier_missing',intent:'accepted',restricted:'worker_fallback',failed:'missing_action',review:'accepted',exit:'accepted',normal:'accepted',old:'unknown',live:'pending'
+};
+const earlier={ask:demo.config.ask,extra:'',kind:'intent',start:'14:28',time:'1.3 秒',suggest:'clarify',why:'尚未明确是要先给出方案，还是直接改代码并验证。',final:'clarify',outcome:'工作台采纳了建议，已收到你的补充',desc:'这轮没有启动 Worker。你的补充已交给下一轮分派。'};
+const scenarios=['config','intent','worker','review','exit','live','working','failed','old','done'];
+const cardOrder=['review','config','intent','worker','exit','failed','old','live','working','done'];
+let data, key, task, tab, prior, sheet, values={}, copyValues={}, noticeTimer;
+const round=()=>prior?{...task,...earlier}:task;
+const input=r=>r.ask+(r.extra?'\n本人补充：'+r.extra:'');
+const group=(...v)=>v.filter(Boolean).join('\n');
+const CTA=t=>t.feedback?'查看详情':t.submitted&&!t.accepted?'查看成果':t.kind==='restricted'?'查看工具':t.kind==='failed'?'查看错误':t.lane===2?'查看详情':'分派记录';
+function setup(){
+  data=JSON.parse(JSON.stringify(demo)); values={};copyValues={};
+  $('scenario').innerHTML='<option value="board">看板 · 所有示例</option>'+scenarios.map(k=>`<option value="${k}">${data[k].name}</option>`).join('');
+  board();
+}
+function board(){
+  $('board').innerHTML='<div class="columns">'+[['待我处理','info','#f5f0e9','#945312'],['进行中','wait','#eaf0f8','#2b65a8'],['已结束','done','#e5f1ee','#087666']].map(([title,symbol,bg,tone],i)=>{
+    const keys=cardOrder.filter(k=>data[k].lane===i);
+    const list=keys.map(k=>{
+      const t=data[k];
+      copyValues['card-'+k]=group(t.title,t.status,t.caption);
+      return `<article class="card" data-id="${k}" tabindex="0" aria-label="${t.title}，打开详情"><div class="row between"><h3>${t.title}</h3>${copy('card-'+k,'复制卡片文字')}</div>
+      <p>${esc(t.caption)}</p><div class="row between"><span class="status ${t.tone}">${t.status}</span>${b('go-'+k,CTA(t),'go')}</div></article>`;
+    }).join('');
+    return `<section class="lane" style="--tint:${bg};--tone:${tone}"><h2>${icon(symbol,17)}${title}<span class="count">${keys.length}</span></h2>${list||'<p class="muted">暂无任务</p>'}</section>`;
+  }).join('')+'</div>';
+}
+function notice(message){
+  clearTimeout(noticeTimer);$('toast').textContent=message;$('toast').hidden=false;
+  noticeTimer=setTimeout(()=>$('toast').hidden=true,2400);
+}
+async function toCopy(text){
+  if(!text)return;
+  try{await navigator.clipboard.writeText(text);notice('已复制')}
+  catch{$('clipboard').value=text;$('fallback').showModal();$('clipboard').focus();$('clipboard').select()}
+}
+function openCard(k,to){
+  if(!data[k])return;
+  $('toast').hidden=true;
+  key=k;task=data[k];tab=to||task.tab;sheet='';prior=false;
+  $('scenario').value=k;$('veil').hidden=false;$('app').inert=true;render();
+}
+function closePanel(){
+  $('veil').hidden=true;$('app').inert=false;$('scenario').value='board';board();
+  const el=document.querySelector('[data-id="'+key+'"]');if(el){el.focus({preventScroll:true});el.scrollIntoView({block:'nearest'})}
+  sheet='';key=null;task=null;
+}
+function step(shape,color,title,inside,tail=''){
+ return `<div class="step"><span class="node ${color}">${icon(shape,18)}</span><div><div class="row top"><h3 class="grow">${title}</h3>${tail}</div>${inside}</div></div>`
+}
+function safeRecord(r){
+ return group('OMP 工作台 · 分派记录 · 示例', '来源：看板主任务', 'Router 建议：'+(r.suggest||'无有效建议'),
+  '工作台决定：'+(r.final||'无'), '原因代码：'+routes[r.kind],r.time?'耗时：'+r.time:'');
+}
+function routeView(){
+ const r=round();
+ if(r.kind==='old')return result('这次分派没有留下记录','旧版只保留了任务和交付结果，无法确认当时 Router 选了什么。')+
+    section('已知信息',grid([['来源','看板新建'],['交付状态','有交付结果，没有本人验收记录']]));
+ copyValues.reason=r.why;copyValues.input=input(r);copyValues.trace=safeRecord(r);
+ const history=task.before?`<select aria-label="分派轮次" id="round"><option value="latest" ${prior?'':'selected'}>第 2 次 · 14:32　最新</option><option value="previous" ${prior?'selected':''}>第 1 次 · 14:28</option></select>`:
+   `<b>${r.start}　${r.kind==='live'?'正在分派':'第 1 次分派'}</b>`;
+ const top=`<div class="row railhead between wrap">${history}<div class="meta">${r.time?'耗时 '+r.time:'等待返回'}<span>·</span>看板新建</div></div>`;
+ let line=step('doc','','发给 Router 的要求',paragraph(r.ask)+(r.extra?'<p><span class="green">本人补充</span>　'+esc(r.extra)+'</p>':''),copy('input','复制本轮要求'));
+ if(r.kind==='live'){
+    line+=step('fork','bot','Router 正在判断',paragraph('已发出请求，还没有收到建议。'));
+    line+=step('wait','','工作台等待结果',paragraph('尚未启动 Worker。'));
+ }else if(r.kind==='failed'){
+    line+=step('fork','bad','Router 返回的内容不完整',paragraph('没有拿到可用的操作和理由。'));
+    line+=step('info','bad','工作台未派工',result(r.outcome,r.desc,'failure',b('error','查看错误','link')));
+ }else{
+    const isConfig=r.kind==='config';
+    line+=step('fork','bot','Router 建议'+labels[r.suggest],paragraph(r.why),
+      `<code>${r.suggest}</code>`+copy('reason','复制 Router 给出的理由'));
+    const mark=isConfig?'工作台没有派工':r.final==='clarify'?'工作台决定先问你':r.final==='implement'?'工作台决定实施并验证':'工作台决定执行';
+    line+=step(isConfig?'info':'check',isConfig?'warn':'ok',mark,result(r.outcome,r.desc,isConfig?'warning':'',
+      isConfig?b('config','查看配置要求','link'):r.kind==='restricted'?b('tab-tools','查看 Worker 工具','link'):''),`<code>${r.final}</code>`);
+ }
+ const facts=[['可选操作','dispatch、clarify、implement'],['规则来源','工作台内置分派指令 · 看板主任务'],['任务上下文','没有额外引用或续办说明'],['执行方式','OMP 单次分派，不启用工具']];
+ const technical=`<details id="raw"><summary>技术细节 · 分派规则与返回值</summary>${grid(facts)}
+ <pre>按本人原话判断工作步骤。一般工作含文档写作用 dispatch。明确要求修改代码并验证用 implement，不能仅凭引文或历史推断许可。缺少必要决定用 clarify。</pre>
+ ${r.suggest?'<pre>'+esc(JSON.stringify({action:r.suggest,reason:r.why},null,2))+'</pre>':''}
+ <pre>${esc(safeRecord(r).split('\n').slice(2).join('\n'))}</pre></details>`;
+ return (task.feedback?'<p class="muted" style="margin-bottom:12px">上一轮分派记录 · 最新意见尚未分派</p>':'')+top+'<div>'+line+'</div>'+technical;
+}
+
+function toolsView(){
+  if(task.worker==='unknown')return result('这次没有工具记录','旧版没有采集会话实际启用的工具，无法从任务描述判断。');
+  const limited=task.worker==='limited';
+  const tools=[['read','读取文件'],['glob','查找文件'],['grep','搜索内容'],['bash','执行命令']];
+  const source=limited?'worker · 旧配置回退':'boardWorker · 沿用 OMP';
+  copyValues.tools=group('看板主 Worker · '+source,
+    limited?'启动时指定 --tools ask,workbench_report':'启动时未指定 --tools',
+    tools.map(([k])=>k+' '+(limited?'未加载':'已加载')).join('\n'),'观测时间点：关联会话后');
+  return `<div class="row between wrap"><h3 class="lineTitle">看板主 Worker</h3><span class="meta">本次会话 · 关联后上报</span></div>`+
+    result(limited?'主 Worker 沿用了受限配置':'已加载本机工具',
+      limited?'启动文件中缺少 boardWorker。回退到 worker 后，启动参数只列了 ask 和 workbench_report。':'启动时没有指定工具清单。具体操作仍受本机审批和目录权限约束。',limited?'warning':'')+
+    '<div class="tools">'+tools.map(([k,t])=>`<div class="toolLine"><span class="mono">${k}</span><span>${t}</span>${pill(limited?'未加载':'已加载',limited?'amber':'green')}</div>`).join('')+'</div>'+
+    (limited?`<div class="section" style="margin-top:16px"><h3 class="lineTitle">怎么恢复</h3><p>先核对托盘启动时用的配置。新配置需要有 <code>boardWorker</code>，并且不指定 <code>--tools</code>。旧会话不会随配置切换。</p></div>`:'')+
+    `<details><summary>启动参数与审批</summary>${grid([['启动项',source],['工具参数',limited?'--tools ask,workbench_report':'未指定'],['审批','本次未覆盖本机设置'],['Router','分派阶段禁用工具，与 Worker 分开']])}</details>`
+}
+function taskView(){
+  const t=task;
+  copyValues.ask=input(t);copyValues.output=t.submitted;copyValues.feedback=t.feedback;
+  const request=section('任务要求',paragraph(input(t)),'ask');
+  const summary=section('本次进展',paragraph(t.caption),'caption');
+  const route=t.kind==='old'?'旧版未记录':t.kind==='live'?'等待 Router 返回':t.kind==='failed'?'返回内容不完整':
+    t.suggest!==t.final?'Router 建议实施，工作台暂未派工':t.final==='dispatch'?'已交给主 Worker':glyph[t.final];
+  let part=request;
+  if(t.submitted){
+    part=`<div class="row between wrap"><h3 class="lineTitle">第 1 版成果</h3><span class="meta">${t.sent} 提交 ${copy('output','复制交付内容')}</span></div>
+    <div class="box" style="margin:7px 0 18px">${paragraph(t.submitted)}${t.files?'<p class="muted">'+t.files+'</p>':''}</div>`;
+    if(t.evidence)part+=section('独立验证','<div class="row green">'+icon('done',17)+'<span>'+t.evidence+'</span></div>');
+    part+=request;
+    if(t.accepted)part+=result('你已验收通过','任务已移到「已结束」。');
+    else if(t.feedback)part+=section('你的修改意见',paragraph(t.feedback),'feedback')+result('已退回修改','保留原卡和上一版成果。新成果仍需你验收。');
+    else if(t.busy)part+=result('会话还在运行，暂占 1 个名额','可以先看成果。待会话安全退出后再确认，避免验收期间文件继续变动。','warning',b('simulate-exit','模拟会话退出','link'));
+    else if(t.kind==='old')part+=result('旧版未记录本人验收','请先核对成果。打开这张卡不会重新执行任务。','warning');
+    else part+=`<div class="meta" style="margin-top:18px">${icon('done',15)}会话已退出 · 不占名额</div>`;
+  }else{
+    part+=summary;
+    if(t.feedback)part+=section('你的补充',paragraph(t.feedback),'feedback');
+    part+=`<div class="box section"><div class="row wrap between"><strong>${route}</strong>${b('tab-route','查看分派记录','link')}</div></div>`;
+    if(t.worker)part+=`<div class="section wrap between"><span>看板主 Worker · 新建会话</span>${b('tab-tools','查看工具','link')}</div>`;
+  }
+  return part;
+}
+const check=(ok,text)=>`<div class="check"><span class="${ok?'green':'amber'}">${icon(ok?'done':'info',17)}</span>${text}</div>`;
+function inspectView(){
+ const r=round();
+ if(sheet==='config')return `<div class="cover"><h2>为什么没开始执行？</h2><p>Router 选了「改代码并验证」。工作台启动前检查了两项配置。</p>
+   <div class="checks" style="margin-top:0">${check(true,'看板主 Worker 已配置')+check(false,'当前项目缺少独立验证程序')}</div>
+   <div class="box"><h3 class="lineTitle">优先检查项目配置</h3><p>核对启动文件中的实施和验证配置。工作台需要独立验证程序 <code>verifier</code>，才会按本次建议执行。</p><p>若你只需要方案，可补充说明，明确这次不实施。</p></div>
+   <small>以上是分派当时的情况。修改配置不会自动重跑本任务。</small></div>`;
+ if(sheet==='error')return `<div class="cover"><h2>分派失败</h2>${result('分派结果缺少 action 字段','没有启动 Worker。请检查 Router 的返回格式。','failure')}<pre>13:15:00.120  INFO    开始分派任务
+13:15:00.135  INFO    进程已启动
+13:15:01.020  INFO    已收到返回内容，进程退出码 0
+<span class="red">13:15:01.021  ERROR   missing field &#96;action&#96; at line 1 column 2</span></pre></div>`;
+ if(sheet==='expected')return `<div class="cover">
+   <h2>记下这次分派和预期的差异</h2>
+   <div class="box">${grid([['Router 建议',labels[r.suggest]||'无'],['工作台决定',glyph[r.final]||'未启动'],['优先检查',r.kind==='config'?'项目的独立验证配置':'分派规则与任务原话']])}</div>
+   <label><strong>我希望怎么处理</strong><textarea id="edit" placeholder="用一句话写出预期，方便之后调整规则。">${esc(values[key+':'+prior+':expected']||'')}</textarea></label>
+   <label class="row"><input type="checkbox" id="includeText">附上这轮要求和 Router 理由</label>
+   <small>默认只复制操作、原因代码和你的预期。不会改变规则或重跑任务。</small>
+   <details><summary>预览复制内容</summary><pre id="note"></pre></details>
+ </div>`;
+ const fix=sheet==='revise';
+ const msg=fix?'请明确需要修改的地方':'补充你希望这张卡如何处理';
+ return `<div class="cover"><h2>${fix?'要求修改':'补充说明'}</h2>
+ <div class="box"><strong>${fix?'第 1 版成果':'本轮要求'}</strong>${paragraph(fix?task.submitted:input(task))}</div>
+ <label><strong>${msg}</strong><textarea id="edit" placeholder="${fix?'例如，请再检查一次空白行。':'例如，先写对比方案，不必先选定登录方式。'}">${esc(values[key+':'+prior+':'+sheet]||'')}</textarea></label>
+ <small>${fix?'意见留在原卡。新成果要重新验收。':'只补充这一张卡的要求，不会改变其他任务的规则。'}本页仅演示状态变化。</small></div>`;
+}
+const leftInfo=message=>`<span class="meta">${message}</span>`;
+const spacer='<span class="grow"></span>';
+function actions(){
+  if(sheet){
+    const back=b('back',sheet==='revise'?'返回成果':sheet==='clarify'?'取消':'返回分派记录','plain','back');
+    if(sheet==='error')return back+spacer+b('safe','复制诊断信息','primary','copy');
+    if(sheet==='config')return back+spacer+b('safe','复制排查信息','','copy')+b('clarify','补充说明','primary');
+    return back+spacer+`<button class="primary" id="submit" data-do="submit">${sheet==='expected'?'复制对照记录':sheet==='revise'?'提交修改意见':'提交补充说明'}</button>`;
+  }
+  if(tab==='tools')return b('tab-task','返回任务','plain','back')+spacer+b('copy-tools','复制工具信息','','copy');
+  if(tab==='route'){
+    const t=round();
+    const back=b('tab-task','返回任务','plain','back')+spacer;
+    if(prior)return back+b('latest','看最新一次','primary');
+    if(task.feedback||t.kind==='old')return back+b('close','返回看板');
+    if(t.kind==='live')return back+b('simulate-router','模拟 Router 返回','primary');
+    if(t.kind==='failed')return back+b('error','查看错误','primary');
+    return back+b('expected','记录预期','plain')+(t.kind==='intent'?b('clarify','补充说明','primary'):b('safe','复制排查信息','','copy'));
+  }
+  if(task.submitted&&!task.accepted&&!task.feedback){
+    if(task.busy)return leftInfo('会话退出后可验收')+spacer+b('close','返回看板');
+    return leftInfo('只有你能确认完成')+spacer+b('revise','要求修改')+b('accept','验收通过','primary','check');
+  }
+  return b('close','返回看板','plain','back')+spacer+(!task.feedback&&['config','intent'].includes(task.kind)?b('clarify','补充说明','primary'):b('copy-ask','复制任务要求','','copy'));
+}
+function render(){
+  if(!task)return;
+  const tabs=[['task','任务详情'],['route','分派记录']];
+  if(task.worker)tabs.push(['tools','Worker 工具']);
+  copyValues.caption=task.caption;
+  $('head').innerHTML=`<div class="row"><div class="grow"><div class="meta"><span>任务 #${task.id}</span>${pill(task.status,task.tone)}</div><h1 id="title">${task.title}</h1></div><button class="plain icon" data-do="close" aria-label="返回看板" title="返回看板 · Esc">${icon('x',19)}</button></div>
+  <nav class="tabs" aria-label="任务内容">${tabs.map(([id,title])=>`<button aria-pressed="${tab===id}" data-do="tab-${id}">${title}</button>`).join('')}</nav>`;
+  $('body').innerHTML=sheet?inspectView():tab==='tools'?toolsView():tab==='route'?routeView():taskView();
+  $('foot').innerHTML=actions();
+  $('body').scrollTop=0;
+  if($('edit')){
+    $('includeText')?.addEventListener('change',draft);
+    $('edit').addEventListener('input',draft);draft();$('edit').focus({preventScroll:true});
+  }else $('body').focus({preventScroll:true});
+}
+function draft(){
+ const v=$('edit').value;
+ values[key+':'+prior+':'+sheet]=v;
+ $('submit').disabled=!v.trim();
+ if($('note')){
+   const r=round();
+   const include=$('includeText').checked;
+   $('note').textContent=group(safeRecord(r),include?'本轮要求：'+input(r):'',include?'Router 理由：'+r.why:'','我的预期：'+v.trim());
+   if(include)$('note').closest('details').open=true;
+ }
+}
+function submit(){
+ const v=$('edit')?.value.trim();if(!v)return;
+ if(sheet==='expected'){toCopy($('note').textContent);return}
+ const fix=sheet==='revise';
+ task.feedback=v;task.status=fix?'已要求修改':'已补充 · 待分派';task.lane=1;task.tone='blue';
+ task.caption=fix?'等待下一版成果，仍需你验收。':'已补充要求，等待下一轮分派。';task.tab='task';
+ tab='task';sheet='';board();render();notice(fix?'示例已退回原卡':'示例已加入分派队列');
+}
+function act(action){
+ if(action.startsWith('go-')){
+   const k=action.slice(3);openCard(k,data[k].tab);
+   if(k==='failed'){sheet='error';render()}return;
+ }
+ if(action==='close'){closePanel();return}
+ if(action==='submit'){submit();return}
+ if(action.startsWith('copy-')){toCopy(copyValues[action.slice(5)]);return}
+ if(action==='safe'){toCopy(sheet==='error'?$('body').innerText:safeRecord(round()));return}
+ if(action.startsWith('tab-')){tab=action.slice(4);sheet='';prior=false}
+ else if(action==='latest'){prior=false}
+  else if(action==='simulate-router'){
+    Object.assign(task,{kind:'normal',status:'执行中',worker:'normal',suggest:'dispatch',final:'dispatch',
+      time:'2.5 秒',why:'要求是比较方案，没有要求改代码。',outcome:'已启动看板主 Worker',
+      desc:'Router 建议直接处理，工作台按建议派工。',caption:'正在比较两种缓存方案。'});
+    board();notice('已收到示例结果')
+  }
+ else if(action==='back'){sheet=''}
+ else if(action==='simulate-exit'){task.busy=false;task.caption='已提交汇总，等待你验收。';board();notice('示例会话已退出，名额已释放')}
+ else if(action==='accept'){
+   if(!task.submitted||task.accepted||task.feedback||task.busy)return;
+   task.accepted=true;task.status='已验收';task.lane=2;task.tone='green';task.caption='你已验收第 1 版成果。';task.tab='task';
+   closePanel();notice('已验收，任务移到「已结束」');return;
+ }else sheet=action;
+ render();
+}
+document.addEventListener('click',event=>{
+ const button=event.target.closest('button');
+ if(button){
+   if(button.dataset.copy)toCopy(copyValues[button.dataset.copy]);
+   else if(button.dataset.do)act(button.dataset.do);
+   return;
+ }
+ if(!window.getSelection().isCollapsed)return;
+ const card=event.target.closest('[data-id]');
+ if(card)openCard(card.dataset.id,'task');
+ else if(event.target===$('veil'))closePanel();
+});
+document.addEventListener('change',event=>{
+ const e=event.target;
+ if(e.id==='round'){prior=e.value==='previous';render()}
+ if(e.id==='scenario'){if(e.value==='board'){closePanel();return}openCard(e.value)}
+});
+document.addEventListener('keydown',e=>{
+ if($('fallback').open)return;
+ if(e.key==='Escape'&&task){e.preventDefault();if(sheet){sheet='';render()}else closePanel();return}
+ if(e.target.dataset.id&&['Enter',' '].includes(e.key)){e.preventDefault();openCard(e.target.dataset.id,'task')}
+});
+$('reset').onclick=()=>{const k=key;setup();if(k)openCard(k);else closePanel();notice('已重置示例')};
+$('doneCopy').onclick=()=>$('fallback').close();
+function loadScene(){
+ const k=location.hash.slice(1);
+ if(k==='board'){closePanel();return}
+ openCard(Object.hasOwn(data,k)?k:'config');
+}
+setup();loadScene();window.addEventListener('hashchange',loadScene);
+</script></body></html>
