@@ -1,6 +1,6 @@
 # 任务失败时怎么排查
 
-2026-12-15 · B084 · Windows x64 本地预览 · 尚未发布
+2026-12-15 · B084 · Windows x64 · v0.1.5
 
 **先备份再升级。** 等受管任务结束，退出托盘及单独运行的 Gateway，备份数据库。默认文件是 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`。首次启动会将旧库升级至 V17。回退 v0.1.4 需要原版程序、原配置和升级前的备份。
 
