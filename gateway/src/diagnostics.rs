@@ -268,6 +268,8 @@ pub struct Report {
 }
 
 pub struct Attempt {
+    // Kept separate from the allowlisted failure report and log channel.
+    pub proposal: Option<(&'static str, String)>,
     ticket: String,
     start: Instant,
     report: Report,
@@ -290,6 +292,7 @@ impl Attempt {
             Role::Worker => ("worker", "执行"),
         };
         let mut a = Self {
+            proposal: None,
             ticket: run.ticket_id.clone(),
             start: Instant::now(),
             stopped: false,
@@ -324,6 +327,12 @@ impl Attempt {
             _ => "准备执行任务",
         });
         a
+    }
+    pub fn was_stopped(&self) -> bool {
+        self.stopped
+    }
+    pub fn diagnostic_id(&self) -> Option<&str> {
+        self.report.code.map(|_| self.report.diagnostic_id.as_str())
     }
     pub fn started(&mut self) {
         self.launched = true;

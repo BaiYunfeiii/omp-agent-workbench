@@ -3,7 +3,6 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sheet {
-    Options,
     Save(u64),
     Reply(u64),
     Trash(u64, bool),
@@ -81,6 +80,7 @@ impl Board {
             return;
         }
         self.select(None, cx);
+        self.flow.occupied = false;
         self.library.view = view;
         self.library.feedback = None;
         self.library.undo = None;
@@ -135,11 +135,11 @@ impl Board {
         self.library.sheet = None;
         self.select(None, cx);
         self.library.feedback = Some(match *kind {
-            "cancel" => "已取消任务并移入回收站".into(),
+            "cancel" => "已取消任务，恢复卡片不会重新启动".into(),
             "restore" => format!("已还原到{}", label(&destination)),
             _ => format!("已移至{}", label(&destination)),
         });
-        self.library.undo = (*kind == "archive").then(|| Action::Move {
+        self.library.undo = matches!(*kind, "archive" | "trash" | "cancel").then(|| Action::Move {
             ticket: ticket.clone(),
             revision,
             action: "restore",
@@ -179,6 +179,32 @@ impl Board {
                         })),
                 );
             }
+            if self.library.view == "board" {
+                let used = self
+                    .tickets()
+                    .iter()
+                    .filter(|t| t.card.as_ref().is_some_and(|c| c.running + c.unknown > 0))
+                    .count();
+                if used > 0 || self.flow.occupied {
+                    bar = bar.child(
+                        button(
+                            "only-running",
+                            if self.flow.occupied {
+                                "显示全部"
+                            } else {
+                                "查看占用"
+                            },
+                            self.flow.occupied.then_some(TEAL),
+                            true,
+                        )
+                        .on_click(cx.listener(|b, _, _, cx| {
+                            b.flow.occupied = !b.flow.occupied;
+                            b.reset_lane_scrolls();
+                            cx.notify()
+                        })),
+                    )
+                }
+            }
         } else if self.library.view != "board" {
             bar = bar.child(
                 button("back-board", "回看板", None, true)
@@ -212,8 +238,22 @@ impl Board {
             ))
             .when_some(self.library.undo.clone(), |bar, action| {
                 bar.child(
-                    button("undo", "撤销", None, self.sync == SyncState::Current)
-                        .on_click(cx.listener(move |b, _, _, cx| b.run(action.clone(), cx))),
+                    button(
+                        "undo",
+                        if self
+                            .library
+                            .feedback
+                            .as_deref()
+                            .is_some_and(|v| v.starts_with("已取消任务"))
+                        {
+                            "还原卡片"
+                        } else {
+                            "撤销"
+                        },
+                        None,
+                        self.sync == SyncState::Current,
+                    )
+                    .on_click(cx.listener(move |b, _, _, cx| b.run(action.clone(), cx))),
                 )
             })
             .child(
@@ -269,17 +309,9 @@ impl Board {
                                     .truncate(),
                             ),
                     )
-                    .child(text(
-                        if t.state == "stopped" {
-                            "已叫停"
-                        } else {
-                            "已交付"
-                        },
-                        13.,
-                        TEAL,
-                    ))
+                    .child(text(t.headline(self.dispatch()).to_owned(), 13., TEAL))
                     .child(text(format!("{moved} 移入 · 还原到{dest}"), 12., MUTED))
-                    .child(self.more(t, cx))
+                    .child(self.restore_action(t, cx))
                     .on_click(cx.listener(move |b, _, _, cx| b.select(Some(id.clone()), cx))),
             );
         }
@@ -323,30 +355,6 @@ impl Board {
         )
     }
 
-    pub(super) fn more(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
-        let id = t.id.clone();
-        let enabled =
-            self.sync == SyncState::Current && self.pending.is_none() && self.tag_draft.is_none();
-        button(
-            SharedString::from(format!("options-{id}")),
-            "⋯",
-            None,
-            enabled,
-        )
-        .h(px(25.))
-        .px(px(7.))
-        .on_click(cx.listener(move |b, e: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            if enabled && e.click_count() == 1 {
-                let direct = b.selected.is_none();
-                b.select(Some(id.clone()), cx);
-                b.library.from_card = direct;
-                b.confirm_stop = None;
-                b.library.sheet = Some(Sheet::Options);
-                cx.notify()
-            }
-        }))
-    }
     pub(super) fn open_check(
         &mut self,
         revision: u64,
@@ -398,7 +406,7 @@ impl Board {
         }
     }
 
-    fn move_button(
+    pub(super) fn move_button(
         &self,
         t: &Ticket,
         kind: &'static str,
@@ -424,9 +432,10 @@ impl Board {
             enabled,
         )
         .on_click(cx.listener(move |b, e: &ClickEvent, _, cx| {
+            cx.stop_propagation();
             if enabled && e.click_count() == 1 {
                 b.library.sheet = None;
-                b.run(action.clone(), cx);
+                b.immediate(action.clone(), cx);
                 cx.notify()
             }
         }))
@@ -456,7 +465,6 @@ impl Board {
         let enabled = self.sync == SyncState::Current && self.pending.is_none();
         let mut actions = row().gap(px(8.)).flex_wrap().justify_end();
         let title = match sheet {
-            Sheet::Options => "任务操作",
             Sheet::Save(_) => "保存进度并退出？",
             Sheet::Reply(_) => "回复并继续",
             Sheet::Check(_) => "释放占用前，请先检查",
@@ -638,80 +646,6 @@ impl Board {
                         self.move_button(t, "trash", "确认移入回收站", cx)
                     });
                 }
-                Sheet::Options => {
-                    if let Some(card) = &t.card {
-                        panel = panel.child(text(
-                            if card.running + card.unknown > 0 {
-                                activity(t)
-                            } else {
-                                t.headline(self.dispatch()).into()
-                            },
-                            13.,
-                            MUTED,
-                        ));
-                        if !t.on_board() {
-                            actions = actions.child(self.move_button(
-                                t,
-                                "restore",
-                                if card.trash_origin.as_deref() == Some("archived") {
-                                    "还原到已归档"
-                                } else {
-                                    "恢复到看板"
-                                },
-                                cx,
-                            ));
-                        } else if card.blocked.is_none() {
-                            actions = actions.child(self.move_button(t, "archive", "归档", cx));
-                        } else if !card.can_cancel {
-                            panel = panel.child(
-                                text(card.blocked.clone().unwrap_or_default(), 13., AMBER)
-                                    .whitespace_normal(),
-                            );
-                            if card.can_reconcile {
-                                actions = actions.child(
-                                    button("reconcile", "检查占用", Some(TEAL), enabled).on_click(
-                                        cx.listener(move |b, _, w, cx| b.open_check(rev, w, cx)),
-                                    ),
-                                );
-                            }
-                        }
-                        let cancel = card.can_cancel;
-                        if card.location != "trash" && (card.blocked.is_none() || cancel) {
-                            actions = actions.child(
-                                button(
-                                    "to-trash",
-                                    if cancel {
-                                        "取消任务并移入回收站…"
-                                    } else {
-                                        "移入回收站…"
-                                    },
-                                    None,
-                                    enabled,
-                                )
-                                .on_click(cx.listener(
-                                    move |b, _, _, cx| {
-                                        if enabled {
-                                            b.library.sheet = Some(Sheet::Trash(rev, cancel));
-                                            cx.notify()
-                                        }
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                    if t.on_board() && t.tags_revision.is_some() {
-                        actions =
-                            actions.child(button("edit-tags", "编辑标签", None, enabled).on_click(
-                                cx.listener(move |b, _, w, cx| {
-                                    if enabled {
-                                        b.library.sheet = None;
-                                        b.library.from_card = false;
-                                        b.open_tag_editor(w, cx)
-                                    }
-                                }),
-                            ));
-                    }
-                }
                 _ => {
                     panel = panel.child(text("任务已更新，请重新打开", 14., AMBER));
                 }
@@ -726,7 +660,7 @@ impl Board {
                     "cancel-organize",
                     if matches!(sheet, Sheet::Trash(..)) {
                         "保留任务"
-                    } else if matches!(sheet, Sheet::Options | Sheet::Limits) {
+                    } else if matches!(sheet, Sheet::Limits) {
                         "返回"
                     } else {
                         "取消"
@@ -737,6 +671,16 @@ impl Board {
                 .on_click(cx.listener(move |b, _, w, cx| close(b, w, cx))),
             ),
         );
+        if sheet != Sheet::Limits {
+            return div().flex_shrink_0().w_full().child(
+                panel
+                    .w_full()
+                    .max_w(relative(1.))
+                    .max_h(px(370.))
+                    .p(px(10.))
+                    .bg(rgb(0xf6f8fa)),
+            );
+        }
         div()
             .absolute()
             .inset_0()

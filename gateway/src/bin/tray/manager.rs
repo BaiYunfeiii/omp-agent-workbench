@@ -35,6 +35,7 @@ pub enum Action {
     RestartGateway,
     StopGateway,
     Exit,
+    Occupied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,6 +401,16 @@ impl Manager {
         self.reap();
         match action {
             Action::Open => self.open(),
+            Action::Occupied => {
+                let gateway = self
+                    .gateway
+                    .as_mut()
+                    .ok_or_else(|| "Gateway 已停止。".to_string())?;
+                if gateway.request("occupied")? != "ok" {
+                    return Err("无法查看占用，请打开看板。".into());
+                }
+                self.open()
+            }
             Action::CloseBoard => self.close_board(),
             Action::RestartBoard => {
                 // Restarting just the UI must never implicitly restart dispatch.

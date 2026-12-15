@@ -92,9 +92,7 @@ def main(gateway, board):
                 for ch in '核对这份方案':
                     desktop.check(POST(hwnd,0x102,ord(ch),1))
                 time.sleep(.5)
-                path = capture(hwnd,"board-task")
-                rows = filled_rows(path,935,dpi,TEAL)
-                press(936, rows[-1]-81)
+                press(936, wait_for_save("board-task",935)-81)
                 choose_folder(desk,pid,other)
                 press(935, wait_for_save("board-once", 935))
                 received = test.wait_for("new ticket", lambda: next((item for item in test.snapshot()

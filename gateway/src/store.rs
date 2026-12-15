@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 pub mod board;
 pub mod handoff;
+pub mod review;
 pub mod visibility;
 
 use crate::{
@@ -197,6 +198,8 @@ pub struct Target {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub views: visibility::Views,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    occupied_hint: Option<i64>,
     pub protocol: u8,
     pub tickets: Vec<TicketView>,
     pub execution_limit: ExecutionLimit,
@@ -205,6 +208,8 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,6 +245,9 @@ pub struct TicketView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<serde_json::Value>,
+    instance: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal: Option<handoff::Controls>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -415,6 +423,7 @@ pub struct Store {
     _instance_lock: File,
     notifications_enabled: bool,
     draining: bool,
+    occupied_hint: Option<i64>,
 }
 
 impl Store {
@@ -449,7 +458,10 @@ impl Store {
         let tx = db.transaction()?;
         limits::initialize(&tx, initial_limit)?;
         tx.execute_batch(
-            "UPDATE tickets SET state='unknown', revision=revision+1,
+            "UPDATE route_rounds SET finished=unixepoch()*1000,outcome='unknown',explanation='工作台重启时分派尚未结束' WHERE finished IS NULL;
+             UPDATE deliveries SET needs_check=1 WHERE disposition IS NULL AND ticket IN (SELECT ticket_id FROM runs WHERE state='active');
+             UPDATE worker_info SET request=NULL,activity=NULL WHERE request IS NOT NULL;
+             UPDATE tickets SET state='unknown', revision=revision+1,
                 waiting='先核对上次进程，当前名额仍保留'
              WHERE state NOT IN ('stopped','delivered') AND id IN
                 (SELECT ticket_id FROM runs WHERE state='active');
@@ -468,6 +480,7 @@ impl Store {
             _instance_lock: lock,
             notifications_enabled,
             draining: false,
+            occupied_hint: None,
         };
         store.reconcile_console_jobs()?;
         Ok(store)
@@ -704,7 +717,11 @@ impl Store {
              (SELECT token FROM runs WHERE ticket_id=?1 AND state='done')",
             [ticket],
         )?;
-        if released == 0 {
+        let checked = tx.execute(
+            "UPDATE deliveries SET needs_check=0 WHERE ticket=?1 AND needs_check=1",
+            [ticket],
+        )?;
+        if released == 0 && checked == 0 {
             return Err(Failure::Conflict);
         }
         tx.execute(
@@ -732,7 +749,7 @@ impl Store {
             params![decision.ticket_id, decision.session_id, decision.instance_id, now()-LEASE_SECONDS],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?.ok_or(Failure::Conflict)?;
-        if state == "stopped" {
+        if state == "stopped" || state == "delivered" {
             return Err(Failure::Conflict);
         }
         let prior: Option<String> = tx.query_row(
@@ -1394,6 +1411,11 @@ impl Store {
                 if !resolve_observation(&tx, report)? {
                     return Ok(());
                 }
+                tx.execute("UPDATE tickets SET state='delivered', waiting=NULL WHERE id=?1 AND state='review'
+                      AND waiting='独立验证已通过，仍有本人待答'
+                      AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND pending)
+                      AND (SELECT json_extract(assessment,'$.status')='verified' AND basis=current_basis
+                         FROM ticket_verifications WHERE ticket_id=?1 ORDER BY id DESC LIMIT 1)",[&report.ticket_id])?;
             }
             "running" | "waiting" => {
                 let summary = report.summary.as_deref().ok_or(Failure::Invalid)?;
@@ -1408,6 +1430,17 @@ impl Store {
                 )?;
             }
             "deliver" => {
+                // A manual binding must not submit on behalf of a running
+                // managed process. Only its own lease can authorize that exit.
+                if worker.is_none()
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1 AND state<>'done')",
+                        [&report.ticket_id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    return Err(Failure::Conflict);
+                }
                 let summary = report.summary.as_deref().ok_or(Failure::Invalid)?;
                 if worker.is_some()
                     && tx.query_row(
@@ -1441,6 +1474,12 @@ impl Store {
                     "UPDATE tickets SET state='delivered', execution=?2, waiting=NULL WHERE id=?1",
                     params![report.ticket_id, summary],
                 )?;
+                if let Some(run) = worker {
+                    tx.execute(
+                        "UPDATE worker_info SET request='defer',submitted=1,instance=?2 WHERE run=?1 AND (instance=?2 OR instance IS NULL)",
+                        params![run, report.instance_id],
+                    )?;
+                }
             }
             _ => return Err(Failure::Invalid),
         }
@@ -1632,6 +1671,12 @@ impl Store {
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 linked.push(SessionView {
+                    instance: entry.get(6)?,
+                    tools: review::worker(
+                        &self.db,
+                        entry.get::<_, Option<String>>(3)?.as_deref(),
+                        &entry.get::<_, String>(6)?,
+                    )?,
                     terminal: handoff::controls(
                         &self.db,
                         entry.get::<_, Option<String>>(3)?.as_deref(),
@@ -1658,6 +1703,7 @@ impl Store {
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
             cards.push(TicketView {
+                delivery: review::submission(&self.db, &ticket)?,
                 error_summary: row.get(16)?,
                 current_error: row.get::<_, Option<bool>>(17)?.filter(|current| *current),
                 saved: handoff::saved(&self.db, &ticket)?,
@@ -1690,6 +1736,9 @@ impl Store {
             });
         }
         Ok(Snapshot {
+            occupied_hint: self
+                .occupied_hint
+                .filter(|v| reminders::now_ms() - *v < 30000),
             views,
             protocol: 2,
             tickets: cards,
@@ -1886,7 +1935,6 @@ impl Store {
              yielding_run=CASE WHEN ?4 THEN NULL ELSE yielding_run END WHERE id=?1",
             params![ticket_id, state, waiting, role == Role::Worker],
         )?;
-        tx.commit()?;
         let references = event
             .map(|v| {
                 serde_json::from_str::<Inbox>(&v)
@@ -1894,7 +1942,7 @@ impl Store {
                     .references
             })
             .unwrap_or_default();
-        Ok(Some(Run {
+        let run = Run {
             board,
             token,
             ticket_id,
@@ -1911,7 +1959,15 @@ impl Store {
             continuation,
             child_id: None,
             children,
-        }))
+        };
+        if role == Role::Router {
+            review::start_router(&tx, &run, launch)?;
+        }
+        if role == Role::Worker {
+            launch.remember_worker(&tx, &run.token, scope, run.project.as_ref())?;
+        }
+        tx.commit()?;
+        Ok(Some(run))
     }
 
     #[cfg(windows)]
@@ -1956,13 +2012,24 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub fn show_occupied(&mut self) {
+        self.occupied_hint = Some(reminders::now_ms())
+    }
+
+    pub fn worker_started(&self, token: &str) {
+        let _ = self
+            .db
+            .execute("UPDATE worker_info SET launched=1 WHERE run=?1", [token]);
+    }
+
     pub fn stopped(&self, run: &Run) -> Result<bool> {
         if self.draining {
             return Ok(true);
         }
         Ok(self.db.query_row(
-            "SELECT state='stopped' FROM tickets WHERE id=?1",
-            [&run.ticket_id],
+            "SELECT state='stopped' OR EXISTS(SELECT 1 FROM worker_info WHERE run=?2 AND request='interrupt') FROM tickets WHERE id=?1",
+            params![run.ticket_id,run.token],
             |row| row.get(0),
         )?)
     }
@@ -1981,7 +2048,17 @@ impl Store {
             attempt.unconfirmed()
         }
         let tx = self.db.transaction()?;
+        let outcome = match &result {
+            Completion::Dispatch(_) => ("dispatch", None),
+            Completion::Implement(_) => ("implement", None),
+            Completion::Research(_) => ("research", None),
+            Completion::Clarify(reason) => ("clarify", Some(reason.clone())),
+            _ => ("failed", Some(attempt.summary().to_owned())),
+        };
         Self::finish_run(&tx, run, result, proof, attempt)?;
+        if run.role == Role::Router {
+            review::finish_router(&tx, run, attempt, outcome.0, outcome.1.as_deref())?;
+        }
         // A rejected diagnostic row must not leave a completed process active.
         if attempt.settle(&tx).is_err() {
             attempt.store_error();
@@ -2043,6 +2120,28 @@ impl Store {
 
                 return Ok(());
             }
+        }
+        if run.role == Role::Worker
+            && tx.query_row(
+                "SELECT state='delivered' FROM tickets WHERE id=?1",
+                [&run.ticket_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            if matches!(result, Completion::Exited) && !attempt.was_stopped() {
+                resources::release_confirmed(tx, &run.token, &run.effects)?;
+            } else {
+                resources::mark_uncertain(tx, &run.token)?;
+                tx.execute(
+                    "UPDATE deliveries SET needs_check=1 WHERE ticket=?1 AND disposition IS NULL",
+                    [&run.ticket_id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE worker_info SET request=NULL WHERE run=?1",
+                [&run.token],
+            )?;
+            return Ok(());
         }
         if matches!(result, Completion::NotStarted) {
             resources::release_confirmed(tx, &run.token, &run.effects)?;
@@ -2333,6 +2432,7 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
                 "INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,'child','active',?3)",
                 params![token,child.ticket_id,console_job],
             )?;
+            launch.remember_worker(db, &token, scope, project)?;
             resources::transfer_yielded(db, &transferable, &token, &effects)?;
             if !resources::try_claim(db, &token, &effects)? {
                 return Err(Failure::Conflict);
@@ -2451,11 +2551,16 @@ fn mark_yield_uncertain(db: &Connection, ticket: &str) -> rusqlite::Result<()> {
 
 fn latest_continuation(db: &Connection, ticket: &str) -> rusqlite::Result<Option<String>> {
     db.query_row(
-        "SELECT text FROM ticket_continuations WHERE ticket_id=?1 ORDER BY rowid DESC LIMIT 1",
+        "SELECT group_concat(text,char(10)) FROM (
+          SELECT text,rev FROM (
+            SELECT text,ticket_revision AS rev FROM ticket_continuations WHERE ticket_id=?1 ORDER BY rowid DESC LIMIT 1)
+          UNION ALL SELECT feedback,feedback_revision FROM deliveries WHERE id=(
+              SELECT max(id) FROM deliveries WHERE ticket=?1 AND disposition='revise')
+              AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1)
+          ORDER BY rev)",
         [ticket],
         |row| row.get(0),
     )
-    .optional()
 }
 
 fn effective_decisions(db: &Connection, ticket: &str) -> rusqlite::Result<Vec<Decision>> {
@@ -2529,10 +2634,18 @@ fn finish_verification(
         resources::mark_uncertain(db, &run.token)?;
         resources::mark_unverified_work(db, &run.ticket_id, &run.token)?;
     }
+    let summary = if matches!(assessment, Assessment::Verified) {
+        Some(format!(
+            "独立验证通过，共 {} 项。请核对实施结果和下方验证依据。",
+            report.cases.len()
+        ))
+    } else {
+        None
+    };
     db.execute(
-        "UPDATE tickets SET state=?2, waiting=?3, revision=revision+1
+        "UPDATE tickets SET state=?2, waiting=?3,execution=COALESCE(?4,execution), revision=revision+1
          WHERE id=?1 AND state NOT IN ('stopped','delivered')",
-        params![run.ticket_id, state, waiting],
+        params![run.ticket_id, state, waiting,summary],
     )?;
     Ok(())
 }

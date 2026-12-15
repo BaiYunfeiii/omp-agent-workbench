@@ -130,7 +130,69 @@ impl ActivationOutcome {
     }
 }
 
+pub fn allowed_actions(scope: Scope) -> serde_json::Value {
+    match scope {
+        Scope::Agent => json!(["dispatch", "clarify", "implement"]),
+        Scope::Implement => json!(["research", "implement", "clarify"]),
+        _ => json!(["research", "clarify"]),
+    }
+}
 impl Launch {
+    pub fn native_router(&self) -> bool {
+        self.omp_router.is_some()
+    }
+    pub fn worker_settings(
+        &self,
+        scope: Scope,
+        project: Option<&Project>,
+    ) -> (&'static str, bool, &'static str) {
+        let (source, args) = match scope {
+            Scope::Agent if self.board_worker.is_some() => {
+                ("boardWorker", self.board_worker.as_deref())
+            }
+            Scope::Agent => ("fallback", self.worker.as_deref()),
+            Scope::Implement => ("developmentWorker", self.development_args(project)),
+            _ => ("worker", self.worker.as_deref()),
+        };
+        let args = args.unwrap_or_default();
+        let limit = args
+            .iter()
+            .any(|v| matches!(v.as_str(), "--tools" | "--no-tools") || v.starts_with("--tools="));
+        let approval =
+            if scope == Scope::Agent && self.has_board_worker() && !self.board_inherit_approval {
+                "always-ask"
+            } else if args.iter().any(|v| {
+                matches!(
+                    v.as_str(),
+                    "--yolo" | "--auto-approve" | "--approval-mode=yolo"
+                )
+            }) || args
+                .windows(2)
+                .any(|v| v[0] == "--approval-mode" && v[1] == "yolo")
+            {
+                "auto-approve"
+            } else if args.iter().any(|v| v.starts_with("--approval-mode")) {
+                "configured"
+            } else {
+                "inherit"
+            };
+        (source, limit, approval)
+    }
+    pub fn remember_worker(
+        &self,
+        db: &rusqlite::Connection,
+        token: &str,
+        scope: Scope,
+        project: Option<&Project>,
+    ) -> rusqlite::Result<()> {
+        let (src, limit, approval) = self.worker_settings(scope, project);
+        db.execute(
+            "INSERT INTO worker_info(run,source,limited,approval,config_key) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![token, src, limit, approval, self.config_key],
+        )?;
+        Ok(())
+    }
+
     pub fn read(path: PathBuf) -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let bytes = std::fs::read(path)?;
         let mut launch: Self = serde_json::from_slice(&bytes)?;
@@ -565,6 +627,9 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
         queue_error = next.is_err();
         match next {
             Ok(Some((run, child, trace))) => {
+                if child.is_ok() && matches!(run.role, Role::Worker | Role::Child) {
+                    app.db().worker_started(&run.token);
+                }
                 tokio::spawn(execute(
                     app.clone(),
                     launch.development_args(run.project.as_ref()).is_some(),
@@ -839,13 +904,7 @@ async fn route(
     // so the supervised child is the actual model process, even on stop or timeout.
     let (payload, limit) = if native {
         input.as_object_mut().unwrap().remove("ticketId");
-        input["allowed"] = if run.scope == Scope::Agent {
-            json!(["dispatch", "clarify", "implement"])
-        } else if run.scope == Scope::Implement {
-            json!(["research", "implement", "clarify"])
-        } else {
-            json!(["research", "clarify"])
-        };
+        input["allowed"] = allowed_actions(run.scope);
         let mut prompt = format!(
             "按照当前 OMP Harness，在委托和配置范围内为这张工作台工单选择下一步。\n\
              只输出 JSON 对象，action 从给定选项中选一个，reason 写明依据。\n\
@@ -868,6 +927,15 @@ async fn route(
                 && proposal.reason.len() <= 4096
                 && (!native || proposal.reason.encode_utf16().count() <= 1000) =>
         {
+            trace.proposal = Some((
+                match &proposal.action {
+                    Action::Dispatch => "dispatch",
+                    Action::Research => "research",
+                    Action::Clarify => "clarify",
+                    Action::Implement => "implement",
+                },
+                proposal.reason.clone(),
+            ));
             match proposal.action {
                 Action::Dispatch | Action::Research if run.scope == Scope::Agent => {
                     Completion::Dispatch(proposal.reason)
@@ -882,7 +950,13 @@ async fn route(
                     }) {
                         Completion::Implement(proposal.reason)
                     } else {
-                        Completion::Clarify("需要实施和独立验证能力，当前看板未配置".into())
+                        Completion::Clarify(
+                            if app.launch.as_ref().is_some_and(Launch::has_board_worker) {
+                                "当前项目未配置独立验证程序".into()
+                            } else {
+                                "缺少看板主 Worker 配置".into()
+                            },
+                        )
                     }
                 }
                 Action::Research => Completion::Research(proposal.reason),

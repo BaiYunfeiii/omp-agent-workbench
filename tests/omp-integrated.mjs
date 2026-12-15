@@ -28,7 +28,9 @@ function eventFile(name,data={}) {
   writeFileSync(out+".tmp",JSON.stringify(data));
   renameSync(out+".tmp",out);
 }
-const boardSubmit = lifecycle || boardApproval || process.argv.includes("--board-submit");
+const boardDelivery = process.argv.includes("--board-delivery");
+const legacyTools = process.argv.includes('--board-legacy-tools');
+const boardSubmit = legacyTools || boardDelivery || lifecycle || boardApproval || process.argv.includes("--board-submit");
 const nativeBoard = boardSubmit && Boolean(unpacked);
 assert.ok(!(lifecycle || boardApproval) || unpacked, "Use --package for the native board approval check");
 const dispatchOwner = process.argv.includes("--dispatch-owner");
@@ -125,6 +127,9 @@ await withTerminals(import.meta.path, root => {
       modelEvidence.push({ idle:true });
       return completion({content:"Waiting for the owner to choose the report format."},"stop");
     }
+    if (boardDelivery && last.role === "tool" && last.tool_call_id === "board-probe-workbench_report") {
+      return completion({content:"Synthetic result ready."},"stop");
+    }
     if (nativeBoard && last.role === "tool" && last.tool_call_id?.startsWith("board-probe-")) {
       const index = toolProbe.findIndex(([name]) => last.tool_call_id === "board-probe-" + name);
       assert.ok(index >= 0, "Unexpected tool result " + last.tool_call_id);
@@ -154,6 +159,8 @@ await withTerminals(import.meta.path, root => {
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
       modelEvidence.push({ worker: true, ...(boardSubmit ? {history:context.includes("previous-owner-conversation"), names,
         restricted:content.includes("Only research tools are authorized")} : {}) });
+      if (legacyTools) return callTool("ask", {html:form});
+      if (boardDelivery) return callTool("workbench_report", {kind:"deliver",summary:"Synthetic result ready"});
       if (lifecycle) return callTool("workbench_report", { kind:"discussion",summary:"Choose the report format" });
       if (nativeBoard) {
         if (boardApproval) return callTool("write", {path:"must-not-write.txt", content:"fixture"});
@@ -245,6 +252,11 @@ await withTerminals(import.meta.path, root => {
     assert.equal(generated.boardInheritApproval, true);
     assert.deepEqual(generated.worker, [...generated.ompRouter, "--tools", "ask,workbench_report", "--extension", extension]);
     assert.equal(Bun.spawnSync([binary, "configure", launch, cwd]).success, false);
+    if (legacyTools) {
+      delete generated.boardWorker;
+      delete generated.boardInheritApproval;
+      writeFileSync(launch, JSON.stringify(generated));
+    }
   } else writeFileSync(launch, JSON.stringify({
     cwd, ompRouter: [process.execPath, cli, "--model", "fixture/unused"],
     worker: [process.execPath, "--preload", join(root, "offline.ts"), cli, "--model", "fixture/unused",
@@ -291,6 +303,22 @@ await withTerminals(import.meta.path, root => {
       assert.equal(saved.status, 200);
       const input = { instance: settings.instance, revision: saved.body.revision, config: settings.config,
         text: "board-new-unique", oneTime:false, cwd:child, eventId:"new-on-board" };
+      if (boardDelivery) {
+        first=(await receive("/v2/board/submit",input)).body.ticketId;
+        const read=async()=> (await snapshot()).tickets.find(x=>x.id===first);
+        const t=await until(async()=>{const t=await read();return t.state==="delivered" && t.card.running===0 && t},read,160);
+        assert.equal(t.delivery.decision,null);
+        assert.equal(t.resourceClaims.length,0);
+        assert.deepEqual(t.sessions[0].tools.tools,["read","glob","grep","bash"]);
+        assert.equal(t.sessions[0].tools.source,"boardWorker");
+        assert.ok(t.card.blocked);
+        const action={ticketId:first,revision:t.revision,delivery:t.delivery.id,action:"accept",eventId:"approval-1"};
+        const ok=await receive("/v2/board/review",action);
+        assert.equal(ok.status,200);
+        assert.equal((await read()).delivery.decision,"accept");
+        console.log("PASS native delivery auto-exit, four tools sampled and owner acceptance");
+        first=undefined;return;
+      }
       if (lifecycle) {
         const post = (op,body) => receive("/v2/board/"+op,body);
         const accepted = await post("submit",input);
@@ -440,6 +468,15 @@ await withTerminals(import.meta.path, root => {
         const worker = modelEvidence.filter(e=>e.worker).at(-1);
         assert.equal(worker.history,resume);
         if (nativeBoard) {
+          const observed=card.sessions[0].tools;
+          assert.equal(observed.source,legacyTools ? "fallback" : "boardWorker");
+          assert.equal(observed.limited,legacyTools);
+          assert.deepEqual(observed.tools,toolProbe.map(([name])=>name).filter(name=>worker.names.includes(name)));
+        }
+        if (legacyTools) {
+          assert.equal(worker.restricted,true);
+          assert.deepEqual(card.sessions[0].tools.tools,[]);
+        } else if (nativeBoard) {
           assert.equal(worker.restricted, false);
           const manual = modelEvidence.find(e => e.original).names;
           for (const [name] of toolProbe) assert.ok(manual.includes(name), name);
@@ -452,7 +489,7 @@ await withTerminals(import.meta.path, root => {
         }
         await receive("/v2/tickets/"+first+"/stop",{});
         await until(async () => (await snapshot()).executionLimit.occupied===0,snapshot);
-        if (nativeBoard) {
+        if (nativeBoard && !legacyTools) {
           const stopped = (await snapshot()).tickets.find(t=>t.id===first);
           assert.ok(stopped.resourceClaims.some(c=>c.uncertain));
           assert.equal(await Bun.file(join(child, "sample.txt")).text(), "sample-evidence\n");
@@ -468,7 +505,8 @@ await withTerminals(import.meta.path, root => {
       await run({...input,eventId:"resume-on-board",text:"board-resume-unique",session},true);
       assert.equal(modelEvidence.filter(e=>e.worker).length,2);
       assert.equal(modelEvidence.filter(e=>e.router).length,2);
-      if (nativeBoard) console.log("PASS native tools in new and resumed OMP sessions,",
+      if (legacyTools) console.log("PASS old tool list identified for fresh and resumed sessions");
+      else if (nativeBoard) console.log("PASS native tools in new and resumed OMP sessions,",
         boardApproval ? "local approval blocked write" : "local auto-approval, read/glob/grep/bash results");
       console.log("PASS board autoResume isolation, ACP/lease, directory, same-card resume and retry");
       return;

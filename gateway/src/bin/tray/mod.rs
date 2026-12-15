@@ -329,7 +329,7 @@ impl Menu {
             add("重启 Gateway", Some(Action::RestartGateway), idle)?;
             add("停止 Gateway", Some(Action::StopGateway), idle)?;
             if !idle {
-                add("请先在看板核对受管占用", None, false)?;
+                add("查看占用任务", Some(Action::Occupied), true)?;
             }
         } else {
             add(
@@ -372,6 +372,7 @@ impl Menu {
             Action::StopGateway,
             Action::RestartGateway,
             Action::Exit,
+            Action::Occupied,
         ]
         .into_iter()
         .find(|a| *a as i32 == id)

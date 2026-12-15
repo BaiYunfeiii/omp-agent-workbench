@@ -17,7 +17,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 
-use crate::store::{board, handoff, visibility};
+use crate::store::{board, handoff, review, visibility};
 use crate::{
     deployment_events::{DeploymentEvent, DeploymentReceipt},
     launch::Launch,
@@ -142,6 +142,9 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/owner/receipts/{id}", get(owner_receipt))
         .route("/v2/snapshot", get(snapshot))
         .route("/v2/board/history", post(history))
+        .route("/v2/board/review", post(review_action))
+        .route("/v2/tickets/{id}/inspection", get(inspect_task))
+        .route("/v2/session/capabilities", post(sample_tools))
         .route("/v2/board/terminal", post(terminal))
         .route("/v2/board/save-session", post(save_session))
         .route("/v2/board/reply", post(reply_saved))
@@ -582,6 +585,61 @@ async fn history(
 ) -> Result<Json<Snapshot>> {
     app.control(&headers)?;
     Ok(Json(app.db().snapshot(page, app.launch.as_ref())?))
+}
+
+async fn inspect_task(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    app.control(&headers)?;
+    if !key(&id) {
+        return Err(Failure::Invalid);
+    }
+    Ok(Json(app.db().inspect_task(&id, app.launch.as_ref())?))
+}
+
+async fn sample_tools(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(sample): Json<review::Sample>,
+) -> Result<Json<serde_json::Value>> {
+    let worker = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
+    Ok(Json(app.db().sample(&sample, worker)?))
+}
+
+async fn review_action(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<review::Request>,
+) -> Result<Json<serde_json::Value>> {
+    app.control(&headers)?;
+    if !key(&req.ticket_id)
+        || !key(&req.event_id)
+        || req.text.as_deref().is_some_and(|s| !acceptable(s, 4000))
+        || req.instance.as_deref().is_some_and(|s| !key(s))
+        || req.config.as_deref().is_some_and(|s| !key(s))
+    {
+        return Err(Failure::Invalid);
+    }
+    if req.action == "recheck" {
+        let confirmed = app.db().recheck(&req.ticket_id)?;
+        return Ok(Json(json!({"cleared":confirmed})));
+    }
+    let wait = app.db().review(&req, app.launch.as_ref(), false)?;
+    if wait {
+        // Only this live HTTP request can finalize a combined decision.
+        // A duplicate or late process exit must not revive authorization.
+        for _ in 0..45 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if app.db().settled_for_review(&req)? {
+                app.db().review(&req, app.launch.as_ref(), true)?;
+                return Ok(Json(json!({"ok":true})));
+            }
+        }
+        return Err(Failure::Conflict);
+    }
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn diagnostics(

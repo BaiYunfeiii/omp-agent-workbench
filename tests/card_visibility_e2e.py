@@ -32,12 +32,19 @@ class CardLifecycle(BoardTasks):
             ),
         )
 
+    def approve(self, tid):
+        t = self.ticket(tid)
+        self.ok(self.post("review", {"ticketId": tid, "eventId": str(uuid4()),
+                     "action": "accept", "revision": t["revision"], "delivery": t["delivery"]["id"]}))
+
     def test_archive_trash_restore_guard_and_duplicate(self):
         self.start_gateway()
         manual = self.bind()
         ticket = manual["ticketId"]
         self.assertEqual(self.move(ticket, "archive").status, 409)
         self.ok(self.report(manual, "deliver", summary="Synthetic delivery"))
+        self.assertEqual(self.move(ticket, "archive").status, 409)
+        self.approve(ticket)
         before = self.ticket(ticket)
         data = {"eventId": "first-move", "action": "archive", "revision": before["revision"]}
         self.assertEqual(self.invoke(ticket, "visibility", data, self.source).status, 403)
@@ -208,6 +215,8 @@ class CardLifecycle(BoardTasks):
             )
         )
         self.assertEqual(self.ticket(ticket)["state"], "delivered")
+        self.assertEqual(self.move(ticket, "archive").status, 409)
+        self.approve(ticket)
         self.ok(self.move(ticket, "archive"))
 
     def test_pagination_exact_id_and_query(self):
@@ -237,7 +246,7 @@ class CardLifecycle(BoardTasks):
         self.kill_gateway()
         self.assertEqual(self.migration_history()[-1][0], 14)
         self.start_gateway()
-        self.assertEqual(self.migration_history()[-1][0], 17)
+        self.assertEqual(self.migration_history()[-1][0], 18)
         self.assertEqual(self.ok(self.post("submit", data)), receipt)
         self.assertEqual(self.options(), cfg)
         self.assertTrue(self.ticket(ticket)["card"]["firstStart"])

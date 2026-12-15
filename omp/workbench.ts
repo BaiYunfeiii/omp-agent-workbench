@@ -154,6 +154,53 @@ export default function workbench(pi: ExtensionAPI) {
   let mailbox: ReturnType<typeof Bun.serve> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let handedOff: Binding | undefined;
+  let submitted: Binding | undefined;
+  let closing: Binding | undefined;
+  let polling = false;
+  let exitPoll: ReturnType<typeof setInterval> | undefined;
+
+  function activity(binding: Binding) {
+    const ctx = binding.context;
+    if (binding.native.size > 0 || ctx.getPendingPlanReview()) return "approval";
+    if (runningTools.size) return "tool";
+    const jobs = ctx.getAsyncJobSnapshot();
+    if (jobs?.running.length || jobs?.delivery.delivering || jobs?.delivery.queued ||
+        jobs?.delivery.pendingJobIds.length) return "job";
+    if (ctx.ui.getEditorText()) return "draft";
+    if (ctx.hasPendingMessages() || expectedAnswer || saving) return "pending";
+    return ctx.isIdle() ? "idle" : "busy";
+  }
+
+  function watchExit(binding: Binding) {
+    submitted = binding;
+    clearInterval(exitPoll);
+    exitPoll = setInterval(() => void reportTools(binding), 1200);
+  }
+
+  async function reportTools(binding: Binding) {
+    if (!managed || polling || closing || getBinding(binding.context) !== binding) return;
+    polling = true;
+    try {
+      const active = new Set(pi.getActiveTools());
+      const tools = ["read", "glob", "grep", "bash"].filter(name => active.has(name));
+      const state = activity(binding);
+      const response = await post("capabilities", { ...sessionRef(binding), tools, activity: state });
+      const result = await response.json();
+      // Recover a committed delivery even when the original reply was lost.
+      if (result.submitted === true && !childId && submitted !== binding &&
+          getBinding(binding.context) === binding) watchExit(binding);
+      // A stale observation can never close a different or newly busy session.
+      if (result.exit === true && state === "idle" && submitted === binding && !childId &&
+          getBinding(binding.context) === binding && activity(binding) === "idle") {
+        closing = binding;
+        binding.context.shutdown();
+      }
+    } catch {
+      // Older Gateways and temporary disconnects cannot authorize exit.
+    } finally {
+      polling = false;
+    }
+  }
 
   function getOrigin() {
     if (!configuredUrl || !token) throw new Error("未配置本机工作台地址和凭据");
@@ -359,7 +406,11 @@ export default function workbench(pi: ExtensionAPI) {
     if (managed) tools.push(childToolName);
     // OMP rebuilds its tool list asynchronously. Wait before sending the first task.
     await pi.setActiveTools([...new Set(tools)]);
-    heartbeat = setInterval(() => syncNative(binding, true), 5000);
+    await reportTools(binding);
+    heartbeat = setInterval(() => {
+      syncNative(binding, true);
+      if (!submitted) void reportTools(binding);
+    }, 5000);
     return binding;
   }
 
@@ -368,6 +419,9 @@ export default function workbench(pi: ExtensionAPI) {
     if (!binding) return;
     current = undefined;
     clearInterval(heartbeat);
+    clearInterval(exitPoll);
+    submitted = undefined;
+    closing = undefined;
     clearNative(binding);
     binding.questions.clear();
     try {
@@ -568,6 +622,10 @@ export default function workbench(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: `已登记问题 ${question.questionId}（版本 ${question.version}）` }] };
       }
       await report(binding, kind, { summary });
+      if (kind === "deliver" && managed && !childId && getBinding(ctx) === binding) {
+        watchExit(binding);
+        return { content: [{ type: "text", text: "成果已提交，等待本人验收。请结束本轮，不再执行其他操作。" }] };
+      }
       return { content: [{ type: "text", text: "已同步工作台" }] };
     },
   });
@@ -789,6 +847,10 @@ export default function workbench(pi: ExtensionAPI) {
   });
   pi.on("agent_end", (_event, ctx) => {
     if (handedOff && getBinding(ctx) === handedOff) ctx.shutdown();
+    if (submitted && getBinding(ctx) === submitted) {
+      const item = submitted;
+      setTimeout(() => void reportTools(item), 250);
+    }
   });
   pi.on("session_shutdown", async () => {
     await deactivate();

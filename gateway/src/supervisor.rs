@@ -34,6 +34,10 @@ pub async fn shutdown(supervised: bool, app: Arc<App>) {
         let mut out = io::stdout();
         for command in io::stdin().lock().lines().map_while(Result::ok) {
             let reply = match command.as_str() {
+                "occupied" => {
+                    server.db().show_occupied();
+                    "ok".into()
+                }
                 "status" => match server.db().execution_limit() {
                     Ok(l) => format!("status {} {} {}", l.occupied, l.limit, l.uncertain),
                     Err(_) => "error".into(),

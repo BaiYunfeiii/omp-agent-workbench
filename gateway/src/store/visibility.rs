@@ -95,7 +95,12 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
     let running = r.get::<_, u32>(5)?;
     let unknown = r.get::<_, u32>(6)?;
     let claims = r.get::<_, bool>(7)?;
-    let uncertain = r.get::<_, bool>(8)?;
+    let needs_review: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE ticket=?1 AND needs_check=1)",
+        [ticket],
+        |r| r.get(0),
+    )?;
+    let uncertain = r.get::<_, bool>(8)? || needs_review;
     let children = r.get::<_, bool>(9)?;
     let pending = r.get::<_, bool>(10)?;
     let location: String = r.get(0)?;
@@ -113,7 +118,7 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
         Some("请先确认进程是否已退出。")
     } else if running > 0 {
         Some("请先结束运行中的任务。")
-    } else if claims {
+    } else if claims || needs_review {
         Some("请先检查资源占用。")
     } else if children {
         Some("还有子任务未结束。")
@@ -122,7 +127,12 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
     } else if pending {
         Some("请先回复，或停止任务。")
     } else if state == "delivered" {
-        None
+        let approved:bool=db.query_row("SELECT COALESCE((SELECT disposition='accept' FROM deliveries WHERE ticket=?1 ORDER BY id DESC LIMIT 1),0)",[ticket],|r|r.get(0))?;
+        if approved {
+            None
+        } else {
+            Some("请先验收或终止任务。")
+        }
     } else {
         Some("任务结束后才能归档或删除。")
     };

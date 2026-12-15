@@ -888,7 +888,13 @@ impl Board {
                     )
                     .child(text("新任务使用此目录，已有会话沿用原目录。", 13., MUTED))
                     .child(text(
-                        if pref.sessions {
+                        if pref
+                            .worker
+                            .as_ref()
+                            .is_some_and(|w| w.0 == "fallback" || w.1)
+                        {
+                            "主 Worker 使用旧配置或工具清单，读取和命令工具可能不可用。"
+                        } else if pref.sessions {
                             "OMP 已配置，任务会自动开始。"
                         } else if pref.dispatch {
                             "自动执行已开启，暂不能选择已有会话。"

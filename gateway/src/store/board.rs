@@ -7,6 +7,8 @@ use std::{fs, path::PathBuf};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<(&'static str, bool, &'static str)>,
     pub instance: String,
     pub revision: i64,
     pub cwd: Option<String>,
@@ -251,6 +253,7 @@ impl Store {
             [],
             |row| {
                 Ok(Settings {
+                    worker: launch.map(|l| l.worker_settings(super::Scope::Agent, None)),
                     instance: row.get(0)?,
                     revision: row.get(1)?,
                     cwd: row

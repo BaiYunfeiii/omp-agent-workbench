@@ -1,6 +1,6 @@
 # UX 复核 · 卡住时能做什么
 
-2026-12-15 · B089 · 正式版 v0.1.5 与第一版交互稿 `805cf5c` 的操作走查。用户已确认所有任务须本人验收。下列整改仍是提案。
+2026-12-15 · B089 · 正式版 v0.1.5 与第一版交互稿 `805cf5c` 的操作走查。用户已确认所有任务须本人验收。下文记录设计阶段的评审。实际落地范围见 [V18 本地预览](../../releases/owner-review.md)。
 
 **[从看板试用](interaction.html#board)** · [只结束会话](interaction.html#exit) · [还有后台操作](interaction.html#busy) · [看板截图](board.png) · [交付后详情](exit.png)
 

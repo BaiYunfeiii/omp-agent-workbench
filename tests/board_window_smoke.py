@@ -52,7 +52,7 @@ def point(x, y, dpi):
 
 def capture(hwnd, name):
     path = CAPTURES / (name + ".png")
-    result = desktop.screenshot(hwnd, path)
+    result = desktop.screenshot(hwnd, path, sparse=True)
     if result != "saved":
         raise RuntimeError(f"Cannot verify rendered pixels for {name}: {result}")
     print(f"Captured {name}", flush=True)
@@ -63,7 +63,7 @@ def detail_edges(hwnd, dpi):
     # The card is vertically centered and changes height with its content.
     with Image.open(capture(hwnd,"dialog-edges")) as im:
         rgb=im.convert("RGB")
-        x=round(284*dpi/96)
+        x=round(664*dpi/96)
         ys=[y*96/dpi for y in range(rgb.height) if rgb.getpixel((x,y))==(255,255,255)]
     assert len(ys)>100
     return min(ys), max(ys)
@@ -143,11 +143,11 @@ def run_window_test(test, executable):
             click(hwnd, 120, 174, dpi)
             time.sleep(0.5)
             details = capture(hwnd, "details")
-            opening = filled_rows(details, 1030, dpi, TEAL)
+            opening = filled_rows(details, 1306, dpi, TEAL)
             assert len(opening) == 3, opening
             # Two rapid clicks target the third pending question, in Session B.
-            click(hwnd, 1030, opening[-1], dpi)
-            click(hwnd, 1030, opening[-1], dpi)
+            click(hwnd, 1306, opening[-1], dpi)
+            click(hwnd, 1306, opening[-1], dpi)
             activation = test.wait_for("Session B activation", lambda: test.observations("activate"))
             assert len(activation) == 1 and activation[0]["sessionId"] == second["sessionId"], activation
             assert activation[0]["activation"] == "synthetic window B"
@@ -164,18 +164,18 @@ def run_window_test(test, executable):
             capture(hwnd, "reopened")
             click(hwnd, 120, 174, dpi)
             time.sleep(0.5)
-            assert len(filled_rows(capture(hwnd, "reopened-details"), 1030, dpi, TEAL)) == 3
+            assert len(filled_rows(capture(hwnd, "reopened-details"), 1306, dpi, TEAL)) == 3
             # Stop is pinned to the bottom of the detail panel, outside its scroll region.
-            click(hwnd, 1032, detail_edges(hwnd,dpi)[1]-31, dpi)
+            click(hwnd, 1307, 736, dpi)
             desktop.check(POST(hwnd, 0x200, 0, point(950, 667, dpi)))  # Remove hover tint.
             time.sleep(0.5)
-            confirm = filled_rows(capture(hwnd, "stop-confirmation"), 1030, dpi, AMBER)
+            confirm = filled_rows(capture(hwnd, "stop-confirmation"), 1306, dpi, AMBER)
             assert len(confirm) == 1, confirm
-            click(hwnd, 1032, confirm[0], dpi)
+            click(hwnd, 1307, confirm[0], dpi)
             test.wait_for("stop accepted from GPUI", lambda: test.ticket(ticket)["state"] == "stopped")
             expected_question_counts(test, ticket, first, second)
             time.sleep(1.5)
-            assert not filled_rows(capture(hwnd, "stopped-details"), 1030, dpi, TEAL)
+            assert not filled_rows(capture(hwnd, "stopped-details"), 1306, dpi, TEAL)
             click(hwnd, 150, 350, dpi)
             time.sleep(0.5)
             capture(hwnd, "stopped-board")
@@ -198,9 +198,7 @@ def run_owner_controls(test, executable):
             dpi = geometry["dpi"]
 
             def edit_tags():
-                click(hwnd, 975, detail_edges(hwnd,dpi)[0]+31, dpi)  # Ticket actions.
-                time.sleep(0.35)
-                click(hwnd, 830, 451, dpi)
+                click(hwnd, 1167, 29, dpi)  # Direct label editor in the right pane.
                 time.sleep(0.5)
 
             def tag_top():
@@ -208,7 +206,7 @@ def run_owner_controls(test, executable):
                     rgb = image.convert("RGB")
                     scale = dpi / 96
                     return next(y / scale for y in range(rgb.height)
-                                if rgb.getpixel((round(420 * scale), y)) == (243,247,249))
+                                if rgb.getpixel((round(801 * scale), y)) == (243,247,249))
 
             def type_label(label):
                 # Feed the owned window's WM_CHAR path without operating the
@@ -220,9 +218,9 @@ def run_owner_controls(test, executable):
                 time.sleep(0.5)
 
             def save_labels(capture_name, expected):
-                rows = filled_rows(capture(hwnd, capture_name), 1030, dpi, TEAL)
+                rows = filled_rows(capture(hwnd, capture_name), 1281, dpi, TEAL)
                 assert rows, "The tag editor did not render a Save button"
-                click(hwnd, 1030, rows[0], dpi)
+                click(hwnd, 1281, rows[0], dpi)
                 test.wait_for("save exact labels", lambda: test.ticket(ticket)["tags"] == expected)
                 time.sleep(1.5)
 
@@ -241,11 +239,11 @@ def run_owner_controls(test, executable):
 
             click(hwnd, 120, 174, dpi)
             wait_for_controls(hwnd, "owner-details", dpi, enabled=3, disabled=0)
-            click(hwnd, 946, detail_edges(hwnd,dpi)[1]-31, dpi)
+            click(hwnd, 1202, 736, dpi)
             test.wait_for("pause new execution", lambda: test.ticket(ticket)["paused"])
             time.sleep(1.5)
             capture(hwnd, "owner-paused")
-            click(hwnd, 946, detail_edges(hwnd,dpi)[1]-31, dpi)
+            click(hwnd, 1202, 736, dpi)
             test.wait_for("resume original commission", lambda: not test.ticket(ticket)["paused"])
             time.sleep(1.5)
 
@@ -253,14 +251,14 @@ def run_owner_controls(test, executable):
             type_label("试用-01")
             save_labels("owner-label-draft", ["ID-001", "试用-01"])
             edit_tags()
-            click(hwnd, 380, tag_top()+49, dpi)  # Select the second draft label for renaming.
+            click(hwnd, 762, tag_top()+49, dpi)  # Select the second draft label for renaming.
             time.sleep(0.3)
             type_label("专题-02")
             save_labels("owner-label-renamed", ["ID-001", "专题-02"])
             edit_tags()
-            click(hwnd, 326, tag_top()+49, dpi)
+            click(hwnd, 710, tag_top()+49, dpi)
             time.sleep(0.3)
-            click(hwnd, 1036, tag_top()+82, dpi)  # Remove the first label from the draft.
+            click(hwnd, 1293, tag_top()+82, dpi)  # Remove the first label from the draft.
             time.sleep(0.3)
             save_labels("owner-label-removed", ["专题-02"])
             replay = test.inbox("board-delivery", test.ticket(ticket)["text"])
@@ -312,8 +310,8 @@ def wait_for_controls(hwnd, name, dpi, enabled, disabled, *, changed_from=None):
         if desktop.screenshot(hwnd, path, sparse=True) == "saved":
             # Sample the right padding. At x=1030 a Chinese glyph can split
             # the disabled Stop button into two apparent controls.
-            live = filled_rows(path, 1041, dpi, TEAL)
-            muted = filled_rows(path, 1041, dpi, DISABLED)
+            live = filled_rows(path, 1306, dpi, TEAL)
+            muted = filled_rows(path, 1306, dpi, DISABLED)
             if (len(live), len(muted)) == (enabled, disabled):
                 if changed_from:
                     # A GET reaching the server does not imply GPUI has repainted.
@@ -357,9 +355,9 @@ def run_reconnect_test(test, executable):
                 _, disabled = wait_for_controls(
                     hwnd, "incompatible", dpi, enabled=0, disabled=4, changed_from=CAPTURES / "offline.png"
                 )
-                click(hwnd, 1030, disabled[2], dpi)
-                click(hwnd, 1030, disabled[3], dpi)
-                click(hwnd, 1030, disabled[3], dpi)
+                click(hwnd, 1306, disabled[2], dpi)
+                click(hwnd, 1306, disabled[3], dpi)
+                click(hwnd, 1306, disabled[3], dpi)
                 number = len(requests)
                 desktop.wait_for(lambda: len(requests) > number, "another incompatible poll")
                 assert set(requests) == {("GET", "/v2/snapshot")}, requests
@@ -382,7 +380,7 @@ def run_reconnect_test(test, executable):
                 "activation": "synthetic window B rebound",
             }))
             enabled, _ = wait_for_controls(hwnd, "rebound-details", dpi, enabled=1, disabled=2)
-            click(hwnd, 1030, enabled[0], dpi)
+            click(hwnd, 1306, enabled[0], dpi)
             activations = test.wait_for("activation after Gateway restart", lambda: test.observations("activate"))
             assert len(activations) == 1, activations
             target = activations[0]
@@ -436,10 +434,14 @@ def click_native_question(args, folder, name, desk, native_job):
         time.sleep(2)
         click(hwnd, 120, 174, dpi)
         time.sleep(0.5)
-        buttons = filled_rows(capture(hwnd, "native-details"), 1030, dpi, TEAL)
+        # The project path is also teal. Match both margins of a filled button.
+        detail = capture(hwnd, "native-details")
+        left = filled_rows(detail, 1260, dpi, TEAL)
+        buttons = [y for y in filled_rows(detail, 1306, dpi, TEAL)
+                   if any(abs(other-y)<3 for other in left)]
         assert len(buttons) == 3, buttons
         assert not real_activations(folder), "Unexpected activation before click"
-        click(hwnd, 1030, buttons[-1], dpi)
+        click(hwnd, 1306, buttons[-1], dpi)
         observed = desktop.wait_for(lambda: real_activations(folder), "production OMP activation request")
         assert len(observed) == 1, observed
         result = observed[0]

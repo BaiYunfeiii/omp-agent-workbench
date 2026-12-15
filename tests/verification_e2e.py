@@ -193,6 +193,14 @@ class VerificationE2E(GatewayE2E):
         delivered = self.wait_for_status(ticket, "delivered")
         self.assertEqual(delivered["verification"]["assessment"]["status"], "verified")
         self.assertEqual(delivered["verification"]["basis"], basis(2))
+        self.assertIsNone(delivered["delivery"]["decision"])
+        self.assertTrue(delivered["delivery"]["verified"])
+        self.assertTrue(delivered["card"]["blocked"])
+        self.ok(request(self.url, "/v2/board/review", self.control, {
+            "ticketId": ticket, "delivery": delivered["delivery"]["id"], "action": "accept",
+            "revision": delivered["revision"], "eventId": str(uuid4()),
+        }))
+        self.assertEqual(self.ticket(ticket)["delivery"]["decision"], "accept")
         self.assertEqual([row["basis"] for row in self.observations("verifier")], [basis(1), basis(2)])
         self.assertEqual([row["attempt"] for row in self.observations("implementation")], [1, 2])
         handoffs = self.observations("handoff")

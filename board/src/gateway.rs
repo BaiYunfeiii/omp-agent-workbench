@@ -7,6 +7,8 @@ const DEFAULT_ORIGIN: &str = "http://127.0.0.1:41741";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
+    #[serde(rename = "occupiedHint")]
+    pub occupied_hint: Option<i64>,
     pub views: Option<Views>,
     protocol: u64,
     pub tickets: Vec<Ticket>,
@@ -65,7 +67,35 @@ pub struct Terminal {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Delivery {
+    pub id: i64,
+    pub submitted: Option<i64>,
+    pub summary: Option<String>,
+    pub decision: Option<String>,
+    pub feedback: Option<String>,
+    pub needs_check: bool,
+    pub blocked: Option<String>,
+    pub verified: bool,
+    pub basis: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ToolSample {
+    pub role: String,
+    pub running: bool,
+    pub source: String,
+    pub limited: bool,
+    pub approval: String,
+    pub tools: Option<Vec<String>>,
+    pub sampled: Option<i64>,
+    pub activity: Option<String>,
+    pub request: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    pub delivery: Option<Delivery>,
     #[serde(rename = "errorSummary")]
     pub error_summary: Option<String>,
     #[serde(default, rename = "currentError")]
@@ -257,7 +287,42 @@ impl Ticket {
         self.sessions.iter().flat_map(|session| &session.questions)
     }
 
+    pub fn pending_review(&self) -> bool {
+        self.state == "delivered" && self.delivery.as_ref().is_some_and(|d| d.decision.is_none())
+    }
+    pub fn reviewing_session(&self) -> Option<&Session> {
+        if !self.pending_review()
+            || !self
+                .card
+                .as_ref()
+                .is_some_and(|c| c.running == 1 && c.unknown == 0)
+        {
+            return None;
+        }
+        let mut candidates = self.sessions.iter().filter(|s| {
+            s.managed
+                && s.tools
+                    .as_ref()
+                    .is_some_and(|t| t.role == "worker" && t.running)
+        });
+        let item = candidates.next()?;
+        candidates.next().is_none().then_some(item)
+    }
     pub fn lane(&self) -> usize {
+        if self.pending_review() {
+            return 0;
+        }
+        if self.saved.as_ref().is_some_and(|p| {
+            matches!(
+                p.status.as_str(),
+                "queued" | "opening" | "delivering" | "saving"
+            )
+        }) && !matches!(
+            self.state.as_str(),
+            "review" | "failed" | "unknown" | "stopped"
+        ) {
+            return 1;
+        }
         if self
             .card
             .as_ref()
@@ -395,6 +460,31 @@ impl Ticket {
     /// The persisted waiting text can outlive the configuration that produced it.
     /// Use live state for the card and keep explanations in the detail pane.
     pub fn headline(&self, dispatch: bool) -> &str {
+        if self.pending_review() {
+            if self
+                .card
+                .as_ref()
+                .is_some_and(|c| c.unknown > 0 || c.can_reconcile)
+            {
+                return "提交后待核对";
+            }
+            if self
+                .delivery
+                .as_ref()
+                .is_some_and(|d| d.submitted.is_none())
+            {
+                return "旧版交付 · 未验收";
+            }
+            return "待验收";
+        }
+        if self.state == "delivered"
+            && self
+                .delivery
+                .as_ref()
+                .is_some_and(|d| d.decision.as_deref() == Some("accept"))
+        {
+            return "已验收";
+        }
         if self.current_error
             && self.state != "unknown"
             && let Some(summary) = self.error_summary.as_deref()
@@ -432,7 +522,7 @@ impl Ticket {
         }
         if self.is_delivered() {
             return if running {
-                "已交付，等待会话退出"
+                "成果已提交 · 会话仍在运行"
             } else {
                 "已交付"
             };
@@ -589,6 +679,9 @@ impl Ticket {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Session {
+    #[serde(default)]
+    pub instance: String,
+    pub tools: Option<ToolSample>,
     pub terminal: Option<Terminal>,
     #[serde(rename = "waitingSince")]
     pub waiting_since: Option<i64>,
@@ -611,6 +704,12 @@ pub struct Question {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    Review {
+        ticket: String,
+        revision: u64,
+        operation: &'static str,
+        body: serde_json::Value,
+    },
     Terminal {
         ticket: String,
         session: String,
@@ -664,7 +763,8 @@ pub enum Action {
 impl Action {
     pub fn ticket(&self) -> Option<&str> {
         match self {
-            Self::Terminal { ticket, .. }
+            Self::Review { ticket, .. }
+            | Self::Terminal { ticket, .. }
             | Self::Reply { ticket, .. }
             | Self::Open { ticket, .. }
             | Self::Stop { ticket, .. }
@@ -695,6 +795,24 @@ impl Action {
             return false;
         }
         match self {
+            Self::Review {
+                revision,
+                operation,
+                ..
+            } => {
+                ticket.on_board()
+                    && ticket.revision == *revision
+                    && (if *operation == "recheck" {
+                        ticket.card.as_ref().is_some_and(|c| c.unknown > 0)
+                    } else if *operation == "retry" {
+                        matches!(
+                            ticket.state.as_str(),
+                            "review" | "failed" | "clarify" | "queued"
+                        )
+                    } else {
+                        ticket.pending_review()
+                    })
+            }
             Self::Terminal {
                 session,
                 instance,
@@ -823,6 +941,7 @@ enum OpenStatus {
 
 #[derive(Debug)]
 pub enum ActionResult {
+    Unconfirmed,
     Terminal(bool),
     Saving,
     Replied,
@@ -874,6 +993,7 @@ pub struct Client {
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    pub worker: Option<(String, bool, String)>,
     pub instance: String,
     pub revision: i64,
     pub config: Option<String>,
@@ -1065,8 +1185,29 @@ impl Client {
         Ok(snapshot)
     }
 
+    pub fn inspect(&self, id: &str) -> Result<serde_json::Value, Problem> {
+        let ticket = utf8_percent_encode(id, NON_ALPHANUMERIC);
+        let mut response = self
+            .agent
+            .get(format!("{}/v2/tickets/{ticket}/inspection", self.origin))
+            .header("Authorization", &self.authorization)
+            .call()
+            .map_err(|_| Problem::Offline)?;
+        Problem::from_http(response.status().as_u16())?;
+        response
+            .body_mut()
+            .read_json()
+            .map_err(|_| Problem::Protocol)
+    }
     pub fn act(&self, action: &Action) -> Result<ActionResult, Problem> {
         match action {
+            Action::Review { body, .. } => {
+                let reply: serde_json::Value = self.post_board("review", body)?;
+                if reply["cleared"] == false {
+                    return Ok(ActionResult::Unconfirmed);
+                }
+                Ok(ActionResult::SettingsApplied)
+            }
             Action::Terminal {
                 ticket,
                 session,
@@ -1262,6 +1403,8 @@ mod tests {
             kind: "ask".into(),
         };
         let session = Session {
+            instance: String::new(),
+            tools: None,
             terminal: None,
             waiting_since: None,
             id: "s1".into(),
@@ -1281,6 +1424,7 @@ mod tests {
         let ticket = Ticket {
             saved: None,
             card: None,
+            delivery: None,
             error_summary: None,
             current_error: false,
             instruction: None,
@@ -1389,6 +1533,7 @@ mod tests {
         let ticket = Ticket {
             saved: None,
             card: None,
+            delivery: None,
             error_summary: None,
             current_error: false,
             instruction: None,
@@ -1436,6 +1581,7 @@ mod tests {
             revision: 2,
         };
         let mut snapshot = Snapshot {
+            occupied_hint: None,
             views: None,
             protocol: 2,
             tickets: vec![latest],
@@ -1456,6 +1602,7 @@ mod tests {
         let mut ticket = Ticket {
             saved: None,
             card: None,
+            delivery: None,
             error_summary: None,
             current_error: false,
             instruction: None,
@@ -1546,6 +1693,7 @@ mod tests {
         let mut ticket = Ticket {
             saved: None,
             card: None,
+            delivery: None,
             error_summary: None,
             current_error: false,
             instruction: None,

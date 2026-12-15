@@ -77,6 +77,8 @@ class TrayGateway(GatewayE2E):
         self.wait_for("active Worker", lambda: self.observations("worker"))
         second = self.ok(self.inbox("second"))["ticketId"]
         self.assertEqual(self.command("status"), "status 1 1 0")
+        self.assertEqual(self.command("occupied"), "ok")
+        self.assertGreater(self.ok(request(self.url, "/v2/snapshot", self.control))["occupiedHint"], 0)
         self.assertEqual(self.command("stop"), "busy")
         self.assertIsNone(self.process.poll())
         self.assertEqual(self.command("exit"), "stopping")
