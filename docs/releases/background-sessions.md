@@ -1,6 +1,6 @@
 # 后台终端与保存会话
 
-2026-12-15 · B082 / B083 · Windows x64 本地构建 · [升级和配置](board-tasks.md) · [设计依据](../architecture.md#d48-后台终端与文字问题交接)
+2026-12-15 · B082 / B083 · Windows x64 · v0.1.4 · [升级和配置](board-tasks.md) · [设计依据](../architecture.md#d48-后台终端与文字问题交接)
 
 ## 我现在可以关掉什么
 

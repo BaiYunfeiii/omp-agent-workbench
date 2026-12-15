@@ -1,6 +1,6 @@
 # OMP Agent 工作台 · Windows x64 · v0.1.2
 
-> **新版用户**请看[单入口启动指南](board-tasks.md)或 [v0.1.3 随包说明](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.3/docs/releases/board-tasks.md)。以下保留 v0.1.2 分步启动方式。当前本地构建的配置生成器会让看板主 Worker 继承 OMP 工具和审批，包含免审设置。若需单独运行 v0.1.3 组件，请在解压目录下的 `app` 文件夹操作，且不要同时启动托盘。
+> **新版用户**请看[单入口启动指南](board-tasks.md)或 [v0.1.3 随包说明](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.3/docs/releases/board-tasks.md)。以下保留 v0.1.2 分步启动方式。v0.1.4 的配置生成器会让看板主 Worker 继承 OMP 工具和审批，包含免审设置。若需单独运行 v0.1.3 组件，请在解压目录下的 `app` 文件夹操作，且不要同时启动托盘。
 
 ## 本机直接启动
 
