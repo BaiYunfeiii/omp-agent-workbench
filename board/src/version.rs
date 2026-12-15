@@ -35,7 +35,7 @@ impl Version {
         }
     }
 }
-fn tray() -> Option<usize> {
+pub(super) fn tray() -> Option<usize> {
     let target = std::env::var(updates::UPDATE_ENV)
         .ok()?
         .parse::<usize>()

@@ -31,7 +31,8 @@ def helper(mode, directory):
     assert request(url, "/v2/board/claim", claim, payload).status == 401
     token = receipt.body["token"]
     assert token != claim
-    record(directory, "board-profile", {"mode":mode, "args":sys.argv[4:], "restricted":receipt.body["restricted"]})
+    assert "restricted" not in receipt.body
+    record(directory, "board-profile", {"mode":mode, "args":sys.argv[4:]})
     assert request(url,"/v2/session/report",token,{**ref,"operation":"deliver","summary":"Checked."}).status == 204
     record(directory,"board-worker",{"cwd":str(Path.cwd()), "text":receipt.body["request"]})
 
@@ -41,6 +42,8 @@ class BoardTasks(GatewayE2E):
         config = super().launch_config()
         for key, action in (("router","route"),("worker","work")):
             config[key]=[sys.executable,str(Path(__file__).resolve()),"--fixture",action,str(self.directory)]
+        config["boardWorker"]=config["worker"][:]
+        config["boardInheritApproval"]=True
         return config
 
     def post(self, path, data=None, credential=None):
@@ -94,22 +97,64 @@ class BoardTasks(GatewayE2E):
     def test_board_only_inherits_approval_when_explicitly_configured(self):
         base = self.launch_config()
         board = [sys.executable, str(Path(__file__).resolve()), "--fixture", "native", str(self.directory)]
-        for index, (options, mode, args, restricted) in enumerate([
-            ({}, "work", [], True),
-            ({"boardWorker":board}, "native", ["--approval-mode", "always-ask"], False),
-            ({"boardWorker":board, "boardInheritApproval":True}, "native", [], False),
+        base.pop("boardInheritApproval")
+        for index, (options, mode, args) in enumerate([
+            ({"boardWorker":board}, "native", ["--approval-mode", "always-ask"]),
+            ({"boardWorker":board, "boardInheritApproval":True}, "native", []),
         ]):
             self.launch_config = lambda: {**base, **options}
             self.start_gateway(launch=True)
             ticket = self.ok(self.post("submit", self.submission(self.options())))["ticketId"]
             self.wait_for("board profile", lambda: self.ticket(ticket)["state"] == "delivered")
             self.assertEqual(self.observations("board-profile")[index],
-                             {"mode":mode, "args":args, "restricted":restricted})
+                             {"mode":mode, "args":args})
             self.wait_for("worker exit", lambda: not self.ticket(ticket)["resourceClaims"])
+            self.kill_gateway()
+
+    def test_missing_board_worker_only_saves_until_owner_starts_with_new_configuration(self):
+        normal = self.launch_config()
+        old = {k:v for k,v in normal.items() if k not in ("boardWorker","boardInheritApproval")}
+        self.launch_config = lambda: old
+        self.start_gateway(launch=True)
+        cfg=self.options()
+        self.assertEqual(cfg["worker"][0],"missing")
+        self.assertFalse(cfg["dispatch"])
+        self.assertFalse(cfg["sessions"])
+        self.assertIsNone(cfg["config"])
+        self.assertEqual(self.post("sessions",{}).status,404)
+        data=self.submission(cfg)
+        receipt=self.ok(self.post("submit",data))
+        ticket=receipt["ticketId"]
+        self.assertEqual(receipt["state"],"paused")
+        self.assertEqual(self.post("submit",data).body,receipt)
+        gate="/v2/tickets/"+ticket+"/execution-gate"
+        self.assertEqual(request(self.url,gate,self.control,{"paused":False,"revision":1}).status,409)
+        self.assertFalse(self.observations("board-router"))
+        self.assertFalse(self.observations("board-worker"))
+        self.kill_gateway()
+        self.launch_config = lambda: normal
+        self.start_gateway(launch=True)
+        self.assertTrue(self.ticket(ticket)["paused"])
+        self.assertEqual(self.post("submit",data).body,receipt)
+        self.assertEqual(self.post("submit",dict(data,eventId=str(uuid4()))).status,409)
+        self.ok(request(self.url,gate,self.control,{"paused":False,"revision":1}))
+        self.wait_for("explicit start",lambda:self.ticket(ticket)["state"]=="delivered")
+        self.assertEqual(len(self.observations("board-worker")),1)
+
+    def test_explicit_tools_visible_before_start(self):
+        config=self.launch_config()
+        for flag in (["--tools","read"], ["--no-tools"], ["--tools=read"]):
+            custom=config["boardWorker"]+flag
+            self.launch_config=lambda:{**config,"boardWorker":custom}
+            self.start_gateway(launch=True)
+            self.assertEqual(self.options()["worker"],["boardWorker",True,"inherit"])
+            self.assertTrue(self.options()["dispatch"])
+            self.assertFalse(self.observations("board-router"))
             self.kill_gateway()
 
     def test_approval_flag_requires_separate_board_worker(self):
         base = self.launch_config()
+        base.pop("boardWorker")
         self.launch_config = lambda: {**base, "boardInheritApproval":True}
         self.spawn_gateway(launch=True)
         self.assertNotEqual(self.process.wait(timeout=5), 0)

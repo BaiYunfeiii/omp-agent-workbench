@@ -92,7 +92,7 @@ pub fn explain(code: &str) -> &'static str {
         "effects" => "有工作目录或子任务待核对，请先在原卡检查占用。",
         "sessions" => "仍有在线会话，请先保存并正常退出原终端。",
         "queue" => "任务正在排队，请先暂停后续步骤或等任务结束。",
-        _ => "无法确认工作台空闲，安装已取消。",
+        _ => "无法确认工作台空闲，操作已取消。",
     }
 }
 pub fn check_current(root: &Path, version: &str) -> Result<Manifest> {
@@ -108,8 +108,8 @@ pub fn check_current(root: &Path, version: &str) -> Result<Manifest> {
     m.verify(root)?;
     Ok(m)
 }
-fn config_path(root: &Path) -> Result<Option<PathBuf>> {
-    let Some(path) = env::var_os("OMP_WORKBENCH_LAUNCH").map(PathBuf::from) else {
+fn config_path(root: &Path, selected: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(path) = selected.map(Path::to_owned) else {
         return Ok(None);
     };
     ensure(path.is_absolute(), "请用绝对路径指定启动配置。")?;
@@ -163,7 +163,12 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    pub fn prepare(root: &Path, local: &str, package: Package) -> Result<Self> {
+    pub fn prepare(
+        root: &Path,
+        local: &str,
+        package: Package,
+        selected: Option<&Path>,
+    ) -> Result<Self> {
         let original = check_current(root, local)?;
         ensure(
             updates::version(&package.manifest.version) > updates::version(local)
@@ -175,7 +180,7 @@ impl Transaction {
             "发现未完成的升级，请先检查备份目录。",
         )?;
         let db = db_path()?;
-        let config = config_path(root)?;
+        let config = config_path(root, selected)?;
         let id = format!("{}-{}", local, uuid::Uuid::new_v4().simple());
         let backup = updates::home()?.join("backups").join(&id);
         let work = root.join(format!(".workbench-{id}"));
@@ -227,7 +232,14 @@ impl Transaction {
         copy_new(&saved, &probe)?;
         let bin = self.work.join("new/app/omp-workbench-gateway.exe");
         self.package.manifest.verify(&self.work.join("new"))?;
-        let mut child = Command::new(bin)
+        let mut probe_command = Command::new(bin);
+        probe_command
+            .env_remove("OMP_WORKBENCH_LAUNCH")
+            .env_remove("OMP_WORKBENCH_CONFIG_HASH");
+        if let Some(config) = &self.config {
+            probe_command.env("OMP_WORKBENCH_LAUNCH", config);
+        }
+        let mut child = probe_command
             .args(["--validate-upgrade"])
             .arg(&probe)
             .current_dir(self.work.join("new/app"))

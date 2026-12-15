@@ -30,6 +30,10 @@ pub const FILES: [&str; 8] = [
     "BUILDINFO.json",
 ];
 pub const UPDATE_MSG: u32 = 0x8000 + 83;
+pub const CHOOSE_MSG: u32 = 0x8000 + 84;
+pub const REPAIR_MSG: u32 = 0x8000 + 85;
+pub const REMEMBER_MSG: u32 = 0x8000 + 86;
+pub const SELECTION_ENV: &str = "OMP_WORKBENCH_PROFILE_STATE";
 pub const UPDATE_ENV: &str = "OMP_WORKBENCH_INSTALL_WINDOW";
 const INVALID: &str = "发布信息不完整，无法确认新版本。";
 pub const OFFICIAL: &str = "https://github.com/BaiYunfeiii/omp-agent-workbench/releases";

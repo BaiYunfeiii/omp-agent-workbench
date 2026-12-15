@@ -8,6 +8,8 @@ use std::{fs, path::PathBuf};
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worker: Option<(&'static str, bool, &'static str)>,
     pub instance: String,
     pub revision: i64,
@@ -195,7 +197,7 @@ impl Store {
             .optional()?;
         if !paused && let Some((cwd, expected, config)) = pending {
             let launch = launch
-                .filter(|l| l.dispatch_enabled())
+                .filter(|l| l.board_enabled())
                 .ok_or(Failure::Conflict)?;
             if directory(&cwd)?.1 != expected
                 || config.as_ref().is_some_and(|c| c != &launch.config_key)
@@ -229,7 +231,7 @@ pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<B
     let Some((mut run, config)) = result else {
         return Ok(None);
     };
-    if config.as_ref() != Some(&launch.config_key) || !run.check() {
+    if !launch.board_enabled() || config.as_ref() != Some(&launch.config_key) || !run.check() {
         return Err(Failure::Conflict);
     }
     if run
@@ -247,21 +249,26 @@ pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<B
 
 impl Store {
     pub fn settings(&self, launch: Option<&Launch>) -> Result<Settings> {
+        let launch_file = launch
+            .and_then(|l| l.config_path.to_str())
+            .map(str::to_owned);
         let launch = launch.filter(|l| l.dispatch_enabled());
+        let ready = launch.filter(|l| l.board_enabled());
         Ok(self.db.query_row(
             "SELECT instance,revision,cwd FROM board_settings WHERE singleton=1",
             [],
             |row| {
                 Ok(Settings {
+                    launch_file: launch_file.clone(),
                     worker: launch.map(|l| l.worker_settings(super::Scope::Agent, None)),
                     instance: row.get(0)?,
                     revision: row.get(1)?,
                     cwd: row
                         .get::<_, Option<String>>(2)?
                         .or_else(|| launch.map(|l| l.root().to_string_lossy().into_owned())),
-                    dispatch: launch.is_some(),
-                    sessions: launch.is_some_and(|l| l.omp_cli().is_some()),
-                    config: launch.map(|l| l.config_key.clone()),
+                    dispatch: ready.is_some(),
+                    sessions: ready.is_some_and(|l| l.omp_cli().is_some()),
+                    config: ready.map(|l| l.config_key.clone()),
                 })
             },
         )?)
@@ -397,7 +404,7 @@ impl Store {
             }
         }
         let profile = launch
-            .filter(|l| l.dispatch_enabled())
+            .filter(|l| l.board_enabled())
             .map(|l| l.board_profile(Path::new(&input.cwd)))
             .transpose()?
             .flatten();

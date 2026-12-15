@@ -16,6 +16,9 @@ fn right_click_menu_contains_both_states_and_the_single_exit() {
             board_owned: false,
             external_gateway: false,
             occupied: Some(0),
+            launch: false,
+            saved: false,
+            missing: false,
         };
         let menu = Menu::new(&state, None).unwrap();
         let mut labels = vec![];

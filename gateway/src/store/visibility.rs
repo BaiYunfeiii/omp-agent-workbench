@@ -140,6 +140,8 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
         None
     } else if !launch.is_some_and(Launch::dispatch_enabled) {
         Some("自动执行未开启")
+    } else if r.get::<_, bool>(14)? && !launch.is_some_and(Launch::board_enabled) {
+        Some("请在设置中修复主 Worker 配置")
     } else if r.get::<_, bool>(14)?
         && r.get::<_, Option<String>>(13)?
             .is_some_and(|key| launch.is_none_or(|l| l.config_key != key))

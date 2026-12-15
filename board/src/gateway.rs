@@ -993,6 +993,9 @@ pub struct Client {
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(skip)]
+    pub remembered: bool,
+    pub launch_file: Option<String>,
     pub worker: Option<(String, bool, String)>,
     pub instance: String,
     pub revision: i64,
@@ -1058,8 +1061,23 @@ impl Client {
             return Err(Problem::Protocol);
         }
         Problem::from_http(r.status().as_u16())?;
-        r.body_mut().read_json().map_err(|_| Problem::Protocol)
+        let mut current: Settings = r.body_mut().read_json().map_err(|_| Problem::Protocol)?;
+        #[cfg(windows)]
+        if let (Some(name), Some(file)) = (
+            &current.launch_file,
+            env::var_os(crate::updates::SELECTION_ENV),
+        ) && let Ok(bytes) = crate::updates::limited(std::path::Path::new(&file), 65536)
+            && let Ok(state) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        {
+            current.remembered = state["selected"]["path"].as_str() == Some(name.as_str())
+                && current
+                    .config
+                    .as_ref()
+                    .is_none_or(|key| state["selected"]["hash"].as_str() == Some(key.as_str()));
+        }
+        Ok(current)
     }
+
     fn post_board<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,

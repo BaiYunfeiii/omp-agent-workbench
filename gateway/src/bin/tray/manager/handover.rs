@@ -61,7 +61,7 @@ fn transfer(process: &Child, handle: usize) -> Outcome<usize> {
 }
 
 impl Manager {
-    fn idle(&mut self, stop: bool) -> Outcome<()> {
+    pub(super) fn idle(&mut self, stop: bool) -> Outcome<()> {
         let g = self
             .gateway
             .as_mut()
@@ -73,13 +73,13 @@ impl Manager {
         if stop {
             ensure(
                 wait_exit(&mut g.process, Duration::from_secs(10)),
-                "后台未正常退出，已取消安装。",
+                "后台未正常退出，操作已取消。",
             )?;
             ensure(
                 g.process
                     .try_wait()
                     .is_ok_and(|s| s.is_some_and(|s| s.success())),
-                "后台异常退出，已取消安装。",
+                "后台异常退出，操作已取消。",
             )?;
             self.reap();
         }
@@ -90,7 +90,8 @@ impl Manager {
         self.idle(false)?;
         let root = self.root.parent().ok_or("无法确认安装目录。")?.to_owned();
         ensure(self.root == root.join("app"), "只能升级完整安装包。")?;
-        let mut tx = Transaction::prepare(&root, &self.local, package)?;
+        let mut tx =
+            Transaction::prepare(&root, &self.local, package, self.profiles.checked_path()?)?;
         let opened = self.board.is_some();
         let result = (|| {
             self.close_board()?;
@@ -129,6 +130,7 @@ impl Manager {
         .env("OMP_TEST_RECEIVE_NEW_TRAY", "1");
         #[cfg(not(test))]
         next.arg("--update-handover");
+        self.profiles.bind(&mut next);
         next.current_dir(root)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())

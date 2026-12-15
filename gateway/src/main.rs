@@ -79,6 +79,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         #[cfg(windows)]
         [command, label] if command == "terminal-view" => return Ok(terminal::viewer(label)?),
+        #[cfg(windows)]
+        [command, path, hash] if command == "--check-launch" => {
+            let launch = Launch::read(PathBuf::from(path))?;
+            if hash.to_str() != Some(launch.config_key.as_str()) {
+                return Err("launch configuration changed".into());
+            }
+            return Ok(());
+        }
         [command, args @ ..] if command == "configure" => return setup::configure(args),
         [command] if command == "listener" => return loopback::listen().await,
         [command] if command == "activate" => return Ok(loopback::activate().await),
@@ -138,6 +146,12 @@ async fn serve(
         .map(|path| Launch::read(PathBuf::from(path)))
         .transpose()
         .inspect_err(|_| diagnostics::service("launch_config_failed", true, None))?;
+    if supervised
+        && let Ok(expected) = env::var("OMP_WORKBENCH_CONFIG_HASH")
+        && launch.as_ref().map(|l| &l.config_key) != Some(&expected)
+    {
+        return Err("launch configuration changed, choose the file again".into());
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .inspect_err(|e| diagnostics::service("listen_failed", true, e.raw_os_error()))?;

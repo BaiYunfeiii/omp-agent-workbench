@@ -248,7 +248,7 @@ async fn board_sessions(
     let launch = app
         .launch
         .as_ref()
-        .filter(|l| l.dispatch_enabled())
+        .filter(|l| l.board_enabled())
         .ok_or(Failure::Missing)?;
     if page
         .id
@@ -285,7 +285,7 @@ async fn board_submit(
         let launch = app
             .launch
             .as_ref()
-            .filter(|l| l.dispatch_enabled())
+            .filter(|l| l.board_enabled())
             .ok_or(Failure::Conflict)?;
         let mut actual = launch
             .listing(None, Some(&candidate.session_id))
@@ -475,10 +475,10 @@ async fn board_claim(
         return Err(Failure::Invalid);
     }
     let _action = app.question_action.lock().await;
-    let mut result = app.db().claim_board(claim, binding)?;
-    result["restricted"] =
-        serde_json::json!(!app.launch.as_ref().is_some_and(Launch::has_board_worker));
-    Ok(Json(result).into_response())
+    if !app.launch.as_ref().is_some_and(Launch::board_enabled) {
+        return Err(Failure::Conflict);
+    }
+    Ok(Json(app.db().claim_board(claim, binding)?).into_response())
 }
 
 async fn owner_inbox(

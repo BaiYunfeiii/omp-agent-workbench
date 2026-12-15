@@ -982,7 +982,7 @@ impl Board {
                 if let Some(info) = &s.tools {
                     let source = match info.source.as_str() {
                         "boardWorker" => "看板主 Worker · boardWorker",
-                        "fallback" => "未配置 boardWorker，已回退到 worker",
+                        "fallback" => "历史会话 · 使用了旧版 worker",
                         "developmentWorker" => "实施 Worker · developmentWorker",
                         _ if info.role == "child" => "子任务 · worker",
                         _ => "外部任务 · worker",
@@ -1032,7 +1032,14 @@ impl Board {
                             card.child(text("本次会话未上报工具，无法确定实际可用性。", 13., MUTED))
                     }
                     if info.limited || info.source == "fallback" {
-                        card=card.child(text("检查托盘启动时使用的配置。看板主会话应有 boardWorker，且不传 --tools。切换配置不会改变已经启动的会话。",13.,AMBER).whitespace_normal());
+                        card = card.child(
+                            text(
+                                "可在设置里检查主 Worker 配置。切换配置只影响后续启动。",
+                                13.,
+                                AMBER,
+                            )
+                            .whitespace_normal(),
+                        );
                     }
                     card = card.child(self.copy_button(
                         SharedString::from(format!("tool-{}", s.id)),

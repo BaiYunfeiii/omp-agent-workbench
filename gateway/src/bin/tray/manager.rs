@@ -1,4 +1,5 @@
 pub(super) mod handover;
+mod profiles;
 use super::package::Package;
 // All process ownership lives on this worker thread. Never wait on the Shell thread.
 use std::{
@@ -43,6 +44,10 @@ pub enum Action {
     Release,
     Automatic,
     Install,
+    Choose,
+    Repair,
+    Remember,
+    Forget,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +58,9 @@ pub struct View {
     pub board_owned: bool,
     pub external_gateway: bool,
     pub occupied: Option<u32>,
+    pub launch: bool,
+    pub saved: bool,
+    pub missing: bool,
 }
 
 impl View {
@@ -122,7 +130,7 @@ impl Gateway {
         }
         let greeting = self.lines.recv_timeout(timeout).map_err(|e| match e {
             mpsc::RecvTimeoutError::Timeout => "Gateway 尚未报告就绪，请稍后重试。".to_owned(),
-            _ => "Gateway 启动失败。请检查端口、数据库和启动配置，也可单独运行 Gateway 查看错误。"
+            _ => "Gateway 启动失败。请检查端口和数据库。若配置失效，请在托盘中重新选择启动配置。"
                 .to_owned(),
         })?;
         self.address = parse_address(&greeting, port);
@@ -228,10 +236,11 @@ unsafe extern "system" fn find_window(hwnd: HWND, param: LPARAM) -> i32 {
 
 pub struct Manager {
     guards: (usize, usize),
+    pub(super) profiles: profiles::Profiles,
     pub(super) local: String,
     window_id: usize,
 
-    root: PathBuf,
+    pub(super) root: PathBuf,
     port: u16,
     gateway: Option<Gateway>,
     board: Option<Child>,
@@ -251,6 +260,7 @@ impl Manager {
             guards,
             local,
             window_id,
+            profiles: profiles::Profiles::new(&root, port),
             root,
             port,
             gateway: None,
@@ -266,6 +276,9 @@ impl Manager {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if file == "omp-workbench-gateway.exe" {
+            self.profiles.bind(&mut cmd);
+        }
         for key in [
             "OMP_WORKBENCH_RUN",
             "OMP_WORKBENCH_CLAIM",
@@ -371,8 +384,15 @@ impl Manager {
         Ok(())
     }
     fn launch_board(&mut self, address: SocketAddrV4) -> Outcome<()> {
+        let mut board = self.command("omp-workbench-board.exe");
+        board
+            .env_remove(crate::updates::SELECTION_ENV)
+            .env_remove("OMP_WORKBENCH_CONFIG_HASH");
+        if let Some(file) = &self.profiles.file {
+            board.env(crate::updates::SELECTION_ENV, file);
+        }
         self.board = Some(
-            self.command("omp-workbench-board.exe")
+            board
                 .env(crate::updates::UPDATE_ENV, self.window_id.to_string())
                 .env_remove("OMP_WORKBENCH_SOURCE_TOKEN")
                 .env_remove("OMP_WORKBENCH_LAUNCH")
@@ -450,6 +470,9 @@ impl Manager {
             self.ensure_consistent()?;
         }
         match action {
+            Action::Choose | Action::Repair | Action::Remember | Action::Forget => {
+                self.configure(action)
+            }
             Action::Check
             | Action::Release
             | Action::Download
@@ -555,6 +578,11 @@ impl Manager {
             board_owned: self.board.is_some(),
             external_gateway: external,
             occupied,
+            launch: self.profiles.active.is_some()
+                && !self.profiles.current_saved
+                && !self.profiles.missing,
+            missing: self.profiles.missing,
+            saved: self.profiles.saved,
         }
     }
 }

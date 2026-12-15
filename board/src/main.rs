@@ -446,19 +446,34 @@ impl Board {
             loop {
                 let client = client.clone();
                 let search = search.clone();
-                let snapshot = executor
+                let watch = board
+                    .read_with(cx, |b, _| b.composer.watch())
+                    .ok()
+                    .flatten();
+                let (snapshot, launch) = executor
                     .spawn(async move {
-                        if view == "board" {
+                        let snapshot = if view == "board" {
                             client.snapshot()
                         } else {
                             client.history(view, &search, before, None)
-                        }
+                        };
+                        let launch = if snapshot.is_ok() {
+                            watch.and_then(|g| client.settings().ok().map(|v| (g, v)))
+                        } else {
+                            None
+                        };
+                        (snapshot, launch)
                     })
                     .await;
                 if board
                     .update(cx, |board, cx| {
                         if board.library.generation == generation {
-                            board.apply_snapshot(snapshot, cx)
+                            board.apply_snapshot(snapshot, cx);
+                            if let Some((g, options)) = launch
+                                && board.composer.refresh(g, options)
+                            {
+                                cx.notify();
+                            }
                         }
                     })
                     .is_err()

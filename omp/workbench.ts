@@ -391,7 +391,6 @@ export default function workbench(pi: ExtensionAPI) {
         ? "You are continuing a saved workbench discussion. Check the files before continuing. The owner has replied. "
         : "You are the Worker for a local workbench ticket. ";
       boardPrompt = role + "Follow the owner's instruction and project rules. Respect stop points and approvals. Do not replay past work. " +
-        (linked.restricted ? "Only research tools are authorized. Report missing capabilities instead of modifying files. " : "") +
         (implementation ? "Independent verification is required. Use workbench_verify before delivery. " : "") +
         "Use workbench_report for progress, questions and delivery.\n" + linked.request;
       if (linked.reply) expectedAnswer = boardPrompt;

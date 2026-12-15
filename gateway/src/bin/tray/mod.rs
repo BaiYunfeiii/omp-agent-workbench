@@ -353,6 +353,25 @@ impl Menu {
                 !view.external_gateway,
             )?;
         }
+        add("", None, false)?;
+        if view.missing {
+            add(
+                "修复主 Worker 并记住",
+                Some(Action::Repair),
+                !view.external_gateway,
+            )?;
+        }
+        add(
+            "选择启动配置…",
+            Some(Action::Choose),
+            !view.external_gateway,
+        )?;
+        if view.launch {
+            add("记住当前配置", Some(Action::Remember), view.gateway_owned)?;
+        }
+        if view.saved {
+            add("忘记启动配置", Some(Action::Forget), true)?;
+        }
         if let Some(versions) = versions {
             versions.items(&add)?;
         }
@@ -396,6 +415,10 @@ impl Menu {
             Action::Release,
             Action::Automatic,
             Action::Install,
+            Action::Choose,
+            Action::Repair,
+            Action::Remember,
+            Action::Forget,
         ]
         .into_iter()
         .find(|a| *a as i32 == id)
@@ -489,6 +512,21 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
     let local = crate::updates::local(&root);
     let mut versions = releases::Releases::new(root, local.clone());
     let mut manager = Manager::new(components, port, guards, local, hwnd as usize);
+    if let Err(error) = manager
+        .profiles
+        .initialize(&manager.root, inherited.is_some())
+    {
+        if inherited.is_some() {
+            return Err(io::Error::other(error));
+        }
+        manager.profiles.active = None;
+        manager.profiles.refresh();
+        message(
+            hwnd,
+            &format!("{error}\n暂时只打开看板，不自动派工。"),
+            MB_ICONWARNING | MB_OK,
+        );
+    }
     if inherited.is_some() {
         manager.prepare_replacement().map_err(io::Error::other)?;
         versions.success(&icon);
@@ -513,6 +551,9 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
         board_owned: false,
         external_gateway: false,
         occupied: None,
+        launch: false,
+        saved: false,
+        missing: false,
     };
     let mut pending = Some(Action::Open);
     commands
@@ -578,6 +619,9 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
                 continue;
             }
             crate::updates::UPDATE_MSG if msg.hwnd == hwnd => Some(Action::Install),
+            crate::updates::CHOOSE_MSG if msg.hwnd == hwnd => Some(Action::Choose),
+            crate::updates::REPAIR_MSG if msg.hwnd == hwnd => Some(Action::Repair),
+            crate::updates::REMEMBER_MSG if msg.hwnd == hwnd => Some(Action::Remember),
             RECREATE | WM_TIMER
                 if msg.hwnd == hwnd && (msg.message == RECREATE || msg.wParam == TIMER) =>
             {

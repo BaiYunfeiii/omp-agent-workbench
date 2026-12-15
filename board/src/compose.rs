@@ -123,12 +123,64 @@ impl Composer {
             .collect()
     }
 
+    // A tray configuration switch restarts only the gateway. Preserve the editor
+    // and one-time folder. A previously sent request keeps its exact original bytes.
+    pub(super) fn watch(&self) -> Option<u64> {
+        (self.opened()
+            && !self.busy
+            && !self.loading
+            && self.settings.is_some()
+            && self.retry.is_none())
+        .then_some(self.generation)
+    }
+    pub(super) fn refresh(&mut self, generation: u64, options: Settings) -> bool {
+        if self.watch() != Some(generation) {
+            return false;
+        }
+        let current = self.settings.as_ref().unwrap();
+        if current.instance != options.instance {
+            return false;
+        }
+        if current.worker == options.worker
+            && current.config == options.config
+            && current.launch_file == options.launch_file
+        {
+            if current.remembered == options.remembered {
+                return false;
+            }
+            self.settings.as_mut().unwrap().remembered = options.remembered;
+            self.error = None;
+            return true;
+        }
+        if !self.folder_picked {
+            self.draft_dir = options.cwd.clone();
+        }
+        self.choices = None;
+        self.settings = Some(options);
+        self.guide = false;
+        self.generation += 1;
+        self.error = (self.panel == Some(Panel::Task)).then(|| {
+            if self.session.is_some() || self.reply.is_some() {
+                "配置已切换，请核对原任务和会话。"
+            } else {
+                "配置已切换，请核对工作目录后提交。"
+            }
+            .into()
+        });
+        true
+    }
     fn valid(&self, cx: &App) -> bool {
         if self.busy || self.settings.is_none() || self.choices.is_some() {
             return false;
         }
         if self.retry.is_some() {
             return true;
+        }
+        let pref = self.settings.as_ref().unwrap();
+        if pref.worker.as_ref().is_some_and(|w| w.0 == "fallback")
+            || (!pref.dispatch && (self.session.is_some() || self.reply.is_some()))
+        {
+            return false;
         }
         self.cwd().is_some()
             && self
@@ -741,6 +793,24 @@ impl Board {
         cx.notify();
     }
 
+    #[cfg(windows)]
+    fn config_button(
+        &self,
+        msg: u32,
+        label: &'static str,
+        primary: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let enabled = !self.composer.busy && self.sync == SyncState::Current;
+        button(label,label,primary.then_some(TEAL),enabled).when(enabled,|v|
+            v.on_click(cx.listener(move |b,e:&ClickEvent,_,cx|{
+                if e.click_count()!=1 {return}
+                if version::tray().is_none_or(|h|unsafe{windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _,msg,0,0)}==0){
+                    b.composer.error=Some("请从托盘打开看板再切换配置。".into());
+                    cx.notify();
+                }
+            })))
+    }
     pub(super) fn composer_view(&self, cx: &Context<Self>) -> Div {
         let draft = &self.composer;
         let settings = draft.panel != Some(Panel::Task);
@@ -812,6 +882,13 @@ impl Board {
                         ),
                 );
         } else if let Some(pref) = &draft.settings {
+            let missing = pref.worker.as_ref().is_some_and(|w| w.0 == "missing");
+            let limited = pref
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.1 || w.0 == "fallback");
+            #[cfg(windows)]
+            let tray_active = version::tray().is_some();
             if settings && draft.guide {
                 panel = panel
                     .child(
@@ -854,17 +931,10 @@ impl Board {
                                 )),
                             ),
                     )
+                    .child(text("3. 记下新配置的文件路径。", 14., INK).whitespace_normal())
                     .child(
                         text(
-                            "3. 检查新配置，退出托盘，在同一窗口运行 .\\omp-workbench.exe",
-                            14.,
-                            INK,
-                        )
-                        .whitespace_normal(),
-                    )
-                    .child(
-                        text(
-                            "新配置沿用 OMP 的审批设置，可能免审。重启后排队任务可能立即运行。",
+                            "沿用本机 OMP 审批设置，可能免审。请先核对配置。",
                             13.,
                             AMBER,
                         )
@@ -878,6 +948,33 @@ impl Board {
                             },
                         )),
                     ));
+                #[cfg(windows)]
+                if tray_active {
+                    panel = panel.child(
+                        row()
+                            .gap(px(8.))
+                            .when(missing, |r| {
+                                r.child(self.config_button(
+                                    updates::REPAIR_MSG,
+                                    "修复主 Worker",
+                                    true,
+                                    cx,
+                                ))
+                            })
+                            .child(self.config_button(
+                                updates::CHOOSE_MSG,
+                                "选择并记住",
+                                !missing,
+                                cx,
+                            )),
+                    );
+                } else {
+                    panel = panel.child(text(
+                        "退出旧版后，在同一窗口运行 .\\omp-workbench.exe。",
+                        13.,
+                        MUTED,
+                    ));
+                }
             } else if settings {
                 panel = panel
                     .child(
@@ -901,47 +998,124 @@ impl Board {
                             .child(directory_text(draft.draft_dir.as_deref())),
                     )
                     .child(text("新任务使用此目录，已有会话沿用原目录。", 13., MUTED))
-                    .child(text(
-                        if pref
-                            .worker
-                            .as_ref()
-                            .is_some_and(|w| w.0 == "fallback" || w.1)
-                        {
-                            "主 Worker 使用旧配置或工具清单，读取和命令工具可能不可用。"
-                        } else if pref.sessions {
-                            "OMP 已配置，任务会自动开始。"
-                        } else if pref.dispatch {
-                            "自动执行已开启，暂不能选择已有会话。"
-                        } else {
-                            "自动执行未开启。请先配置 OMP。"
-                        },
-                        13.,
-                        if pref.dispatch { TEAL } else { AMBER },
-                    ))
                     .child(
-                        row()
-                            .gap(px(8.))
-                            .child(button("launch-guide", "查看配置步骤", None, true).on_click(
-                                cx.listener(|b, _, _, cx| {
-                                    b.composer.guide = true;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(div().flex_1())
-                            .child(
-                                button(
-                                    "save-directory",
-                                    if draft.panel == Some(Panel::FirstRun) {
-                                        "保存并返回"
-                                    } else {
-                                        "保存"
-                                    },
-                                    Some(TEAL),
-                                    enabled && draft.draft_dir.is_some() && draft.folder_picked,
-                                )
-                                .on_click(cx.listener(|b, _, _, cx| b.save_directory(cx))),
-                            ),
+                        text(
+                            if missing {
+                                "缺少主 Worker。修复前只能保存任务。"
+                            } else if limited {
+                                "主 Worker 限定了工具，可能无法读取文件或运行命令。"
+                            } else if pref.sessions {
+                                "OMP 已配置，任务会自动开始。"
+                            } else if pref.dispatch {
+                                "自动执行已开启，暂不能选择已有会话。"
+                            } else {
+                                "自动执行未开启。请先配置 OMP。"
+                            },
+                            13.,
+                            if pref.dispatch && !limited {
+                                TEAL
+                            } else {
+                                AMBER
+                            },
+                        )
+                        .whitespace_normal(),
                     );
+                #[cfg(windows)]
+                if tray_active {
+                    if let Some(path) = pref.launch_file.as_ref() {
+                        let copy = path.clone();
+                        panel = panel.child(
+                            row()
+                                .gap(px(6.))
+                                .child(text(
+                                    if pref.remembered {
+                                        "已记住"
+                                    } else {
+                                        "启动配置"
+                                    },
+                                    13.,
+                                    MUTED,
+                                ))
+                                .child(
+                                    text(
+                                        PathBuf::from(path)
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .to_string(),
+                                        13.,
+                                        INK,
+                                    )
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                                )
+                                .child(
+                                    button("copy-config-path", "复制路径", None, true).on_click(
+                                        cx.listener(move |b, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy.clone(),
+                                            ));
+                                            b.composer.error = Some("已复制启动配置路径。".into());
+                                            cx.notify()
+                                        }),
+                                    ),
+                                ),
+                        );
+                    }
+                }
+                panel = panel.child({
+                    let controls = row().gap(px(8.));
+                    #[cfg(windows)]
+                    let controls = controls.when(tray_active, |r| {
+                        r.when(missing, |r| {
+                            r.child(self.config_button(
+                                updates::REPAIR_MSG,
+                                "修复主 Worker",
+                                true,
+                                cx,
+                            ))
+                        })
+                        .when(
+                            !missing && !pref.remembered && pref.launch_file.is_some(),
+                            |r| {
+                                r.child(self.config_button(
+                                    updates::REMEMBER_MSG,
+                                    "记住当前",
+                                    false,
+                                    cx,
+                                ))
+                            },
+                        )
+                        .child(self.config_button(
+                            updates::CHOOSE_MSG,
+                            "选择并记住",
+                            false,
+                            cx,
+                        ))
+                    });
+                    controls
+                        .child(button("launch-guide", "查看配置步骤", None, true).on_click(
+                            cx.listener(|b, _, _, cx| {
+                                b.composer.guide = true;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            button(
+                                "save-directory",
+                                if draft.panel == Some(Panel::FirstRun) {
+                                    "保存并返回"
+                                } else {
+                                    "保存"
+                                },
+                                Some(TEAL),
+                                enabled && draft.draft_dir.is_some() && draft.folder_picked,
+                            )
+                            .on_click(cx.listener(|b, _, _, cx| b.save_directory(cx))),
+                        )
+                });
                 #[cfg(windows)]
                 if draft.panel == Some(Panel::Settings) {
                     panel = panel
@@ -1118,6 +1292,39 @@ impl Board {
                                 ),
                         )
                         .child(directory_text(draft.cwd()));
+                }
+                if !pending && (missing || limited) {
+                    let reason = if missing {
+                        "启动配置缺少主 Worker。"
+                    } else {
+                        "工具受限，可能无法读取文件或运行命令。"
+                    };
+                    let alert = row()
+                        .gap(px(8.))
+                        .child(text(reason, 13., AMBER).flex_1().whitespace_normal());
+                    #[cfg(windows)]
+                    let alert = alert
+                        .when(tray_active, |r| {
+                            if missing {
+                                r.child(self.config_button(
+                                    updates::REPAIR_MSG,
+                                    "修复主 Worker",
+                                    true,
+                                    cx,
+                                ))
+                            } else {
+                                r.child(self.config_button(
+                                    updates::CHOOSE_MSG,
+                                    "选择并记住",
+                                    false,
+                                    cx,
+                                ))
+                            }
+                        })
+                        .when(!tray_active, |r| {
+                            r.child(text("请从托盘打开设置。", 13., MUTED))
+                        });
+                    panel = panel.child(alert.flex_shrink_0());
                 }
                 let status = if pending {
                     "如果上次没送达，将重新提交。"

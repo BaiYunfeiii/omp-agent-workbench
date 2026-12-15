@@ -180,7 +180,7 @@ fn retry_safe(db: &Connection, id: &str, launch: &Launch) -> Result<bool> {
         [id],
         |r| r.get(0),
     )?;
-    if !candidate || !launch.dispatch_enabled() || occupied(db, id)? || remaining(db, id)? {
+    if !candidate || !launch.board_enabled() || occupied(db, id)? || remaining(db, id)? {
         return Ok(false);
     }
     let (cwd,loc,project):(String,String,Option<String>)=db.query_row("SELECT b.cwd,b.location_key,t.profile_id FROM tickets t JOIN board_targets b ON b.ticket_id=t.id WHERE t.id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -391,7 +391,7 @@ impl Store {
                         let manual = !board_task && scope == "manual";
                         if board_task {
                             let l = launch.ok_or(Failure::Conflict)?;
-                            if !l.dispatch_enabled() || board::target(&tx, id, l)?.is_none() {
+                            if !l.board_enabled() || board::target(&tx, id, l)?.is_none() {
                                 return Err(Failure::Conflict);
                             }
                             if tx.execute("UPDATE board_targets SET request_text=request_text||char(10)||'本人要求修改：'||?2 WHERE ticket_id=?1 AND length(CAST(request_text AS BLOB))+length(CAST(?2 AS BLOB))<60000",params![id,feedback])?!=1{return Err(Failure::Invalid)}

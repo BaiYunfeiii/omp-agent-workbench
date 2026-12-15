@@ -18,7 +18,7 @@ from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from tray_window_smoke import api, desktop, post, request, windows
-from board_window_smoke import click, CAPTURES
+from board_window_smoke import click, CAPTURES, detail_edges
 
 
 def digest(data):
@@ -198,7 +198,7 @@ def run(driver, app, folder, scenario):
 
             def trigger(yes, from_board=False):
                 if from_board:
-                    click(old_board[1], 440, 529, dpi)
+                    click(old_board[1], 440, bottom-64, dpi)
                 else:
                     desktop.check(post(handle, 0x8000 + 83, 0, 0))
                 q = wait(lambda: dialog(pid), "installation prompt")
@@ -214,7 +214,7 @@ def run(driver, app, folder, scenario):
                 CAPTURES.mkdir(parents=True,exist_ok=True)
                 click(old_board[1],200,28,dpi)
                 time.sleep(1)
-                click(old_board[1],940,464,dpi)
+                click(old_board[1],940,485,dpi)
                 state_path=data/"updates.json"
                 wait(lambda:state_path.is_file(),"manual version check",22)
                 state=json.loads(state_path.read_text("utf8"))
@@ -225,7 +225,7 @@ def run(driver, app, folder, scenario):
                 desktop.check(post(old_board[1],0x200,0,0))
                 time.sleep(.3)
                 assert desktop.screenshot(old_board[1],CAPTURES/"update-available.png",sparse=True)=="saved"
-                click(old_board[1],425,530,dpi)
+                click(old_board[1],425,detail_edges(old_board[1],dpi)[1]-64,dpi)
                 zip_path=data/"updates"/(release["hash"]+".zip")
                 wait(lambda:zip_path.is_file(),"package downloaded",137)
                 assert digest(zip_path.read_bytes())==release["hash"]
@@ -254,14 +254,16 @@ def run(driver, app, folder, scenario):
                         == "saved"
                     )
 
+                    _,bottom=detail_edges(old_board[1],dpi)
+
                     def preferences():
                         return json.loads((data / "updates.json").read_text("utf8"))
 
                     for expected in (True, False):
-                        press_board(818, 462)
+                        press_board(818, bottom-132)
                         wait(lambda: preferences().get("auto") == expected, "auto check toggle")
                     for expected in (new_version, ""):
-                        press_board(529, 531)
+                        press_board(529, bottom-64)
                         wait(lambda: preferences().get("skipped") == expected, "skip toggle")
                 else:
                     press_board(312, 28)
