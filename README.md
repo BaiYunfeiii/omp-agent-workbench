@@ -4,6 +4,8 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+**v0.1.7 本地构建 · 尚未发布**　新增[检查更新、下载与确认安装](docs/releases/updates.md)。v0.1.6 没有更新入口，需要手动完整解压升级一次。请先备份数据，保留原目录内的自定义内容。数据库仍为 V18。
+
 ## Windows x64 · v0.1.6
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.6/omp-agent-workbench-v0.1.6-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.6/omp-agent-workbench-v0.1.6-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.6)
@@ -11,7 +13,7 @@
 **升级前先备份数据库和启动配置。** 等任务结束，退出旧版托盘和单独运行的 Gateway，再备份 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite` 或自定义数据库。首次启动会升级到 V18，v0.1.5 及更早版本无法打开新库。回退需要升级前的备份。请确认启动配置使用本包的 `app/omp/workbench.ts`，旧扩展可能无法上报工具或自动退出。
 
 1. 完整解压到新文件夹，保留 `app` 目录。双击顶层 **`omp-workbench.exe`**，托盘会启动 Gateway 和看板。默认只收件，无需安装 OMP。
-2. 在「设置」中选默认工作目录。要自动执行或接续会话，先确认 OMP 能正常对话，再按[配置 OMP](docs/releases/board-tasks.md#配置-omp)生成新配置。旧配置可能仍指向旧版扩展。**新配置沿用本机 OMP 的工具和审批策略，包括免审设置。**
+2. 在「设置」中选默认工作目录。要自动执行或接续会话，先确认 OMP 能正常对话，再按[配置 OMP](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.6/docs/releases/board-tasks.md#配置-omp)生成新配置。旧配置可能仍指向旧版扩展。**新配置沿用本机 OMP 的工具和审批策略，包括免审设置。**
 3. 点「＋ 新建任务」写下要求，可临时换目录，或选一个已退出的会话继续。未启用自动执行时先保存，配置后回到原卡点「开始任务」。
 4. 后台任务可从卡片「接入终端」，按 `Ctrl+]` 断开显示。符合条件的文字讨论可「保存并退出」，释放并发名额，稍后「回复并继续」。审批和表单请在原会话处理。
 5. 任务失败时点[「查看错误」](docs/releases/diagnostics.md)，可看原因、建议和本次相关日志，或复制诊断信息。旧版未记录的错误无法找回。
@@ -21,11 +23,11 @@
 
 默认启动会将缺失的两枚凭据保存为 Windows 当前用户环境变量，**同账号程序可以读取明文凭据**。已用 OMP 19.2.1 和本机模拟模型联测。
 
-[启动、配置与升级](docs/releases/board-tasks.md) · [验收与工具检查](docs/releases/owner-review.md) · [查看错误与日志](docs/releases/diagnostics.md) · [后台终端与保存会话](docs/releases/background-sessions.md) · [整理卡片与查看占用](docs/releases/board-tasks.md#整理卡片) · [托盘管理](docs/releases/tray.md) · [分步启动与凭据轮换](docs/releases/QUICKSTART.md)
+[启动、配置与升级](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.6/docs/releases/board-tasks.md) · [验收与工具检查](docs/releases/owner-review.md) · [查看错误与日志](docs/releases/diagnostics.md) · [后台终端与保存会话](docs/releases/background-sessions.md) · [整理卡片与查看占用](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.6/docs/releases/board-tasks.md#整理卡片) · [托盘管理](docs/releases/tray.md) · [分步启动与凭据轮换](docs/releases/QUICKSTART.md)
 
 ## 从这里开始
 
-- [版本检查规划](docs/poc/015-update-check/README.md) · [试用交互稿](docs/poc/015-update-check/interaction.html)（待确认，v0.1.6 尚未提供）
+- [检查更新的初版规划](docs/poc/015-update-check/README.md) · [检查交互稿](docs/poc/015-update-check/interaction.html) · [实际用法](docs/releases/updates.md)
 
 - [分派记录、Worker 工具和本人验收](docs/poc/014-routing-review/README.md) · [交付后退出与卡片操作评审](docs/poc/014-routing-review/operations.md) · [试用交互稿](docs/poc/014-routing-review/interaction.html)（设计示例，实际用法见上方 v0.1.6 说明）
 

@@ -42,6 +42,20 @@ pub async fn shutdown(supervised: bool, app: Arc<App>) {
                     Ok(l) => format!("status {} {} {}", l.occupied, l.limit, l.uncertain),
                     Err(_) => "error".into(),
                 },
+                "update-check" | "update-stop" => {
+                    let commit = command == "update-stop";
+                    let result = server.db().upgrade_gate(commit);
+                    match result {
+                        Ok("ready") if commit => {
+                            let _ = writeln!(out, "stopping");
+                            let _ = out.flush();
+                            let _ = tx.send(());
+                            return;
+                        }
+                        Ok(reason) => reason.to_string(),
+                        Err(_) => "error".into(),
+                    }
+                }
                 "stop" | "exit" => match server.db().begin_tray_shutdown(command == "exit") {
                     Ok(true) => {
                         let _ = writeln!(out, "stopping");

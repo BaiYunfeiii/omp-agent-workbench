@@ -418,6 +418,25 @@ pub struct Run {
     pub children: Vec<ChildView>,
 }
 
+#[cfg(windows)]
+pub fn upgrade_blocker(db: &Connection) -> rusqlite::Result<&'static str> {
+    let code:i32=db.query_row("SELECT CASE
+        WHEN EXISTS(SELECT 1 FROM session_parks WHERE status IN ('saving','saved','queued','opening','delivering')) THEN 1
+        WHEN EXISTS(SELECT 1 FROM runs WHERE state IN ('active','unknown')) THEN 2
+        WHEN EXISTS(SELECT 1 FROM run_effect_claims) OR EXISTS(SELECT 1 FROM ticket_children WHERE state IN ('running','unknown')) THEN 3
+        WHEN EXISTS(SELECT 1 FROM sessions WHERE seen>=?1) THEN 4
+        WHEN EXISTS(SELECT 1 FROM tickets WHERE visibility='board' AND paused=0 AND state IN ('queued','ready','verification_ready')) THEN 5
+        ELSE 0 END",[now()-LEASE_SECONDS],|r|r.get(0))?;
+    Ok(match code {
+        1 => "saved",
+        2 => "busy",
+        3 => "effects",
+        4 => "sessions",
+        5 => "queue",
+        _ => "ready",
+    })
+}
+
 pub struct Store {
     db: Connection,
     _instance_lock: File,
@@ -631,6 +650,17 @@ impl Store {
 
     pub fn execution_limit(&self) -> Result<ExecutionLimit> {
         Ok(limits::view(&self.db)?)
+    }
+
+    // Installation may neither interrupt a session nor invalidate its
+    // checkpoint. Admission runs under the same mutex as reserve + spawn.
+    #[cfg(windows)]
+    pub fn upgrade_gate(&mut self, commit: bool) -> Result<&'static str> {
+        let reason = upgrade_blocker(&self.db)?;
+        if reason == "ready" && commit {
+            self.draining = true;
+        }
+        Ok(reason)
     }
 
     /// The scheduler holds this same store lock from reservation through spawn.

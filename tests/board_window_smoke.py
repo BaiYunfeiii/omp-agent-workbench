@@ -84,6 +84,13 @@ def filled_rows(path, x, dpi, color):
     return [(start + end) / (2 * scale) for start, end in ranges if end - start >= 7 * scale]
 
 
+def question_rows(path, dpi):
+    # Ignore the teal working-directory text even when a glyph touches one margin.
+    left = filled_rows(path, 1260, dpi, TEAL)
+    return [y for y in filled_rows(path, 1306, dpi, TEAL)
+            if any(abs(other-y) < 3 for other in left)]
+
+
 def close(job, hwnd):
     desktop.check(POST(hwnd, 0x10, 0, 0))  # WM_CLOSE
     desktop.wait_for(lambda: not desktop.info(job, 1, desktop.Accounting).active, "normal window exit", 6)
@@ -143,7 +150,7 @@ def run_window_test(test, executable):
             click(hwnd, 120, 174, dpi)
             time.sleep(0.5)
             details = capture(hwnd, "details")
-            opening = filled_rows(details, 1306, dpi, TEAL)
+            opening = question_rows(details, dpi)
             assert len(opening) == 3, opening
             # Two rapid clicks target the third pending question, in Session B.
             click(hwnd, 1306, opening[-1], dpi)
@@ -164,7 +171,7 @@ def run_window_test(test, executable):
             capture(hwnd, "reopened")
             click(hwnd, 120, 174, dpi)
             time.sleep(0.5)
-            assert len(filled_rows(capture(hwnd, "reopened-details"), 1306, dpi, TEAL)) == 3
+            assert len(question_rows(capture(hwnd, "reopened-details"), dpi)) == 3
             # Stop is pinned to the bottom of the detail panel, outside its scroll region.
             click(hwnd, 1307, 736, dpi)
             desktop.check(POST(hwnd, 0x200, 0, point(950, 667, dpi)))  # Remove hover tint.
@@ -175,7 +182,7 @@ def run_window_test(test, executable):
             test.wait_for("stop accepted from GPUI", lambda: test.ticket(ticket)["state"] == "stopped")
             expected_question_counts(test, ticket, first, second)
             time.sleep(1.5)
-            assert not filled_rows(capture(hwnd, "stopped-details"), 1306, dpi, TEAL)
+            assert not question_rows(capture(hwnd, "stopped-details"), dpi)
             click(hwnd, 150, 350, dpi)
             time.sleep(0.5)
             capture(hwnd, "stopped-board")
@@ -310,7 +317,7 @@ def wait_for_controls(hwnd, name, dpi, enabled, disabled, *, changed_from=None):
         if desktop.screenshot(hwnd, path, sparse=True) == "saved":
             # Sample the right padding. At x=1030 a Chinese glyph can split
             # the disabled Stop button into two apparent controls.
-            live = filled_rows(path, 1306, dpi, TEAL)
+            live = question_rows(path, dpi)
             muted = filled_rows(path, 1306, dpi, DISABLED)
             if (len(live), len(muted)) == (enabled, disabled):
                 if changed_from:
@@ -434,11 +441,7 @@ def click_native_question(args, folder, name, desk, native_job):
         time.sleep(2)
         click(hwnd, 120, 174, dpi)
         time.sleep(0.5)
-        # The project path is also teal. Match both margins of a filled button.
-        detail = capture(hwnd, "native-details")
-        left = filled_rows(detail, 1260, dpi, TEAL)
-        buttons = [y for y in filled_rows(detail, 1306, dpi, TEAL)
-                   if any(abs(other-y)<3 for other in left)]
+        buttons = question_rows(capture(hwnd,"native-details"),dpi)
         assert len(buttons) == 3, buttons
         assert not real_activations(folder), "Unexpected activation before click"
         click(hwnd, 1306, buttons[-1], dpi)

@@ -138,6 +138,20 @@ impl Composer {
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 30000)
     }
 
+    #[cfg(windows)]
+    pub(super) fn has_draft(&self, cx: &App) -> bool {
+        self.busy
+            || self.folder_picked && self.panel == Some(Panel::Settings)
+            || self
+                .request
+                .read(cx)
+                .value()
+                .is_none_or(|v| !v.trim().is_empty())
+            || self
+                .saved_draft
+                .as_ref()
+                .is_some_and(|d| !d.0.trim().is_empty())
+    }
     pub(super) fn opened(&self) -> bool {
         self.panel.is_some()
     }
@@ -928,6 +942,12 @@ impl Board {
                                 .on_click(cx.listener(|b, _, _, cx| b.save_directory(cx))),
                             ),
                     );
+                #[cfg(windows)]
+                if draft.panel == Some(Panel::Settings) {
+                    panel = panel
+                        .overflow_y_scroll()
+                        .child(self.version_settings(cx).flex_shrink_0());
+                }
             } else if draft.choices.is_some() {
                 panel = panel.child(self.session_picker(cx));
             } else {

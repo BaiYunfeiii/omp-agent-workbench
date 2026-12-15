@@ -3,6 +3,11 @@
 mod compose;
 mod diagnostics;
 mod library;
+#[cfg(windows)]
+#[path = "../../updates/mod.rs"]
+mod updates;
+#[cfg(windows)]
+mod version;
 mod workflow;
 use library::{Library, Sheet};
 mod gateway;
@@ -352,6 +357,8 @@ enum SyncState {
 }
 
 struct Board {
+    #[cfg(windows)]
+    version: version::Version,
     flow: workflow::Workflow,
     errors: Option<diagnostics::Dialog>,
     composer: compose::Composer,
@@ -393,6 +400,8 @@ impl Board {
             Err(problem) => (None, SyncState::Unavailable(problem)),
         };
         let mut board = Self {
+            #[cfg(windows)]
+            version: version::Version::new(),
             flow: workflow::Workflow::new(),
             errors: None,
             composer: compose::Composer::new(cx),
@@ -418,6 +427,8 @@ impl Board {
             tag_draft: None,
         };
         board.poll(cx);
+        #[cfg(windows)]
+        board.watch_version(window, cx);
         board
     }
 
@@ -947,7 +958,22 @@ impl Board {
                     )
                     .child(text("OMP 工作台", 17., INK).font_weight(FontWeight::BOLD))
                     .child(
-                        button("settings", "设置", None, self.sync == SyncState::Current).on_click(
+                        button(
+                            "settings",
+                            {
+                                #[cfg(windows)]
+                                {
+                                    self.version.label()
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    "设置"
+                                }
+                            },
+                            None,
+                            self.sync == SyncState::Current,
+                        )
+                        .on_click(
                             cx.listener(|board, _, window, cx| {
                                 board.open_composer(true, window, cx)
                             }),
@@ -2212,6 +2238,25 @@ impl Render for Board {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if updates::install_dir().is_some_and(|p| p.join(".workbench-installing").exists())
+        && std::env::var_os(updates::UPDATE_ENV).is_none()
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
+        let title = "OMP 工作台\0".encode_utf16().collect::<Vec<_>>();
+        let text = "发现尚未完成的升级。请先核对原安装和备份，再从托盘入口启动。\0"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_ICONWARNING | MB_OK,
+            );
+        }
+        return;
+    }
     Application::new().with_assets(Icons).run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1320.), px(768.)), cx);
         cx.on_window_closed(|app| {

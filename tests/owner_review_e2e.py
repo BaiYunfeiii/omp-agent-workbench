@@ -306,6 +306,21 @@ class Review(CardLifecycle):
         self.ok(self.report(ticket, "deliver", summary="Old delivery"))
         self.ok(self.move(tid, "archive"))
         self.kill_gateway()
+        # A probe migrates only the isolated copy of this old database.
+        from contextlib import closing
+        import subprocess
+        probe = self.directory / "migration-probe.sqlite"
+        with closing(sqlite3.connect(self.db_path)) as src, closing(sqlite3.connect(probe)) as dst:
+            src.backup(dst)
+        self.assertEqual(self.migration_history()[-1][0], 17)
+        env = {k:v for k,v in os.environ.items() if k.upper() in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP")}
+        env["OMP_WORKBENCH_DB"] = str(probe)
+        checked = subprocess.run([str(self.gateway), "--validate-upgrade", str(probe)], env=env,
+                                 capture_output=True, text=True, timeout=16, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual((checked.returncode,checked.stdout.strip()), (0, "verified 18"))
+        self.assertEqual(self.migration_history()[-1][0], 17)
+        with closing(sqlite3.connect(probe)) as migrated:
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0], 1)
         self.start_gateway()
         self.assertEqual(self.migration_history()[-1][0], 18)
         self.assertEqual(self.lookup(tid)["card"]["location"], "archived")

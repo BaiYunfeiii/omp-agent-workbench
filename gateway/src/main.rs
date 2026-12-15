@@ -37,10 +37,46 @@ use store::Store;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let guarded_boot = env::args_os()
+        .nth(1)
+        .is_some_and(|cmd| cmd == "--tray-upgrade");
     let supervised = match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => false,
         #[cfg(windows)]
-        [command] if command == "--tray-child" => true,
+        [command] if command == "--tray-child" || command == "--tray-upgrade" => true,
+        #[cfg(windows)]
+        [cmd, copy] if cmd == "--validate-upgrade" => {
+            // Test the new migrations on a disposable, consistent copy only.
+            let path = PathBuf::from(copy);
+            if !path.is_absolute()
+                || path
+                    .file_name()
+                    .is_none_or(|n| n != "migration-probe.sqlite")
+            {
+                return Err("invalid upgrade probe".into());
+            }
+            if let Some(config) = env::var_os("OMP_WORKBENCH_LAUNCH") {
+                Launch::read(config.into())?;
+            }
+            let _probe = Store::open(&path, 1, false)?;
+            drop(_probe);
+            let db = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            if store::upgrade_blocker(&db)? != "ready"
+                || db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok"
+            {
+                return Err("database not ready for upgrade".into());
+            }
+            let version: i64 = db.query_row(
+                "SELECT max(version) FROM refinery_schema_history",
+                [],
+                |r| r.get(0),
+            )?;
+            println!("verified {version}");
+            return Ok(());
+        }
         #[cfg(windows)]
         [command, label] if command == "terminal-view" => return Ok(terminal::viewer(label)?),
         [command, args @ ..] if command == "configure" => return setup::configure(args),
@@ -54,10 +90,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     };
+    #[cfg(windows)]
+    if !guarded_boot
+        && env::current_exe()?
+            .parent()
+            .and_then(|p| p.parent())
+            .is_some_and(|p| p.join(".workbench-installing").exists())
+    {
+        return Err("incomplete update: review the workbench backup before starting".into());
+    }
     let database = local::database()?;
     let _log = diagnostics::start(&database);
     diagnostics::service("starting", false, None);
-    let result = serve(supervised, database).await;
+    let result = serve(supervised, guarded_boot, database).await;
     match &result {
         Ok(()) => diagnostics::service("stopped", false, None),
         Err(e) => diagnostics::service(
@@ -70,7 +115,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     result
 }
 
-async fn serve(supervised: bool, database: PathBuf) -> Result<(), Box<dyn Error>> {
+async fn serve(
+    supervised: bool,
+    guarded_boot: bool,
+    database: PathBuf,
+) -> Result<(), Box<dyn Error>> {
     let port = env::var("OMP_WORKBENCH_PORT")
         .unwrap_or_else(|_| "41741".into())
         .parse()?;
@@ -94,6 +143,18 @@ async fn serve(supervised: bool, database: PathBuf) -> Result<(), Box<dyn Error>
         .inspect_err(|e| diagnostics::service("listen_failed", true, e.raw_os_error()))?;
     let address = listener.local_addr()?;
     let (control, source) = local::credentials(port, &database)?;
+    if guarded_boot {
+        // The old tray still holds the exclusive database lease. Do not open
+        // the live DB, serve HTTP, dispatch or notify until it commits.
+        use std::io::Write;
+        println!("OMP_WORKBENCH_URL=http://{address}");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if line.trim() != "activate" {
+            return Err("upgrade cancelled before activation".into());
+        }
+    }
     let app = Arc::new(App::new(
         Store::open(&database, limit, notifications)
             .inspect_err(|_| diagnostics::service("database_open_failed", true, None))?,
@@ -101,6 +162,11 @@ async fn serve(supervised: bool, database: PathBuf) -> Result<(), Box<dyn Error>
         source,
         launch,
     ));
+    if guarded_boot {
+        use std::io::Write;
+        println!("activated");
+        std::io::stdout().flush()?;
+    }
     if let Some(launch) = app.launch.clone().filter(Launch::dispatch_enabled) {
         tokio::spawn(launch::schedule(
             app.clone(),
@@ -121,7 +187,9 @@ async fn serve(supervised: bool, database: PathBuf) -> Result<(), Box<dyn Error>
     #[cfg(windows)]
     let _online = supervisor::online_marker(address.port());
     diagnostics::service("ready", false, None);
-    println!("OMP_WORKBENCH_URL=http://{address}");
+    if !guarded_boot {
+        println!("OMP_WORKBENCH_URL=http://{address}");
+    }
     #[cfg(windows)]
     let signal = supervisor::shutdown(supervised, app.clone());
     #[cfg(not(windows))]

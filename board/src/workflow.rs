@@ -26,6 +26,12 @@ pub(super) struct Selection {
     end: usize,
 }
 impl Workflow {
+    #[cfg(windows)]
+    pub fn unsent(&self, cx: &App) -> bool {
+        self.drafts.iter().any(|(k, v)| {
+            k.contains("/revise/") && v.read(cx).value().is_none_or(|s| !s.trim().is_empty())
+        })
+    }
     pub fn new() -> Self {
         Self {
             tab: "task",

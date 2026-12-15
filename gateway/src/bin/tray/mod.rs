@@ -1,8 +1,11 @@
 //! The hidden top-level window owns the notification icon. Only the Shell and
 //! menu live on this thread; process waits and pipe I/O run in manager.rs.
 mod manager;
+mod package;
+mod releases;
 #[cfg(test)]
 mod tests;
+mod upgrade;
 
 use manager::{Action, Manager, Update, View};
 use std::{
@@ -45,6 +48,7 @@ const OPEN: u32 = WM_APP + 33;
 const MENU: u32 = WM_APP + 34;
 const EXIT: u32 = WM_APP + 35;
 const TIMER: usize = 47;
+const UPDATE_TIMER: usize = 48;
 const ICON_ID: u32 = 7;
 static EXPLORER: AtomicU32 = AtomicU32::new(0);
 fn wide(text: &str) -> Vec<u16> {
@@ -70,7 +74,7 @@ fn confirm(owner: HWND, body: &str) -> bool {
 
 // Children inherit membership from this launcher before executing their first
 // instruction. No PID scan, name-based termination, or handle inheritance.
-fn contain_process_tree() -> io::Result<()> {
+fn contain_process_tree() -> io::Result<usize> {
     unsafe {
         let raw = CreateJobObjectW(null(), null());
         if raw.is_null() {
@@ -91,9 +95,8 @@ fn contain_process_tree() -> io::Result<()> {
         }
         // Lifetime is exactly this process. Closing this last handle early
         // would kill the tray itself before it removes its icon.
-        let _process_lifetime_handle = job.into_raw_handle();
+        Ok(job.into_raw_handle() as usize)
     }
-    Ok(())
 }
 
 unsafe extern "system" fn procedure(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -274,7 +277,15 @@ impl Drop for Menu {
     }
 }
 impl Menu {
+    #[cfg(test)]
     fn new(view: &View, pending: Option<Action>) -> io::Result<Self> {
+        Self::build(view, pending, None)
+    }
+    fn build(
+        view: &View,
+        pending: Option<Action>,
+        versions: Option<&releases::Releases>,
+    ) -> io::Result<Self> {
         let raw = unsafe { CreatePopupMenu() };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
@@ -283,7 +294,8 @@ impl Menu {
         let add = |label: &str, op: Option<Action>, enabled: bool| -> io::Result<()> {
             let enabled = enabled
                 && (pending.is_none()
-                    || (op == Some(Action::Exit) && pending != Some(Action::Exit)));
+                    || (op == Some(Action::Exit)
+                        && !matches!(pending, Some(Action::Exit | Action::Install))));
             let flags = if label.is_empty() {
                 MF_SEPARATOR
             } else if enabled {
@@ -307,6 +319,9 @@ impl Menu {
         };
         add(&view.gateway, None, false)?;
         add(&view.board, None, false)?;
+        if pending == Some(Action::Install) {
+            add("正在安装，完成后自动重启", None, false)?;
+        }
         add("", None, false)?;
         add(
             if view.gateway_owned {
@@ -337,6 +352,9 @@ impl Menu {
                 Some(Action::StartGateway),
                 !view.external_gateway,
             )?;
+        }
+        if let Some(versions) = versions {
+            versions.items(&add)?;
         }
         add("", None, false)?;
         add("退出工作台", Some(Action::Exit), true)?;
@@ -373,6 +391,11 @@ impl Menu {
             Action::RestartGateway,
             Action::Exit,
             Action::Occupied,
+            Action::Check,
+            Action::Download,
+            Action::Release,
+            Action::Automatic,
+            Action::Install,
         ]
         .into_iter()
         .find(|a| *a as i32 == id)
@@ -413,24 +436,34 @@ fn acquire(port: u16, class: &[u16]) -> io::Result<Option<OwnedHandle>> {
 }
 
 pub fn run() -> io::Result<()> {
-    let root = env::current_exe()?
-        .parent()
-        .ok_or_else(|| io::Error::other("找不到工作台目录"))?
-        .to_owned();
+    let root = crate::updates::install_dir().ok_or_else(|| io::Error::other("找不到工作台目录"))?;
     run_with(root, notify)
 }
 fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
     // Distribution: only the launcher is at the top level. Cargo builds the
     // three binaries as siblings. Never look up either executable on PATH.
     let app = root.join("app");
-    let components = if app.is_dir() { app } else { root };
+    let components = if app.is_dir() { app } else { root.clone() };
     let port = env::var("OMP_WORKBENCH_PORT")
         .unwrap_or_else(|_| "41741".into())
         .parse()
         .map_err(|_| io::Error::other("OMP_WORKBENCH_PORT 不是有效端口"))?;
     let class = wide(&format!("OMPWorkbench.Tray.Window.{port}"));
-    let Some(_lease) = acquire(port, &class)? else {
-        return Ok(());
+    let inherited = manager::handover::inherited()?;
+    let lease = if inherited.is_some() {
+        None
+    } else {
+        let Some(lease) = acquire(port, &class)? else {
+            return Ok(());
+        };
+        if upgrade::marker(&root).exists() {
+            let backup = std::fs::read_to_string(upgrade::marker(&root)).unwrap_or_default();
+            return Err(io::Error::other(format!(
+                "发现未完成的升级，请先核对备份再启动。\n{}",
+                backup.chars().take(1024).collect::<String>()
+            )));
+        }
+        Some(lease)
     };
     let window = Window::new(&class)?;
     let hwnd = window.0;
@@ -446,21 +479,32 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             "无法在 Windows 通知区域创建工作台图标。请确认资源管理器正在运行。",
         ));
     }
-    contain_process_tree()?;
+    let guards = match inherited {
+        Some(pair) => pair,
+        None => (
+            contain_process_tree()?,
+            lease.as_ref().unwrap().as_raw_handle() as usize,
+        ),
+    };
+    let local = crate::updates::local(&root);
+    let mut versions = releases::Releases::new(root, local.clone());
+    let mut manager = Manager::new(components, port, guards, local, hwnd as usize);
+    if inherited.is_some() {
+        manager.prepare_replacement().map_err(io::Error::other)?;
+        versions.success(&icon);
+    }
+    unsafe {
+        SetTimer(hwnd, UPDATE_TIMER, 30000, None);
+    }
     let (commands, work) = mpsc::channel();
     let (updates, ui) = mpsc::channel();
     let destination = hwnd as usize;
     thread::Builder::new()
         .name("workbench-supervisor".into())
         .spawn(move || {
-            manager::manage(
-                Manager::new(components, port),
-                work,
-                updates,
-                move || unsafe {
-                    PostMessageW(destination as HWND, CHANGED, 0, 0);
-                },
-            )
+            manager::manage(manager, work, updates, move || unsafe {
+                PostMessageW(destination as HWND, CHANGED, 0, 0);
+            })
         })?;
     let mut view = View {
         gateway: "Gateway　正在启动".into(),
@@ -472,7 +516,7 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
     };
     let mut pending = Some(Action::Open);
     commands
-        .send(Action::Open)
+        .send((Action::Open, None))
         .map_err(|_| io::Error::other("无法启动工作台"))?;
     let mut msg = MSG::default();
     loop {
@@ -512,6 +556,12 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
                 Update::Exited => return Ok(()),
             }
         }
+        if let Some(package) = versions.poll(&icon, pending) {
+            commands
+                .send((Action::Install, Some(package)))
+                .map_err(|_| io::Error::other("工作台控制线程已退出。"))?;
+            pending = Some(Action::Install);
+        }
         let result = unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) };
         if result < 0 {
             return Err(io::Error::last_os_error());
@@ -521,6 +571,13 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
         }
         let action = match msg.message {
             CHANGED => continue,
+            WM_TIMER if msg.hwnd == hwnd && msg.wParam == UPDATE_TIMER => {
+                if pending.is_none() {
+                    versions.start(Action::Check, true, &icon, &view)
+                }
+                continue;
+            }
+            crate::updates::UPDATE_MSG if msg.hwnd == hwnd => Some(Action::Install),
             RECREATE | WM_TIMER
                 if msg.hwnd == hwnd && (msg.message == RECREATE || msg.wParam == TIMER) =>
             {
@@ -540,7 +597,7 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             }
             OPEN => Some(Action::Open),
             EXIT => Some(Action::Exit),
-            MENU => match Menu::new(&view, pending) {
+            MENU => match Menu::build(&view, pending, Some(&versions)) {
                 Ok(menu) => menu.choose(hwnd, msg.wParam),
                 Err(_) => {
                     message(hwnd, "暂时无法打开菜单，请重试。", MB_ICONWARNING | MB_OK);
@@ -556,7 +613,21 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             }
         };
         let Some(action) = action else { continue };
+        if pending == Some(Action::Install) {
+            continue;
+        }
         if pending.is_some() && (action != Action::Exit || pending == Some(Action::Exit)) {
+            continue;
+        }
+        if matches!(
+            action,
+            Action::Check
+                | Action::Download
+                | Action::Install
+                | Action::Release
+                | Action::Automatic
+        ) {
+            versions.start(action, false, &icon, &view);
             continue;
         }
         let prompt = match action {
@@ -583,7 +654,7 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             continue;
         }
         commands
-            .send(action)
+            .send((action, None))
             .map_err(|_| io::Error::other("工作台管理线程已退出"))?;
         pending = Some(action);
     }

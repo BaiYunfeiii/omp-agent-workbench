@@ -1,5 +1,6 @@
 """Private-desktop check of the real folder chooser, settings and board submission."""
 from pathlib import Path
+from PIL import Image
 import ctypes as C
 from ctypes import wintypes as W
 from unittest.mock import patch
@@ -83,7 +84,13 @@ def main(gateway, board):
                 time.sleep(2)
                 press(200, 27)
                 path = capture(hwnd, "board-settings")
-                press(928, 325)
+                # The update area changes the height of the centered panel.
+                with Image.open(path) as image:
+                    scale = dpi / 96
+                    pixels = image.convert("RGB")
+                    top = next(y / scale for y in range(pixels.height)
+                               if pixels.getpixel((round(440 * scale), y)) == (255, 255, 255))
+                press(928, top + 76)
                 choose_folder(desk,pid,test.project)
                 y = wait_for_save('board-folder', 938)
                 press(941,y)

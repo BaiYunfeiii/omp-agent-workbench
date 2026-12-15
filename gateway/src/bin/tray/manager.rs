@@ -1,4 +1,6 @@
-//! All process ownership lives on this worker thread. Never wait on the Shell thread.
+pub(super) mod handover;
+use super::package::Package;
+// All process ownership lives on this worker thread. Never wait on the Shell thread.
 use std::{
     ffi::OsString,
     io::{self, BufRead, BufReader, Write},
@@ -36,6 +38,11 @@ pub enum Action {
     StopGateway,
     Exit,
     Occupied,
+    Check,
+    Download,
+    Release,
+    Automatic,
+    Install,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,9 +87,13 @@ fn parse_address(line: &str, port: u16) -> Option<SocketAddrV4> {
 }
 
 impl Gateway {
-    fn spawn(mut command: Command, port: u16) -> io::Result<Self> {
+    fn spawn(mut command: Command, port: u16, upgrading: bool) -> io::Result<Self> {
         let mut process = command
-            .arg("--tray-child")
+            .arg(if upgrading {
+                "--tray-upgrade"
+            } else {
+                "--tray-child"
+            })
             .env("OMP_WORKBENCH_PORT", port.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -124,8 +135,12 @@ impl Gateway {
         writeln!(self.commands, "{cmd}")
             .and_then(|_| self.commands.flush())
             .map_err(|_| error.to_string())?;
-        let deadline =
-            Instant::now() + Duration::from_millis(if cmd == "status" { 500 } else { 1800 });
+        let deadline = Instant::now()
+            + Duration::from_millis(match cmd {
+                "status" => 500,
+                "activate" => 30000,
+                _ => 1800,
+            });
         loop {
             let line = self
                 .lines
@@ -139,7 +154,7 @@ impl Gateway {
     }
 }
 
-fn wait_exit(child: &mut Child, deadline: Duration) -> bool {
+pub(super) fn wait_exit(child: &mut Child, deadline: Duration) -> bool {
     let until = Instant::now() + deadline;
     while Instant::now() < until {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -212,6 +227,10 @@ unsafe extern "system" fn find_window(hwnd: HWND, param: LPARAM) -> i32 {
 }
 
 pub struct Manager {
+    guards: (usize, usize),
+    pub(super) local: String,
+    window_id: usize,
+
     root: PathBuf,
     port: u16,
     gateway: Option<Gateway>,
@@ -221,8 +240,17 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn new(root: PathBuf, port: u16) -> Self {
+    pub fn new(
+        root: PathBuf,
+        port: u16,
+        guards: (usize, usize),
+        local: String,
+        window_id: usize,
+    ) -> Self {
         Self {
+            guards,
+            local,
+            window_id,
             root,
             port,
             gateway: None,
@@ -295,12 +323,13 @@ impl Manager {
     }
 
     fn start_gateway(&mut self) -> Outcome<SocketAddrV4> {
+        self.ensure_consistent()?;
         if self.gateway.is_none() {
             if external_gateway(self.port) {
                 return Err("已有独立启动的 Gateway。请先从原窗口正常退出，再从托盘启动。".into());
             }
             self.gateway = Some(
-                Gateway::spawn(self.command("omp-workbench-gateway.exe"), self.port)
+                Gateway::spawn(self.command("omp-workbench-gateway.exe"), self.port, false)
                     .map_err(|e| format!("无法启动 Gateway，请完整解压工作台。\n{e}"))?,
             );
         }
@@ -331,9 +360,20 @@ impl Manager {
         self.launch_board(address)
     }
 
+    fn ensure_consistent(&self) -> Outcome<()> {
+        if self
+            .root
+            .parent()
+            .is_some_and(|p| super::upgrade::marker(p).exists())
+        {
+            return Err("安装尚未完成，请先检查升级备份。".into());
+        }
+        Ok(())
+    }
     fn launch_board(&mut self, address: SocketAddrV4) -> Outcome<()> {
         self.board = Some(
             self.command("omp-workbench-board.exe")
+                .env(crate::updates::UPDATE_ENV, self.window_id.to_string())
                 .env_remove("OMP_WORKBENCH_SOURCE_TOKEN")
                 .env_remove("OMP_WORKBENCH_LAUNCH")
                 .env_remove("OMP_WORKBENCH_DB")
@@ -399,7 +439,22 @@ impl Manager {
 
     pub fn act(&mut self, action: Action) -> Outcome<()> {
         self.reap();
+        if matches!(
+            action,
+            Action::Open
+                | Action::StartGateway
+                | Action::RestartGateway
+                | Action::RestartBoard
+                | Action::Occupied
+        ) {
+            self.ensure_consistent()?;
+        }
         match action {
+            Action::Check
+            | Action::Release
+            | Action::Download
+            | Action::Automatic
+            | Action::Install => Err("请通过托盘发起更新。".into()),
             Action::Open => self.open(),
             Action::Occupied => {
                 let gateway = self
@@ -506,19 +561,23 @@ impl Manager {
 
 pub fn manage(
     mut manager: Manager,
-    commands: Receiver<Action>,
+    commands: Receiver<(Action, Option<Package>)>,
     events: Sender<Update>,
     wake: impl Fn(),
 ) {
     let mut last = None;
     loop {
-        let action = match commands.recv_timeout(Duration::from_secs(2)) {
-            Ok(action) => Some(action),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
+        let (action, package) = match commands.recv_timeout(Duration::from_secs(2)) {
+            Ok((action, p)) => (Some(action), p),
+            Err(mpsc::RecvTimeoutError::Timeout) => (None, None),
             Err(_) => return,
         };
-        let result = action.map(|op| manager.act(op));
-        if action == Some(Action::Exit) && matches!(result, Some(Ok(()))) {
+        let result = match (action, package) {
+            (Some(Action::Install), Some(p)) => Some(manager.upgrade(p)),
+            _ => action.map(|op| manager.act(op)),
+        };
+        if matches!(action, Some(Action::Exit | Action::Install)) && matches!(result, Some(Ok(())))
+        {
             let _ = events.send(Update::Exited);
             wake();
             return;
