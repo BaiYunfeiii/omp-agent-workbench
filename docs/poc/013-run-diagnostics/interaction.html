@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>OMP 工作台 · 查看错误</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important} :root{font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif;color:#173247;background:#f6f8fa;--teal:#087969;--muted:#536b7d;--line:#dce5eb;--red:#af382d}
+body,h1,h2,h3,p,pre{margin:0}button,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:7px;padding:6px 12px;cursor:pointer;background:white;font-weight:550}button:hover{background:#eef6f5;border-color:#8bb5af}button:focus-visible,select:focus-visible{outline:3px solid #79c7be;outline-offset:2px}button.primary{color:white;background:var(--teal);border-color:var(--teal)}button.primary:hover{background:#08685e}
+header,.row,.brand,footer{display:flex;gap:10px;align-items:center}header{padding:12px 24px;border-bottom:1px solid var(--line);background:white}.brand{font-size:18px;font-weight:700}.logo{border-radius:9px;background:#09665b;width:33px;height:33px;display:flex;gap:4px;justify-content:center;align-items:center}.logo i{display:block;width:3px;height:14px;border-radius:2px;background:white}.logo i:nth-child(2){height:21px}
+.grow{flex:1}.muted,small{color:var(--muted);font-size:13px}main{padding:18px 24px;max-width:1450px;margin:auto}.tabs{margin-bottom:14px}.tabs span,.badge{padding:5px 10px;border-radius:6px;font-size:13px;background:#e9eef3;color:#526878}.tabs span:first-child{background:#d9ede9;color:var(--teal)}
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.lane{background:#eaf0f8;border-radius:14px;padding:12px;min-height:calc(100vh - 150px)}.lane:first-child{background:#f5f0e9}.lane:last-child{background:#e5f2ee}h3{font-size:16px;padding:0 5px 12px}.lane h3 span{display:inline-block;border-radius:5px;background:white;padding:1px 7px;color:#536a7c;font-size:12px;margin-left:6px}.card{background:white;border-radius:11px;border:1px solid #dfe7ec;padding:13px;margin-bottom:10px;box-shadow:0 2px 4px #1b354116}.card strong{display:block;font-size:16px}.card .row{margin-top:10px;justify-content:space-between;flex-wrap:wrap}.card button{font-size:13px;padding:4px 10px}.card .fail{color:var(--red);font-size:13px}.ok{color:var(--teal)}.grey{color:#526878}
+dialog{position:fixed;inset:0;width:min(735px,94vw);margin:auto;padding:0;border:none;border-radius:16px;box-shadow:0 22px 72px #17324742;color:inherit;max-height:94vh;max-height:94dvh;overflow:hidden}dialog .wrap:focus{outline:none}dialog::backdrop{background:#132d4261}
+.wrap{max-height:94vh;max-height:94dvh;display:flex;flex-direction:column}.top{padding:17px 24px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center}.top b{font-size:16px}.top .badge{margin-left:1px;background:#eef3f6;color:#455d6e;padding:3px 8px}.top #close{border:none;font-size:21px;line-height:1;padding:5px 8px}#title{font-size:21px;line-height:1.4;overflow-wrap:anywhere}.body{padding:19px 24px 21px;overflow:auto;min-height:0}
+.meta{display:flex;align-items:center;gap:12px;justify-content:space-between;margin-bottom:14px}.meta select{font-size:13px;max-width:100%;padding:5px 8px}.meta b{font-weight:600}.summary{border-radius:10px;background:#fff4f1;border:1px solid #f6d7cf;padding:15px 17px;margin-bottom:17px}.summary h2{color:#972f26}.summary p{margin-top:5px}.summary.empty{background:#f3f6f8;border-color:var(--line)}.summary.empty h2{color:#183448}
+#next{color:#425968}
+.events{padding:0;margin:8px 0 0;border:1px solid var(--line);border-radius:9px;overflow:hidden;list-style:none}
+.events li{display:grid;grid-template-columns:100px 64px minmax(0,1fr);gap:9px;padding:9px 13px;align-items:baseline;font-size:13px}.events li+li{border-top:1px solid #e8eef2}.events time,code{font-family:Consolas,monospace;font-size:13px}.events time{color:#526a7c}.events li span{color:#496376}.events .bad{background:#fff2ec;color:#a42b21;font-weight:600;box-shadow:inset 3px 0 0 #c2493e}
+.events .emptyline{display:block;padding:18px;color:var(--muted);background:#f7f9fa}.events .bad span{color:inherit}.loghead{font-weight:600}.loghead small{font-weight:400}.copy{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.copy code{color:var(--muted)}footer{padding:14px 24px;flex-wrap:wrap;border-top:1px solid var(--line);background:white}.buttons{display:flex;gap:9px}
+#notice{color:var(--teal);font-size:13px}#raw{border-radius:7px;border:1px solid var(--line);color:inherit;background:#f8fafb;line-height:1.55;resize:vertical;width:100%;min-height:140px;padding:10px;margin-top:10px;font-family:Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (max-width:760px){header{padding:10px 14px;flex-wrap:wrap}main{padding:14px}.board{grid-template-columns:1fr}.lane{min-height:auto}.tabs{flex-wrap:wrap}.tabs small{width:100%}.meta{gap:8px;flex-wrap:wrap}.top,.body,footer{padding:13px 15px}.events li{padding:8px 11px;grid-template-columns:95px auto;gap:3px 8px}.events li div{grid-column:1/-1}.loghead{flex-wrap:wrap;gap:3px}.events time{font-size:12px}footer{justify-content:space-between}.buttons{width:100%}.buttons button{flex:1}#title{font-size:18px}.summary{padding:12px}.brand{font-size:16px}}
+button.cardtitle{font-size:16px;text-align:left;white-space:normal;padding:0;border:none;display:block;background:transparent}button.cardtitle:hover{color:var(--teal);text-decoration:underline}
+.events li div{overflow-wrap:anywhere}.events li span{font:12px Consolas,monospace}.events .bad div{font:600 13px/1.6 Consolas,"Microsoft YaHei UI",monospace}.events .bad span{font-weight:700}details{padding-top:12px}summary{color:#3c596c;cursor:pointer;font-size:13px;width:fit-content}#technical{margin-top:9px;padding:12px 15px;background:#f3f6f8;color:#2d485e;font:13px/1.6 Consolas,monospace;border-radius:7px;white-space:pre-wrap;overflow-wrap:anywhere}dialog:not([open]){display:none}.summary h2{font-weight:650}#close:focus-visible{outline-offset:0} .events time{font-size:13px}
+</style>
+<header><div class="brand"><span class="logo"><i></i><i></i><i></i></span>OMP 工作台</div><div class="grow"></div><small>交互稿 · 全部为示例数据</small></header>
+<main><div class="row tabs"><span>看板　6</span><div class="grow"></div><small>点「查看错误」看本次日志，点标题看任务详情</small></div>
+<div class="board"><section class="lane" id="failed"><h3>待我处理 <span>4</span></h3></section>
+<section class="lane"><h3>进行中 <span>1</span></h3><div class="card"><strong>检查移动端布局</strong><div class="row"><small>运行中</small><small>占用 1 个名额</small></div></div></section>
+<section class="lane"><h3>已结束 <span>1</span></h3><div class="card"><strong>整理上周的访谈记录</strong><div class="row"><small class="ok">已交付</small><small>1 个会话</small></div></div></section></div>
+</main>
+<dialog id="box" aria-label="任务与错误详情"><div id="report" class="wrap" tabindex="-1">
+<div class="top"><b>错误详情</b><span class="badge">示例</span><div class="grow"></div><button id="close" aria-label="关闭">×</button></div>
+<div class="body"><div class="meta"><b id="name"></b><select id="attempt" aria-label="选择这项任务的失败记录"></select></div>
+<section class="summary"><h2 id="title"></h2><p id="next"></p></section>
+<div class="row loghead">相关日志 <div class="grow"></div><small id="context"></small></div>
+<ol class="events" id="rows"></ol><details id="extra"><summary>技术细节</summary><pre id="technical"></pre></details><textarea id="raw" aria-label="可复制的诊断信息" readonly hidden></textarea></div>
+<footer><div class="copy"><code id="code"></code><span role="status" id="notice"></span></div><div class="grow"></div><div class="buttons"><button class="primary" id="copy">复制诊断信息</button><button id="done">关闭</button></div></footer>
+</div>
+<div id="info" class="wrap" tabindex="-1" hidden><div class="top"><b id="taskid"></b><span class="badge">示例</span><div class="grow"></div><button id="back">返回看板</button></div>
+<div class="body"><h2 id="taskname"></h2><div class="row" style="margin-top:16px"><b id="taskstatus" style="color:var(--red)"></b><button id="entry">查看错误</button></div></div></div></dialog>
+<script>
+const $=q=>document.querySelector(q);
+const modal=$('#box'),list=$('#attempt'),raw=$('#raw'),rows=$('#rows');
+const tasks=[
+ {id:'93c71d60',name:'检查项目的启动配置',label:'分派失败',runs:['fa83b260','f85b6213']},
+ {id:'70b31d04',name:'导出本月报表',label:'执行中断',runs:['32ab1039']},
+ {id:'62bfba49',name:'核对接口文档',label:'没找到 OMP',runs:['b72fea31']},
+ {id:'a3ca8124',name:'整理旧版测试记录',label:'上次执行失败',runs:[]}
+];
+// These are short example messages, not a transcript of any real session.
+const attempts={
+ fa83b260:{title:'分派结果缺少 action 字段',hint:'任务还没开始执行。请检查分派程序返回的 JSON。',stage:'分派',component:'router',error:'missing_field',exit:0,ms:1840},
+ f85b6213:{title:'分派超时',hint:'90 秒内没有收到分派结果。请先检查模型连接。',stage:'分派',component:'router',error:'timeout',ms:90000},
+ '32ab1039':{title:'OMP 在执行中退出',hint:'任务已经开始，可能改过文件。请先检查输出目录，再决定是否重试。',stage:'执行',component:'worker',error:'process_exit',exit:17,ms:12873},
+ b72fea31:{title:'找不到 OMP 启动文件',hint:'请确认启动配置中的程序路径仍然有效。',stage:'启动',component:'router',error:'spawn_failed',os:2,ms:4},
+};
+const trace=[
+ ['93c71d60','fa83b260','10:21:35.000','INFO','开始分派任务'],
+ ['93c71d60','f85b6213','09:10:00.000','INFO','开始分派任务'],
+ ['70b31d04','32ab1039','10:21:26.552','INFO','分派完成，启动 OMP'],
+ ['93c71d60','fa83b260','10:21:35.021','INFO','OMP 已启动'],
+ ['70b31d04','32ab1039','10:21:29.218','INFO','已连接执行会话'],
+ ['93c71d60','fa83b260','10:21:36.836','INFO','收到分派结果，进程退出码 0'],
+ ['93c71d60','fa83b260','10:21:36.840','ERROR','missing field `action` at line 1 column 2'],
+ ['70b31d04','32ab1039','10:21:39.425','ERROR','process exited with code 17'],
+ ['70b31d04','32ab1039','10:21:39.429','INFO','进程已退出，项目目录仍被占用'],
+ ['93c71d60','f85b6213','09:11:30.000','ERROR','timed out after 90s'],
+ ['93c71d60','f85b6213','09:11:30.034','INFO','分派进程已结束'],
+ ['62bfba49','b72fea31','10:35:21.005','INFO','准备启动 OMP'],
+ ['62bfba49','b72fea31','10:35:21.009','ERROR','CreateProcessW failed (os error 2)']
+];
+let chosen,origin,copyText,epoch=0;
+const when=id=>trace.find(e=>e[1]===id&&e[3]==='ERROR')[2];
+const make=(tag,text,cls='')=>{const el=document.createElement(tag);el.className=cls;el.textContent=text;return el};
+function dialog(){
+ if(!modal.open)modal.showModal();
+ const current=$('#report').hidden?$('#info'):$('#report');
+ current.focus({preventScroll:true});
+ current.querySelector('.body').scrollTop=0;
+}
+function view(task,start='card'){
+ chosen=task;origin=start;$('#info').hidden=true;$('#report').hidden=false;
+ $('#name').textContent=task.name;
+ list.replaceChildren();
+ task.runs.forEach((id,i)=>{
+   const op=make('option',(i?'上一次':'最近一次')+' · '+when(id).slice(0,8));op.value=id;list.append(op)
+ });
+ list.hidden=task.runs.length<=1;
+ $('#done').textContent=origin==='detail'?'返回任务':'关闭';
+ showRun(task.runs[0]);
+ dialog()
+}
+function showRun(id){
+ ++epoch;
+ const run=attempts[id];
+ const events=trace.filter(e=>e[0]===chosen.id&&e[1]===id).sort((a,b)=>a[2].localeCompare(b[2]));
+ rows.replaceChildren();$('#notice').textContent='';$('#copy').textContent='复制诊断信息';raw.hidden=true;
+ $('#extra').open=false;$('#extra').hidden=!run;
+ $('.summary').classList.toggle('empty',!run);
+ const title=run?.title||'旧版没有保存这次错误的详细原因';
+ const hint=run?.hint||'可以确认任务停在分派阶段。没有找到本次执行会话。';
+ $('#title').textContent=title;$('#next').textContent=hint;
+ $('#context').textContent=run?run.stage+' · '+(run.ms>=1000?Number((run.ms/1000).toFixed(2))+' 秒':run.ms+' 毫秒'):'';
+ $('#code').textContent=run?'诊断编号 '+id:'任务尾号 '+chosen.id;
+ const lines=[];
+ for(const [,,time,level,msg] of events){
+  const row=make('li','',level==='ERROR'?'bad':'');
+  row.append(make('time',time),make('span',level),make('div',msg));rows.append(row);
+  lines.push([time,level,msg].join('  '));
+ }
+ if(!events.length)rows.append(make('li','没有可显示的日志。','emptyline'));
+ const fields=run?{time:'2026-12-15T'+when(id)+'+08:00',component:run.component,code:run.error,elapsedMs:run.ms,exitCode:run.exit,osError:run.os,diagnosticId:id}:{};
+ $('#technical').textContent=Object.entries(fields).filter(([,v])=>v!==undefined).map(([k,v])=>k+'='+v).join('\n');
+ copyText=['OMP 工作台 · 示例数据',$('#code').textContent,title,hint,...lines,$('#technical').textContent].filter(Boolean).join('\n');
+ raw.value=copyText;
+}
+function detail(task){
+ chosen=task;origin='detail';$('#info').hidden=false;$('#report').hidden=true;
+ $('#taskname').textContent=task.name;$('#taskid').textContent='任务 …'+task.id;$('#taskstatus').textContent=task.label;
+ dialog()
+}
+for(const t of tasks){
+ const el=make('article','','card');
+ const title=make('button',t.name,'cardtitle');title.onclick=()=>detail(t);
+ const actions=make('div','','row'), btn=make('button','查看错误');btn.onclick=()=>view(t);
+ actions.append(make('span',t.label,'fail'),btn);el.append(title,actions);
+ $('#failed').append(el)
+}
+$('#entry').onclick=()=>view(chosen,'detail');
+$('#back').onclick=$('#close').onclick=()=>modal.close();
+$('#done').onclick=()=>origin==='detail'?detail(chosen):modal.close();
+list.onchange=()=>showRun(list.value);
+modal.addEventListener('close',()=>{++epoch;$('#notice').textContent=''});
+modal.addEventListener('cancel',event=>{if(origin==='detail'&&!$('#report').hidden){event.preventDefault();detail(chosen)}});
+modal.addEventListener('click',e=>{if(e.target===modal)modal.close()});
+$('#copy').onclick=async()=>{
+ const version=epoch;
+ try{
+    await navigator.clipboard.writeText(copyText);
+    if(version===epoch)$('#copy').textContent='已复制';
+ }catch{
+    if(version!==epoch)return;
+    raw.hidden=false;raw.select();raw.scrollIntoView({block:'nearest'});
+    $('#notice').textContent='请按 Ctrl+C 复制';
+ }
+};
+view(tasks[0]);
+</script></body></html>
