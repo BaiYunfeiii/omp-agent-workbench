@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>工作台更新 · 托盘交互预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#122f3b;background:#edf2f5;font:14px/1.6 'Segoe UI','Microsoft YaHei',sans-serif;--green:#087969;--muted:#526b78;--line:#dce5e9}
+main{max-width:850px;margin:auto;padding:clamp(16px,5vh,46px) 20px}
+header,nav,.title,.actions,.taskbar,.mark,.tray,.line,.icon{display:flex;align-items:center}
+header,nav,.title,.actions,.tray,.line{gap:10px}
+header,nav,.actions{flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:16px}
+nav{gap:8px}h1,h2,p,ul{margin:0}h1{font-size:18px;font-weight:650}h2{font-size:20px;line-height:1.4;letter-spacing:.01em;font-weight:650}
+button,select{font:inherit;color:inherit;background:#fff;border:1px solid #cfdbdf;border-radius:7px;padding:6px 13px;min-height:34px;cursor:pointer}
+button:hover:not([disabled]),select:hover{border-color:#93beba;background:#f2fbf8}
+button:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid #40a59780;outline-offset:2px}
+button[disabled]{opacity:.45;cursor:default}
+button.primary{background:var(--green);border-color:var(--green);color:white;min-width:108px;font-weight:550}
+button.primary:hover:not([disabled]){background:#036459}
+button.flat,.flat{color:var(--green);background:none;border:0;padding:0;min-height:0}
+button.flat:hover:not([disabled]){background:none;text-decoration:underline}
+small,nav,.hint{color:var(--muted);font-size:13px}
+.screen{border-radius:18px;overflow:hidden;border:1px solid #cddce2;box-shadow:0 3px 6px #103b5310;background:radial-gradient(ellipse at 77% 18%,#d9eee9,transparent 70%),linear-gradient(135deg,#e5edf4,#c4d8e7)}
+.stage{position:relative;min-height:405px;display:grid;align-items:center;justify-items:center;padding:30px}
+.window,.menu{width:min(100%,450px);background:white;border:1px solid #c6d4dd;border-radius:14px;box-shadow:0 18px 42px -12px #1c405335,0 2px 7px #192b3714;overflow:hidden}
+.title{background:#f8fafb;padding:11px 16px;font-weight:600}
+.mark{justify-content:center;gap:2px;width:22px;height:22px;background:var(--green);border-radius:5px;flex-shrink:0}
+.mark i{height:11px;width:2px;background:#fff;border-radius:1px}.mark i:nth-child(2){height:7px}.mark i:nth-child(3){height:14px}
+.spacer{flex:1}.close{border:0;line-height:22px;color:var(--muted);font-size:22px;background:none;padding:0;min-height:28px;width:30px}
+.info{padding:22px;min-height:145px;display:grid;grid-template-columns:42px 1fr;gap:15px}
+.info p{color:var(--muted);margin:5px 0 11px}
+.icon{width:42px;height:42px;color:var(--green);background:#e2f4ef;border-radius:13px;justify-content:center}
+.icon.note{color:#915608;background:#fff1d9}.icon.bad{color:#b64c40;background:#fcece8}
+svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
+.actions{padding:14px 20px;justify-content:flex-end;border-top:1px solid var(--line);background:#fcfdfd}
+details{font-size:13px;color:var(--muted);overflow-wrap:anywhere}summary{cursor:pointer;color:var(--green);width:fit-content}
+ul{padding:7px 0 0 18px}.track{border-radius:30px;background:#e5edee;height:6px;overflow:hidden}
+.track span{display:block;height:100%;background:var(--green);border-radius:30px;transition:width .16s}
+.spin svg{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spin svg{animation:none}.track span{transition:none}}
+.taskbar{min-height:54px;padding:6px 13px;background:#f6f9fcd9;border-top:1px solid #ffffffaa;gap:12px}
+.tray{background:#ffffffb0;padding:7px 9px;font-size:13px}
+.menu{width:min(100%,272px);padding:6px;display:grid;gap:4px;position:absolute;right:16px;bottom:12px}
+.menu button{text-align:left;border:none}.menu .line{padding:7px 12px;color:var(--muted)}
+.menu .pick{color:var(--green);background:#e9f6f3;font-weight:600}.menu hr{height:1px;background:var(--line);border:none;margin:0}
+.hint{margin-top:14px}.taskbar small{padding-left:5px}.version{font-size:13px;line-height:1.45}
+[hidden]{display:none!important}
+@media(max-width:560px){main{padding:16px 12px}.stage{padding:12px;min-height:395px}.info{grid-template-columns:1fr;gap:10px;padding:17px}.icon{width:34px;height:34px}.icon svg{width:19px;height:19px}.actions{padding:13px}.menu{right:10px}.taskbar small{font-size:12px}.title{padding:10px 13px}h2{font-size:18px}nav{font-size:12px}.tray{padding:6px}.tray .mark{display:none}}
+</style>
+<main>
+<header>
+  <div class="line"><h1>托盘更新</h1><small>交互预览</small></div>
+  <nav aria-label="预览控制">
+    <select id="scene" aria-label="演示场景">
+      <option value="new">发现新版</option>
+      <option value="busy">有任务运行</option>
+      <option value="draft">草稿未保存</option>
+      <option value="offline">检查失败</option>
+      <option value="broken">校验失败</option>
+      <option value="latest">已是最新</option>
+    </select>
+    <button id="again">从托盘开始</button>
+  </nav>
+</header>
+<div class="screen">
+  <div class="stage">
+    <section id="panel" class="window" role="region" aria-labelledby="heading">
+      <div class="title"><span class="mark"><i></i><i></i><i></i></span>工作台更新<span class="spacer"></span><button id="close" class="close" aria-label="收起更新窗口">×</button></div>
+      <div class="info">
+        <div class="icon" id="symbol" aria-hidden="true"></div>
+        <div>
+          <div aria-live="polite" aria-atomic="true"><h2 id="heading"></h2><p id="body"></p></div>
+          <div id="extra"></div>
+        </div>
+      </div>
+      <div class="actions" id="actions"></div>
+    </section>
+    <div class="menu" id="menu" hidden>
+      <div class="line"><span class="mark"><i></i><i></i><i></i></span>OMP 工作台<span class="spacer"></span><span id="version"></span></div>
+      <hr><button class="pick" id="entry"></button>
+    </div>
+    <button id="restore" hidden>查看更新进度</button>
+  </div>
+  <div class="taskbar">
+    <small>本地模拟，不联网、不重启</small><span class="spacer"></span>
+    <button class="tray" id="tray" aria-controls="menu" aria-haspopup="true"><span class="mark"><i></i><i></i><i></i></span><span id="tip">托盘图标</span></button>
+  </div>
+</div>
+<div class="hint" id="hint"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const icons={down:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',check:'m4 13 5 5L20 6',wait:'M12 2a10 10 0 1 0 10 10M12 6v6l4 2',spin:'M22 12A10 10 0 1 1 12 2',alert:'M12 8v5m0 4v.1M12 2 1 21h22Z',file:'M5 2h9l5 5v15H5Z M14 2v6h5M9 12h6M9 16h6'};
+let state,scenario,timer,pct,board,installed=false,attempted=false;
+const label=()=>({idle:'检查更新…',checking:'正在检查…',found:'有新版本…',loading:'正在下载…',verify:'正在校验…',ready:'已可安装…',busy:'等待任务结束…',draft:'请保存草稿…',install:'正在更新…',done:'检查更新…',latest:'检查更新…',failed:'重新检查…',damaged:'重新下载…'})[state];
+function sync(){
+  $('tip').textContent=state==='loading'?'正在下载 '+pct+'%':state==='ready'?'已可安装':'托盘图标';
+  $('entry').textContent=label();
+  $('version').textContent=installed?'v0.1.8':'v0.1.7';
+  $('tray').setAttribute('aria-expanded',String(!$('menu').hidden));
+  $('restore').textContent=board?'返回更新窗口':state==='idle'||state==='done'||state==='latest'?'打开托盘菜单':'查看更新进度';
+}
+function surface(which){
+  $('panel').hidden=which!=='panel';
+  $('menu').hidden=which!=='menu';
+  $('restore').hidden=which!=='hidden';
+  $('hint').textContent={menu:'这里只展示托盘里与更新有关的菜单项。点它开始检查。',panel:'在同一个窗口继续。下载时可以收起，安装前由你确认重启。',hidden:'点右下角的托盘图标也能继续。'}[which];
+  sync();
+}
+function action(id,text,fn,kind=''){
+  const b=document.createElement('button');
+  b.id=id;b.textContent=text;b.className=kind;
+  b.onclick=e=>{if(e.detail<2)fn()};$('actions').append(b);
+}
+function set(s){
+  clearTimeout(timer);state=s;board=false;sync();
+  const ui={
+    idle:['down','检查更新',''],
+    checking:['spin','正在检查更新…','当前版本 v0.1.7'],
+    found:['down','发现新版 v0.1.8','当前 v0.1.7 · Windows x64 · 9.3 MB'],
+    loading:['down','正在下载 v0.1.8','下载期间可以继续工作。'],
+    verify:['spin','正在校验安装包…','正在核对下载的文件。'],
+    ready:['check','可以安装 v0.1.8','将关闭看板和后台，备份任务与配置后重启。'],
+    busy:['wait','还有 1 个任务在运行','新版已下载。任务结束后，由你决定何时重启。'],
+    draft:['file','请先处理未提交的草稿','新版已下载。回到看板处理草稿后再安装。'],
+    failed:['alert','无法连接 GitHub','请检查网络后重试。'],
+    damaged:['alert','安装包校验失败','请重新下载。当前版本可以继续使用。'],
+    install:['spin','正在更新，请勿退出','正在备份任务和配置…'],
+    done:['check','已更新到 v0.1.8','工作台已重启，备份已保留。'],
+    latest:['check','已是最新版本','当前版本 v0.1.8']
+  }[s];
+  $('heading').textContent=ui[1];$('body').textContent=ui[2];
+  $('symbol').className='icon '+({spin:'spin',wait:'note',file:'note',alert:'bad'}[ui[0]]||'');
+  $('symbol').innerHTML='<svg viewBox="0 0 24 24"><path d="'+icons[ui[0]]+'"/></svg>';
+  $('actions').replaceChildren();$('extra').replaceChildren();$('close').disabled=s==='install';
+  const next=(id,name,fn)=>action(id,name,fn,'primary');
+  const later=()=>action('later','稍后',hide);
+  if(s==='found'){
+    $('extra').innerHTML='<details><summary>查看更新内容</summary><ul><li>记住已选的启动配置</li><li>修复缺少主 Worker 的旧配置</li><li>新建任务时提示工具限制</li></ul></details>';
+    later();next('download','下载新版',download);
+  }else if(s==='ready'){
+    $('extra').innerHTML='<details><summary>安装与备份位置</summary><p>当前安装目录 · D:&#92;Apps&#92;OMP<br>数据备份 · %LOCALAPPDATA%&#92;OMP-Agent-Workbench&#92;backups</p><p>请先保存草稿。重启后可能继续派工。</p></details>';
+    later();next('install','安装并重启',()=>{set('install');timer=setTimeout(()=>{$('body').textContent='正在安装新版…';timer=setTimeout(()=>{installed=true;set('done')},800)},800)});
+  }else if(s==='busy'||s==='draft'){
+    later();next('resolve',s==='busy'?'查看占用任务':'回到看板',()=>{
+      board=true;$('actions').replaceChildren();$('heading').textContent=s==='busy'?'正在运行 · 整理项目文档':'新建任务 · 草稿';
+      $('body').textContent='此处模拟回到看板，实际使用时会打开对应任务或草稿。';
+      action('back','返回更新',()=>set(s));next('clear',s==='busy'?'模拟任务结束':'模拟已处理草稿',()=>set('ready'));
+    });
+  }else if(s==='failed'||s==='damaged'){
+    later();next('retry',s==='failed'?'重试':'重新下载',s==='failed'?check:download);
+  }else if(s==='done'||s==='latest'){
+    next('finish','完成',hide);
+  }else if(s==='install'){
+    $('actions').textContent='安装完成后将自动重启';
+  }else if(s!=='idle'){
+    if(s==='loading')$('extra').innerHTML='<div class="line"><div class="track spacer" role="progressbar" aria-label="下载进度"><span id="progress"></span></div><small id="percent"></small></div>';
+    action('hide','收起',hide);
+  }
+}
+function check(){
+  set('checking');timer=setTimeout(()=>{
+    set(installed?'latest':scenario==='offline'&&!attempted?'failed':'found');attempted=true;
+  },600);
+}
+function download(){
+  set('loading');pct=0;
+  const tick=()=>{
+    $('progress').style.width=pct+'%';$('progress').parentNode.setAttribute('aria-valuenow',pct);
+    $('percent').textContent=pct+'%';sync();
+    if(pct<100){pct+=5;timer=setTimeout(tick,110);return}
+    set('verify');
+    timer=setTimeout(()=>{
+      if(scenario==='broken'){scenario='new';set('damaged')}
+      else set(scenario==='busy'||scenario==='draft'?scenario:'ready');
+    },520);
+  };tick();
+}
+function hide(){if(state==='install')return;surface('hidden')}
+function menu(){if(state==='install')return;surface($('menu').hidden?'menu':'hidden')}
+function openPanel(){
+  surface('panel');
+  if(['idle','done','latest','failed'].includes(state))check();
+  else if(state==='damaged')download();
+}
+function reset(full){
+  scenario=$('scene').value;installed=scenario==='latest';attempted=false;
+  set('idle');surface(full?'menu':'panel');
+  if(!full){if(scenario==='new')set('found');else if(['busy','draft'].includes(scenario))set(scenario);else check()}
+}
+$('entry').onclick=openPanel;$('restore').onclick=()=>{if(['idle','done','latest'].includes(state))surface('menu');else surface('panel')};
+$('close').onclick=hide;$('tray').onclick=menu;$('tray').oncontextmenu=e=>{e.preventDefault();menu()};
+$('again').onclick=()=>reset(true);$('scene').onchange=()=>reset(false);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hide()});
+reset(false);
+</script>
+</html>
