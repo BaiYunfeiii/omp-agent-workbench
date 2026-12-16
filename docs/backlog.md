@@ -91,7 +91,7 @@
 
 ### B093 托盘更新只打开一次菜单
 
-**v0.1.9 本地构建已验。** [实际操作与验证](releases/updates.md) · [操作对照与验收](poc/015-update-check/README.md#b093-托盘只打开一次) · [试用更新小窗](poc/015-update-check/tray-update.html)。手动检查后在同一窗口下载并确认重启。下载可以收起，阻塞原因和重试留在原处，任务结束不自动重启。GitHub 限流显示倒计时，到期可以重试。
+**v0.1.9 本机已验。** [实际操作与验证](releases/updates.md) · [操作对照与验收](poc/015-update-check/README.md#b093-托盘只打开一次) · [试用更新小窗](poc/015-update-check/tray-update.html)。手动检查后在同一窗口下载并确认重启。下载可以收起，阻塞原因和重试留在原处，任务结束不自动重启。GitHub 限流显示倒计时，到期可以重试。
 
 ## 相关验证项
 

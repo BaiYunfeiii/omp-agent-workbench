@@ -4,18 +4,18 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
-**v0.1.9 本地构建，尚未发布。** 新的[托盘更新小窗](docs/releases/updates.md)只需右键一次。可以收起下载窗口，安装前由你确认。遇到 GitHub 请求限制时能看到剩余等待时间。
+## Windows x64 · v0.1.9
 
-## Windows x64 · v0.1.8
+[下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.9/omp-agent-workbench-v0.1.9-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.9/omp-agent-workbench-v0.1.9-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.9)
 
-[下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.8/omp-agent-workbench-v0.1.8-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.8/omp-agent-workbench-v0.1.8-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.8)
+**托盘更新只需右键一次。** 点「检查更新…」，在同一个[更新小窗](docs/releases/updates.md)里下载并确认重启。遇到 GitHub 请求限制时会显示倒计时，到期后可以重试。
 
-**v0.1.7 可以直接[检查更新](docs/releases/updates.md)。** 从 v0.1.6 或更早版本升级，请先手动换包。升级前处理已保存的会话，备份启动配置和数据库。手动备份前等任务结束，退出托盘及单独运行的 Gateway。默认数据库在 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`。v0.1.6 至本版都使用 V18，更早的程序无法打开升级后的库。
+**从 v0.1.7 或 v0.1.8 升级**，可在看板「设置 → 工作台更新」中检查和下载。从 v0.1.6 或更早版本升级，请先手动换包。升级前处理已保存的会话，备份启动配置和数据库。手动备份前等任务结束，退出托盘及单独运行的 Gateway。默认数据库在 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`。v0.1.6 至本版都使用 V18，更早的程序无法打开升级后的库。
 
 **看板主任务只用 `boardWorker`。** 新建时看到缺少主 Worker，直接点「修复主 Worker」。确认后托盘保留原文件、启用新配置并记住选择。此时可核对草稿再提交。已经保存的任务仍需在原卡点「开始任务」。[配置切换与限制](docs/releases/board-tasks.md#修复与记住配置)
 
 1. 完整解压到新文件夹，保留 `app` 目录。双击顶层 **`omp-workbench.exe`**，托盘会启动 Gateway 和看板。首次未配置时只收件，无需安装 OMP。
-2. 在「设置」中选默认工作目录。要自动执行或接续会话，先确认 OMP 能正常对话，再按[配置 OMP](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.8/docs/releases/board-tasks.md#配置-omp)生成新文件，点「选择并记住」。手动换包请核对扩展路径。**新配置沿用本机 OMP 的工具和审批策略，包括免审设置。**
+2. 在「设置」中选默认工作目录。要自动执行或接续会话，先确认 OMP 能正常对话，再按[配置 OMP](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.9/docs/releases/board-tasks.md#配置-omp)生成新文件，点「选择并记住」。手动换包请核对扩展路径。**新配置沿用本机 OMP 的工具和审批策略，包括免审设置。**
 3. 点「＋ 新建任务」写下要求，可临时换目录，或选一个已退出的会话继续。未启用自动执行时先保存，配置后回到原卡点「开始任务」。
 4. 后台任务可从卡片「接入终端」，按 `Ctrl+]` 断开显示。符合条件的文字讨论可「保存并退出」，释放并发名额，稍后「回复并继续」。审批和表单请在原会话处理。
 5. 任务失败时点[「查看错误」](docs/releases/diagnostics.md)，可看原因、建议和本次相关日志，或复制诊断信息。旧版未记录的错误无法找回。
@@ -25,15 +25,15 @@
 
 默认启动会将缺失的两枚凭据保存为 Windows 当前用户环境变量，**同账号程序可以读取明文凭据**。已用 OMP 19.2.1 和本机模拟模型联测。
 
-[启动、配置与升级](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.8/docs/releases/board-tasks.md) · [验收与工具检查](docs/releases/owner-review.md) · [查看错误与日志](docs/releases/diagnostics.md) · [后台终端与保存会话](docs/releases/background-sessions.md) · [整理卡片与查看占用](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.8/docs/releases/board-tasks.md#整理卡片) · [托盘管理](docs/releases/tray.md) · [分步启动与凭据轮换](docs/releases/QUICKSTART.md)
+[启动、配置与升级](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.9/docs/releases/board-tasks.md) · [验收与工具检查](docs/releases/owner-review.md) · [查看错误与日志](docs/releases/diagnostics.md) · [后台终端与保存会话](docs/releases/background-sessions.md) · [整理卡片与查看占用](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.9/docs/releases/board-tasks.md#整理卡片) · [托盘管理](docs/releases/tray.md) · [分步启动与凭据轮换](docs/releases/QUICKSTART.md)
 
 ## 从这里开始
 
 - [检查更新的初版规划](docs/poc/015-update-check/README.md) · [检查交互稿](docs/poc/015-update-check/interaction.html) · [实际用法](docs/releases/updates.md)
 
-- [分派记录、Worker 工具和本人验收](docs/poc/014-routing-review/README.md) · [交付后退出与卡片操作评审](docs/poc/014-routing-review/operations.md) · [试用交互稿](docs/poc/014-routing-review/interaction.html)（设计示例，实际用法见上方 v0.1.8 说明）
+- [分派记录、Worker 工具和本人验收](docs/poc/014-routing-review/README.md) · [交付后退出与卡片操作评审](docs/poc/014-routing-review/operations.md) · [试用交互稿](docs/poc/014-routing-review/interaction.html)（设计示例，实际用法见上方 v0.1.9 说明）
 
-- [卡片归档与回收站设计](docs/poc/012-board-review/README.md) · [交互稿](docs/poc/012-board-review/interaction.html) · [53 项操作评审](docs/poc/012-board-review/controls.md) · [为什么 Worker 会打开终端](docs/poc/012-board-review/terminal.md)（历史评审与交互稿，实际用法见上方 v0.1.8 说明）
+- [卡片归档与回收站设计](docs/poc/012-board-review/README.md) · [交互稿](docs/poc/012-board-review/interaction.html) · [53 项操作评审](docs/poc/012-board-review/controls.md) · [为什么 Worker 会打开终端](docs/poc/012-board-review/terminal.md)（历史评审与交互稿，实际用法见上方 v0.1.9 说明）
 - [新建任务与工作目录 · 设计稿](docs/poc/011-session-adoption/README.md) · [试设默认目录](docs/poc/011-session-adoption/interaction.html#settings) · [试选会话](docs/poc/011-session-adoption/interaction.html#sessions) · [技术方案](docs/poc/011-session-adoption/technical.md)
 - [MVP 试用与验收](docs/releases/mvp.md) · [接单与定位](docs/releases/increment-1.md) · [电子钱包独立验证](docs/releases/increment-2.md) · [并行与恢复](docs/releases/increment-3.md) · [待办](docs/backlog.md)
 - [产品设计图册](docs/poc/008-prd-to-test/design.html) · [产品 PDF](docs/poc/008-prd-to-test/design.pdf) · [访谈原意](docs/poc/008-prd-to-test/discovery.md)

@@ -1,6 +1,6 @@
 # Windows 托盘入口 · B078
 
-2026-12-16 · Windows x64 · v0.1.9 本地构建 · [启动和升级](board-tasks.md) · [D45](../architecture.md#d45-windows-托盘入口)
+2026-12-16 · Windows x64 · v0.1.9 · [启动和升级](board-tasks.md) · [D45](../architecture.md#d45-windows-托盘入口)
 
 双击顶层的 `omp-workbench.exe`。完整的 `app` 文件夹跟它放在一起。入口先向 Windows 注册常驻图标，再启动隐藏的 Gateway。收到预期的本机监听地址后才启动看板。默认端口为 41741。已运行的同端口入口会收到打开看板的请求。
 

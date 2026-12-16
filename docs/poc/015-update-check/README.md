@@ -8,7 +8,7 @@
 
 ## B093 托盘只打开一次
 
-**已确认，v0.1.9 本地构建已实现。** [原生窗口与验证范围](../../releases/updates.md)。以下保留交互设计。 [试用更新小窗](tray-update.html) · [查看安装确认界面](tray-update.png)。预览用 v0.1.7 升级到 v0.1.8 的例子，点「从托盘开始」可走完整流程。所有操作都在本地模拟。
+**v0.1.9 已实现。** [原生窗口与验证范围](../../releases/updates.md)。以下保留交互设计。 [试用更新小窗](tray-update.html) · [查看安装确认界面](tray-update.png)。预览用 v0.1.7 升级到 v0.1.8 的例子，点「从托盘开始」可走完整流程。所有操作都在本地模拟。
 
 [v0.1.8 的右键菜单](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.8/gateway/src/bin/tray/mod.rs)选择一项随即关闭。[检查和下载](https://github.com/BaiYunfeiii/omp-agent-workbench/blob/v0.1.8/gateway/src/bin/tray/releases.rs)异步完成，消息只提示结果。假设还没检查、没有缓存且任务空闲，走托盘路径需要三次打开菜单，依次点「检查更新」「下载新版」「安装并重启」，最后还要确认。现有[看板设置](../../../board/src/version.rs)可以连续操作，安装前仍需托盘确认。
 
