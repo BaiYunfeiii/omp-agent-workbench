@@ -16,6 +16,8 @@ fn right_click_menu_contains_both_states_and_the_single_exit() {
             board_owned: false,
             external_gateway: false,
             occupied: Some(0),
+            board_pid: None,
+            hold: None,
             launch: false,
             saved: false,
             missing: false,

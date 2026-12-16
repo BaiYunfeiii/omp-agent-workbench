@@ -4,6 +4,8 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+**v0.1.9 本地构建，尚未发布。** 新的[托盘更新小窗](docs/releases/updates.md)只需右键一次。可以收起下载窗口，安装前由你确认。遇到 GitHub 请求限制时能看到剩余等待时间。
+
 ## Windows x64 · v0.1.8
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.8/omp-agent-workbench-v0.1.8-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.8/omp-agent-workbench-v0.1.8-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.8)

@@ -5,6 +5,7 @@ mod package;
 mod releases;
 #[cfg(test)]
 mod tests;
+mod update_window;
 mod upgrade;
 
 use manager::{Action, Manager, Update, View};
@@ -411,10 +412,6 @@ impl Menu {
             Action::Exit,
             Action::Occupied,
             Action::Check,
-            Action::Download,
-            Action::Release,
-            Action::Automatic,
-            Action::Install,
             Action::Choose,
             Action::Repair,
             Action::Remember,
@@ -551,6 +548,8 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
         board_owned: false,
         external_gateway: false,
         occupied: None,
+        board_pid: None,
+        hold: None,
         launch: false,
         saved: false,
         missing: false,
@@ -582,7 +581,9 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
                     }
                     let exiting = pending.take() == Some(Action::Exit);
                     if let Err(error) = result {
-                        if exiting {
+                        if completed == Action::Install {
+                            versions.failure(error);
+                        } else if exiting {
                             if confirm(
                                 hwnd,
                                 &format!("{error}\n仍有程序未正常退出。强制结束本次启动的进程？"),
@@ -597,7 +598,7 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
                 Update::Exited => return Ok(()),
             }
         }
-        if let Some(package) = versions.poll(&icon, pending) {
+        if let Some(package) = versions.poll(&icon, &view, pending) {
             commands
                 .send((Action::Install, Some(package)))
                 .map_err(|_| io::Error::other("工作台控制线程已退出。"))?;
@@ -610,15 +611,28 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
         if result == 0 {
             return Ok(());
         }
+        if versions.handle(&msg) {
+            continue;
+        }
         let action = match msg.message {
+            WM_NULL => versions.input(&icon, &view, pending),
+            crate::updates::DRAFT_MSG if msg.hwnd == hwnd => {
+                versions.draft(msg.wParam as u32, msg.lParam != 0);
+                continue;
+            }
             CHANGED => continue,
             WM_TIMER if msg.hwnd == hwnd && msg.wParam == UPDATE_TIMER => {
                 if pending.is_none() {
-                    versions.start(Action::Check, true, &icon, &view)
+                    versions.automatic(&icon)
                 }
                 continue;
             }
-            crate::updates::UPDATE_MSG if msg.hwnd == hwnd => Some(Action::Install),
+            crate::updates::UPDATE_MSG if msg.hwnd == hwnd => {
+                if pending.is_none() && !versions.locked() {
+                    versions.open(&icon, &view, true);
+                }
+                continue;
+            }
             crate::updates::CHOOSE_MSG if msg.hwnd == hwnd => Some(Action::Choose),
             crate::updates::REPAIR_MSG if msg.hwnd == hwnd => Some(Action::Repair),
             crate::updates::REMEMBER_MSG if msg.hwnd == hwnd => Some(Action::Remember),
@@ -641,7 +655,15 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             }
             OPEN => Some(Action::Open),
             EXIT => Some(Action::Exit),
-            MENU => match Menu::build(&view, pending, Some(&versions)) {
+            MENU => match Menu::build(
+                &view,
+                if versions.locked() {
+                    Some(Action::Install)
+                } else {
+                    pending
+                },
+                Some(&versions),
+            ) {
                 Ok(menu) => menu.choose(hwnd, msg.wParam),
                 Err(_) => {
                     message(hwnd, "暂时无法打开菜单，请重试。", MB_ICONWARNING | MB_OK);
@@ -657,21 +679,14 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
             }
         };
         let Some(action) = action else { continue };
-        if pending == Some(Action::Install) {
+        if pending == Some(Action::Install) || versions.locked() {
             continue;
         }
         if pending.is_some() && (action != Action::Exit || pending == Some(Action::Exit)) {
             continue;
         }
-        if matches!(
-            action,
-            Action::Check
-                | Action::Download
-                | Action::Install
-                | Action::Release
-                | Action::Automatic
-        ) {
-            versions.start(action, false, &icon, &view);
+        if action == Action::Check {
+            versions.open(&icon, &view, false);
             continue;
         }
         let prompt = match action {

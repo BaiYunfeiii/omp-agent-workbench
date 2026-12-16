@@ -8,6 +8,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::{
@@ -29,12 +33,17 @@ pub const FILES: [&str; 8] = [
     "THIRD-PARTY-NOTICES.txt",
     "BUILDINFO.json",
 ];
+pub const DRAFT_MSG: u32 = 0x8000 + 87;
 pub const UPDATE_MSG: u32 = 0x8000 + 83;
 pub const CHOOSE_MSG: u32 = 0x8000 + 84;
 pub const REPAIR_MSG: u32 = 0x8000 + 85;
 pub const REMEMBER_MSG: u32 = 0x8000 + 86;
 pub const SELECTION_ENV: &str = "OMP_WORKBENCH_PROFILE_STATE";
 pub const UPDATE_ENV: &str = "OMP_WORKBENCH_INSTALL_WINDOW";
+const THROTTLE: &str = "GitHub 要求稍后再试。";
+const QUOTA: &str = "GitHub 匿名请求额度已用完。";
+pub type Progress = Arc<AtomicUsize>;
+pub const VERIFYING: usize = usize::MAX;
 const INVALID: &str = "发布信息不完整，无法确认新版本。";
 pub const OFFICIAL: &str = "https://github.com/BaiYunfeiii/omp-agent-workbench/releases";
 pub fn ensure(ok: bool, msg: &str) -> Result<()> {
@@ -234,6 +243,7 @@ struct ApiRelease {
     draft: bool,
     prerelease: bool,
     assets: Vec<Asset>,
+    body: Option<String>,
 }
 #[derive(Deserialize)]
 struct Asset {
@@ -253,7 +263,42 @@ impl Asset {
             .to_ascii_lowercase()
     }
 }
+// Read-only plain text for the expandable changelog, never executable markup.
+// Identity and downloaded file verification do not depend on the release prose.
+fn excerpt(body: &str) -> String {
+    let mut notes = String::new();
+    for line in body.lines().take(80) {
+        let line = line
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .replace("**", "")
+            .replace('`', "");
+        if line.is_empty() || line.contains("](") || line.contains("://") {
+            continue;
+        }
+        if !notes.is_empty() {
+            notes.push_str("\r\n");
+        }
+        notes.extend(
+            line.chars()
+                .filter(|c| {
+                    !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+                .take(350),
+        );
+        if notes.len() > 2300 {
+            notes.push('…');
+            break;
+        }
+    }
+    notes
+}
+#[cfg(test)]
 fn parse_release(data: &[u8]) -> Result<Release> {
+    parse_metadata(data).map(|(r, _)| r)
+}
+fn parse_metadata(data: &[u8]) -> Result<(Release, String)> {
     let meta: ApiRelease = serde_json::from_slice(data).map_err(|_| INVALID)?;
     ensure(
         !meta.draft && !meta.prerelease && meta.id != 0 && version(&meta.tag_name).is_some(),
@@ -284,7 +329,7 @@ fn parse_release(data: &[u8]) -> Result<Release> {
             rel.checksum_hash = a.hash();
         }
     }
-    Ok(rel)
+    Ok((rel, excerpt(meta.body.as_deref().unwrap_or_default())))
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -296,6 +341,8 @@ pub struct State {
     pub rate_until: u64,
     pub release: Option<Release>,
     pub failure: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 impl State {
     pub fn read() -> Self {
@@ -325,12 +372,32 @@ impl State {
     pub fn badge(&self, local: &str) -> bool {
         self.available(local).is_some_and(|r| r.tag != self.skipped)
     }
+    pub fn retry_notice(&self, at: u64) -> Option<String> {
+        let remaining = self.rate_until.saturating_sub(at);
+        if remaining > 0 {
+            let reason = if self.failure.as_deref() == Some(QUOTA) {
+                "GitHub 匿名请求额度已用完"
+            } else {
+                "GitHub 要求暂停请求"
+            };
+            let delay = if remaining < 60 {
+                format!("{remaining} 秒")
+            } else {
+                format!("{} 分 {:02} 秒", remaining / 60, remaining % 60)
+            };
+            return Some(format!("{reason}，{delay}后可重试。"));
+        }
+        if matches!(
+            self.failure.as_deref(),
+            Some(THROTTLE | QUOTA | "GitHub 暂时限制访问。")
+        ) {
+            return Some("等待时间已过，可以重试。".into());
+        }
+        None
+    }
     pub fn headline(&self, local: &str) -> String {
-        if self.rate_until > now() {
-            return format!(
-                "GitHub 暂时限制访问，{} 分钟后可重试。",
-                (self.rate_until - now().min(self.rate_until)).div_ceil(60)
-            );
+        if let Some(notice) = self.retry_notice(now()) {
+            return notice;
         }
         if let Some(text) = &self.failure {
             return format!("本次检查失败。{text}");
@@ -397,9 +464,10 @@ fn fresh(automatic: bool) -> Result<State> {
         modify(|s| s.attempt = now())?;
     }
     let result = network::get(true, format!("/repos/{REPO}/releases/latest"), 1024 * 1024)
-        .and_then(|b| parse_release(&b));
+        .and_then(|b| parse_metadata(&b));
     match result {
-        Ok(rel) => modify(|s| {
+        Ok((rel, notes)) => modify(|s| {
+            s.notes = notes;
             s.last = now();
             s.release = Some(rel);
             s.failure = None;
@@ -417,8 +485,11 @@ pub fn check(automatic: bool) -> Result<State> {
     fresh(automatic)
 }
 fn asset(rel: &Release, checksum: bool) -> Result<Vec<u8>> {
+    asset_progress(rel, checksum, None)
+}
+fn asset_progress(rel: &Release, checksum: bool, progress: Option<Progress>) -> Result<Vec<u8>> {
     let name = rel.filename();
-    network::get(
+    network::get_progress(
         false,
         format!(
             "/{REPO}/releases/download/{}/{}{}",
@@ -427,6 +498,7 @@ fn asset(rel: &Release, checksum: bool) -> Result<Vec<u8>> {
             if checksum { ".sha256" } else { "" }
         ),
         if checksum { 4096 } else { rel.bytes as usize },
+        progress,
     )
 }
 fn validate_sidecar(rel: &Release, contents: &[u8]) -> Result<()> {
@@ -438,7 +510,12 @@ fn validate_sidecar(rel: &Release, contents: &[u8]) -> Result<()> {
         "校验文件不匹配，已取消。",
     )
 }
-pub fn verified_zip(local: &str, expected: &Release, download: bool) -> Result<(Release, Vec<u8>)> {
+pub fn verified_zip(
+    local: &str,
+    expected: &Release,
+    download: bool,
+    progress: Option<Progress>,
+) -> Result<(Release, Vec<u8>)> {
     let _guard = take("updates.fetch.lock")?;
     // Never install by trusting data in the preferences or cached ZIP.
     let release = fresh(false)?.release.ok_or(INVALID)?;
@@ -459,7 +536,10 @@ pub fn verified_zip(local: &str, expected: &Release, download: bool) -> Result<(
         let _ = fs::remove_file(&path);
     }
     ensure(download, "下载包缺失或已损坏，请重新下载。")?;
-    let data = asset(&release, false)?;
+    let data = asset_progress(&release, false, progress.clone())?;
+    if let Some(counter) = progress {
+        counter.store(VERIFYING, Ordering::Relaxed)
+    }
     ensure(
         data.len() as u64 == release.bytes && sha(&data) == release.hash,
         "下载包校验失败，不会安装。",

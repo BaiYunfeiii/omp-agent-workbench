@@ -75,6 +75,14 @@ fn redirect(s: &str) -> Result<(&str, &str)> {
     Ok((host, path))
 }
 pub(super) fn get(api: bool, path: String, max: usize) -> Result<Vec<u8>> {
+    get_progress(api, path, max, None)
+}
+pub(super) fn get_progress(
+    api: bool,
+    path: String,
+    max: usize,
+    progress: Option<Progress>,
+) -> Result<Vec<u8>> {
     let budget = if api {
         Duration::from_secs(10)
     } else {
@@ -84,13 +92,49 @@ pub(super) fn get(api: bool, path: String, max: usize) -> Result<Vec<u8>> {
     std::thread::Builder::new()
         .name("release-https".into())
         .spawn(move || {
-            let _ = tx.send(fetch(api, &path, max, Instant::now() + budget));
+            let _ = tx.send(fetch(api, &path, max, Instant::now() + budget, progress));
         })
         .map_err(|_| "不能启动检查线程。")?;
     rx.recv_timeout(budget)
         .map_err(|_| "连接超时，请稍后再试。".to_owned())?
 }
-fn fetch(api: bool, path: &str, max: usize, until: Instant) -> Result<Vec<u8>> {
+fn backoff(
+    status: u32,
+    at: u64,
+    retry: Option<&str>,
+    remaining: Option<&str>,
+    reset: Option<&str>,
+) -> Option<u64> {
+    if !matches!(status, 403 | 429) {
+        return None;
+    }
+    let retry = retry.and_then(|s| {
+        s.parse::<u64>()
+            .ok()
+            .map(|n| at.saturating_add(n))
+            .or_else(|| {
+                httpdate::parse_http_date(s)
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|t| t.as_secs())
+            })
+    });
+    let reset = reset
+        .filter(|_| remaining == Some("0"))
+        .and_then(|s| s.parse::<u64>().ok());
+    retry
+        .max(reset)
+        .or((status == 429 || remaining == Some("0")).then_some(at + 60))
+        .map(|end| end.clamp(at + 1, at + 86400))
+}
+fn fetch(
+    api: bool,
+    path: &str,
+    max: usize,
+    until: Instant,
+    progress: Option<Progress>,
+) -> Result<Vec<u8>> {
     let mut target: Option<String> = None;
     for round in 0..2 {
         let (host, route) = if let Some(next) = target.as_deref() {
@@ -173,27 +217,25 @@ fn fetch(api: bool, path: &str, max: usize, until: Instant) -> Result<Vec<u8>> {
             target = Some(req.header("location").ok_or("缺少下载地址。")?);
             continue;
         }
-        if status == 403 || status == 429 {
-            let now = now();
-            let retry = req.header("retry-after").and_then(|v| {
-                v.parse::<u64>()
-                    .ok()
-                    .map(|v| now.saturating_add(v))
-                    .or_else(|| {
-                        httpdate::parse_http_date(&v)
-                            .ok()?
-                            .duration_since(UNIX_EPOCH)
-                            .ok()
-                            .map(|t| t.as_secs())
-                    })
-            });
-            let reset = (req.header("x-ratelimit-remaining").as_deref() == Some("0"))
-                .then(|| req.header("x-ratelimit-reset")?.parse::<u64>().ok())
-                .flatten();
-            if let Some(ts) = retry.max(reset).or((status == 429).then_some(now + 60)) {
-                let until = ts.clamp(now + 1, now + 86400);
-                let _ = modify(|s| s.rate_until = until);
-                return Err("GitHub 暂时限制访问。".into());
+        if matches!(status, 403 | 429) {
+            let remaining = req.header("x-ratelimit-remaining");
+            if let Some(end) = backoff(
+                status,
+                now(),
+                req.header("retry-after").as_deref(),
+                remaining.as_deref(),
+                req.header("x-ratelimit-reset").as_deref(),
+            ) {
+                let reason = if api && remaining.as_deref() == Some("0") {
+                    QUOTA
+                } else {
+                    THROTTLE
+                };
+                let _ = modify(|s| {
+                    s.rate_until = end;
+                    s.failure = Some(reason.into());
+                });
+                return Err(reason.into());
             }
         }
         ensure(
@@ -220,6 +262,9 @@ fn fetch(api: bool, path: &str, max: usize, until: Instant) -> Result<Vec<u8>> {
             }
             ensure(data.len() + count as usize <= max, "下载内容超出限制。")?;
             data.extend_from_slice(&buf[..count as usize]);
+            if let Some(counter) = &progress {
+                counter.store(data.len(), Ordering::Relaxed);
+            }
         }
         ensure(length.is_none_or(|n| n == data.len()), "下载不完整。")?;
         return Ok(data);
@@ -229,6 +274,32 @@ fn fetch(api: bool, path: &str, max: usize, until: Instant) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_quota_and_temporary_throttling() {
+        assert_eq!(backoff(403, 10, None, None, None), None);
+        assert_eq!(backoff(403, 10, None, Some("17"), Some("55")), None);
+        assert_eq!(
+            backoff(403, 10, Some("90"), Some("0"), Some("55")),
+            Some(100)
+        );
+        assert_eq!(backoff(403, 10, None, Some("0"), Some("55")), Some(55));
+        assert_eq!(backoff(429, 10, None, None, None), Some(70));
+        assert_eq!(
+            backoff(429, 10, Some("Thu, 01 Jan 1970 00:02:00 GMT"), None, None),
+            Some(120)
+        );
+        assert_eq!(backoff(200, 10, None, Some("0"), Some("55")), None);
+        let mut s = State {
+            rate_until: 100,
+            failure: Some(QUOTA.into()),
+            ..Default::default()
+        };
+        assert!(s.retry_notice(19).unwrap().contains("1 分 21 秒"));
+        assert!(s.retry_notice(99).unwrap().contains("1 秒"));
+        assert!(s.retry_notice(100).unwrap().contains("可以重试"));
+        s.failure = Some("GitHub 暂时限制访问。".into());
+        assert!(s.retry_notice(101).unwrap().contains("可以重试"));
+    }
     #[test]
     fn redirect_is_not_an_arbitrary_url() {
         assert!(redirect("https://release-assets.githubusercontent.com/path?token=1").is_ok());

@@ -62,3 +62,11 @@ fn official_release() {
     assert_eq!(sha(&package), r.hash);
     assert_eq!(package.len() as u64, r.bytes);
 }
+
+#[test]
+fn changelog_is_bounded_inert_text() {
+    let text = excerpt("### 新版\n**修复**\n[更多](https://example.org)\n隐藏\u{202e}控制\0符");
+    assert_eq!(text, "新版\r\n修复\r\n隐藏控制符");
+    assert!(excerpt(&"字".repeat(20000)).len() <= 1050);
+    assert!(excerpt(&("字".repeat(500) + "\n").repeat(400)).len() < 4096);
+}

@@ -52,6 +52,21 @@ fn last_time(ts: u64) -> String {
         .unwrap_or_default()
 }
 impl Board {
+    fn update_blocked(&self, cx: &App) -> bool {
+        self.pending.is_some()
+            || self.tag_draft.is_some()
+            || self.composer.has_draft(cx)
+            || self.library.sheet.is_some()
+            || self.flow.form.is_some()
+            || self.flow.unsent(cx)
+            || self.library.answer_id.is_some()
+                && self
+                    .library
+                    .answer
+                    .read(cx)
+                    .value()
+                    .is_none_or(|s| !s.trim().is_empty())
+    }
     pub fn watch_version(&self, window: &mut Window, cx: &Context<Self>) {
         let board = cx.weak_entity();
         let flag = self
@@ -65,19 +80,7 @@ impl Board {
             }
             board
                 .update(cx, |b, cx| {
-                    if b.pending.is_some()
-                        || b.tag_draft.is_some()
-                        || b.composer.has_draft(cx)
-                        || b.library.sheet.is_some()
-                        || b.flow.form.is_some()
-                        || b.flow.unsent(cx)
-                        || b.library.answer_id.is_some()
-                            && b.library
-                                .answer
-                                .read(cx)
-                                .value()
-                                .is_none_or(|s| !s.trim().is_empty())
-                    {
+                    if b.update_blocked(cx) {
                         b.library.feedback =
                             Some("有未提交内容，未关闭看板。请处理后再安装。".into());
                         cx.notify();
@@ -90,10 +93,28 @@ impl Board {
         let executor = cx.background_executor().clone();
         let local = self.version.local.clone();
         cx.spawn(async move |view, cx| {
+            let mut last = None;
+            let mut last_draft = None;
             loop {
-                let Ok(revision) = view.read_with(cx, |b, _| b.version.revision) else {
+                let Ok((revision, draft)) =
+                    view.read_with(cx, |b, cx| (b.version.revision, b.update_blocked(cx)))
+                else {
                     break;
                 };
+                // This signal can only block the preview. Close still rechecks drafts.
+                if last_draft != Some(draft)
+                    && let Some(hwnd) = tray()
+                    && unsafe {
+                        PostMessageW(
+                            hwnd as _,
+                            updates::DRAFT_MSG,
+                            std::process::id() as usize,
+                            draft as isize,
+                        )
+                    } != 0
+                {
+                    last_draft = Some(draft);
+                }
                 let local = local.clone();
                 let (state, downloaded) = executor
                     .spawn(async move {
@@ -102,11 +123,15 @@ impl Board {
                         (s, downloaded)
                     })
                     .await;
+                let wait = state.rate_until.saturating_sub(updates::now());
+                let tick = last.replace(wait).is_some_and(|old| old != wait);
                 if view
                     .update(cx, |b, cx| {
                         if !b.version.busy
                             && revision == b.version.revision
-                            && (b.version.result != state || b.version.downloaded != downloaded)
+                            && (tick
+                                || b.version.result != state
+                                || b.version.downloaded != downloaded)
                         {
                             b.version.message = None;
                             b.version.result = state;
@@ -118,7 +143,7 @@ impl Board {
                 {
                     break;
                 }
-                Timer::after(Duration::from_secs(3)).await;
+                Timer::after(Duration::from_secs(if wait > 0 { 1 } else { 3 })).await;
             }
         })
         .detach();
@@ -136,7 +161,7 @@ impl Board {
                 if let Some(hwnd) = tray()
                     && unsafe { PostMessageW(hwnd as _, updates::UPDATE_MSG, 0, 0) } != 0
                 {
-                    "已通知托盘。请在确认窗口中选择是否安装。"
+                    "请在更新窗口确认安装。"
                 } else {
                     "请从已解压目录的 omp-workbench.exe 启动工作台后安装。"
                 }
@@ -201,7 +226,7 @@ impl Board {
                             )?,
                             "download" => {
                                 let r = result.available(&installed).ok_or("请重新检查更新。")?;
-                                updates::verified_zip(&installed, r, true)?;
+                                updates::verified_zip(&installed, r, true, None)?;
                             }
                             _ => (),
                         }
@@ -293,7 +318,18 @@ impl Board {
                             cx,
                         ))
                     })
-                    .child(self.version_action("check", "检查更新", false, cx)),
+                    .child(self.version_action(
+                        "check",
+                        if state.retry_notice(updates::now()).is_some()
+                            && state.rate_until <= updates::now()
+                        {
+                            "重试"
+                        } else {
+                            "检查更新"
+                        },
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 text(
@@ -341,7 +377,9 @@ impl Board {
         }
         panel.child(line).child(
             text(
-                if !known {
+                if state.rate_until > updates::now() {
+                    "可继续工作，或打开发布页手动下载。"
+                } else if !known {
                     "当前不是可比较的正式安装，仅可查看 GitHub 发布信息。"
                 } else if available.is_some() {
                     "安装前请先处理会话和草稿。确认后备份、安装并重启。"

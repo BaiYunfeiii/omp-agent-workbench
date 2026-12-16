@@ -58,6 +58,8 @@ pub struct View {
     pub board_owned: bool,
     pub external_gateway: bool,
     pub occupied: Option<u32>,
+    pub board_pid: Option<u32>,
+    pub hold: Option<String>,
     pub launch: bool,
     pub saved: bool,
     pub missing: bool,
@@ -519,6 +521,7 @@ impl Manager {
         self.reap();
         let external = self.gateway.is_none() && external_gateway(self.port);
         let mut occupied = None;
+        let mut hold = None;
         let gateway = if let Some(g) = &mut self.gateway {
             let pid = g.process.id();
             if let Ok(addr) = g.ready(self.port, Duration::ZERO) {
@@ -546,6 +549,15 @@ impl Manager {
                         ))
                     })
                     .unwrap_or_else(|| "未响应".into());
+                if occupied == Some(0)
+                    && super::releases::WATCH.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    hold = Some(
+                        g.request("update-check")
+                            .unwrap_or_else(|_| "unknown".into()),
+                    )
+                    .filter(|s| s != "ready");
+                }
                 format!("{details} · PID {pid}")
             } else {
                 format!("等待就绪 · PID {pid}")
@@ -578,6 +590,8 @@ impl Manager {
             board_owned: self.board.is_some(),
             external_gateway: external,
             occupied,
+            board_pid: self.board.as_ref().map(Child::id),
+            hold,
             launch: self.profiles.active.is_some()
                 && !self.profiles.current_saved
                 && !self.profiles.missing,
