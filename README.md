@@ -31,6 +31,7 @@ v0.1.9 用户可在托盘右键点「检查更新…」。v0.1.7 和 v0.1.8 可�
 
 ## 从这里开始
 
+- [统一 Router 与一单一卡](docs/architecture.md#d57-统一路由与一单一卡) · [试用加入原卡或新建工单](docs/poc/016-attention-feedback/one-ticket.html)（交互提案，尚未进入正式版）
 - [终端回复与重开会话](docs/releases/terminal-conversations.md) · [待我处理的交互走查](docs/poc/016-attention-feedback/README.md) · [试用交互稿](docs/poc/016-attention-feedback/feedback.html)
 - [检查更新的初版规划](docs/poc/015-update-check/README.md) · [检查交互稿](docs/poc/015-update-check/interaction.html) · [实际用法](docs/releases/updates.md)
 

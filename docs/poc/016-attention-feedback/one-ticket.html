@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>OMP 工作台 · 一张工单，多个会话</title>
+<style>
+:root{--ink:#1a3541;--muted:#536975;--line:#d6e2e6;--green:#086f61;--tint:#e8f6f2;--shadow:0 2px 5px #19384b06}
+*{box-sizing:border-box}body{margin:0;background:#f4f7f9;color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+h1,h2,h3,p,ul{margin:0}h1{font-size:18px}h2,h3{font-size:16px}button,select,textarea{color:inherit;font:inherit}
+button,select,summary{cursor:pointer}button,select{padding:6px 13px;min-height:35px;border:1px solid #c9d7dc;background:white;border-radius:7px}
+select{max-width:100%;padding-right:6px}button:hover,select:hover{background:#f5fbfa;border-color:#7eb8ab}
+button:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:3px solid #55bcac;outline-offset:2px}
+button.primary{color:white;background:var(--green);border-color:var(--green);font-weight:600}
+button.primary:hover{background:#065c51}button:disabled{cursor:default;opacity:.5}
+small,.muted,footer{color:var(--muted);font-size:13px}small{display:block}
+[hidden]{display:none!important}header{background:white;border-bottom:1px solid var(--line)}
+main,.nav{width:min(1152px,100% - 40px);margin:auto}.nav,.row,.tools,.heading,.brand,.mark,.termHead,.actions,.labels,.bottom{display:flex;align-items:center;gap:10px}
+.nav{min-height:64px;justify-content:space-between;padding:12px 0;flex-wrap:wrap}
+.mark{border-radius:8px;background:#126b5f;width:29px;height:29px;justify-content:center;gap:3px}
+.mark i{width:3px;height:12px;background:white;border-radius:2px}.mark i:nth-child(2){height:18px}
+.brand small{padding-left:11px;border-left:1px solid var(--line)}.tools{font-size:13px;gap:8px}
+main{padding:19px 0}section,article,.row>*,.bar>*,.details>*{min-width:0}
+.panel{background:white;border:1px solid var(--line);border-radius:13px;box-shadow:var(--shadow)}
+.intake{padding:17px 20px}.bar{display:grid;grid-template-columns:1fr 1.16fr auto;align-items:center;gap:18px}.input p{font-size:15px;line-height:1.6;margin-top:5px}
+.match{border-left:1px solid var(--line);padding-left:18px}.match p{margin:4px 0;font-size:15px;font-weight:600}
+.eyebrow{color:var(--green);display:flex;gap:6px;align-items:center;font-size:13px;font-weight:600}
+.eyebrow:before{content:"";height:7px;width:7px;border-radius:3px;background:#159884}
+.actions{gap:8px;justify-content:flex-end;flex-wrap:wrap}
+#receipt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:#215a51}
+#receipt strong{font-size:15px}.check{width:23px;height:23px;display:grid;place-items:center;background:#dcf4ea;border-radius:50%;color:var(--green);font-weight:700}
+.heading{margin:19px 1px 11px}.heading small{margin-left:auto}
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.lane{padding:12px;border-radius:12px;--accent:#884c08;--bg:#f4ede3;background:var(--bg)}
+.lane:nth-child(2){--bg:#e7effa;--accent:#2b55a0}.lane:nth-child(3){--bg:#e4f1ed;--accent:#0c6b5d}
+.lane h3{display:flex;gap:7px;align-items:center;color:var(--accent);margin-bottom:10px;font-size:14px}
+.count{display:inline-grid;place-items:center;min-width:21px;padding:0 5px;font-size:12px;background:#ffffffba;border-radius:6px}
+.empty{display:grid;place-items:center;padding:46px 0 34px;color:#637582;font-size:13px}
+.card{background:white;box-shadow:var(--shadow);border:1px solid #d9e2e6;padding:12px 14px;border-radius:9px}
+.card.chosen{border-color:#5ba496;box-shadow:inset 0 0 0 1px #5ba496}.card+.card{margin-top:9px}
+.pick{text-align:left;width:100%;background:none;border:0;border-radius:4px;display:block;padding:0;min-height:0}
+.pick:hover{background:transparent;color:var(--green)}.pick b{display:block;margin:3px 0 7px;font-size:16px;overflow-wrap:anywhere}
+.labels{justify-content:space-between;gap:6px;flex-wrap:wrap}.ticketKey{font-size:12px;color:var(--muted)}
+.cardCount{color:var(--accent);font-size:12px;font-weight:600}.summary{font-size:13px;color:#405969}
+.bottom{margin-top:10px;justify-content:space-between;gap:6px;flex-wrap:wrap}.bottom small{color:var(--accent)}
+.bottom button{font-size:13px;padding:4px 11px;min-height:30px}.bottom .actions{margin-left:auto;gap:6px}
+.tabsMobile{display:none}
+.details{display:grid;grid-template-columns:minmax(300px, .92fr) minmax(0,1.25fr);gap:13px;margin-top:16px;align-items:start}
+.sessions{padding:16px}.sessions .row{justify-content:space-between;gap:6px;margin:0 2px 5px;flex-wrap:wrap}
+#which{margin:0 2px 13px;color:var(--muted);font-size:13px}
+.session{width:100%;border:1px solid transparent;display:grid;grid-template-columns:12px minmax(0,1fr) auto;align-items:center;gap:11px;padding:10px 11px;text-align:left}
+.session+.session{margin-top:3px}.session[aria-pressed=true]{background:var(--tint);border-color:#98cfc0}
+.indicator{width:9px;height:9px;border-radius:50%;background:#8297a1}.indicator.ask{background:#d58726}.indicator.run{background:#477bc2}
+.session small{margin-top:2px;font-size:13px;overflow-wrap:anywhere}.session em{color:var(--green);font-style:normal;font-size:13px}.session .id{font:12px Consolas,monospace;margin-left:8px;color:var(--muted)}
+details{border-top:1px solid var(--line);margin-top:14px;padding:11px 1px 0}summary{font-size:13px;color:#335666}
+#journal{padding-left:17px;font-size:13px;color:var(--muted)}#journal li{margin-top:8px}#journal li::marker{color:#69a79b}
+.terminal{background:#13262e;color:#f5f9f9;border-radius:12px;overflow:hidden;min-height:295px;display:flex;flex-direction:column;box-shadow:var(--shadow)}
+.termHead{background:#203941;min-height:47px;padding:10px 18px;flex-wrap:wrap;gap:8px}
+.termHead small{margin-left:auto;color:#b6c9cf;font-size:12px}.termHead .sign{color:#74dfbf;font:700 18px Consolas,monospace}
+#chat{height:145px;flex:1 0 145px;max-height:235px;overflow:auto;padding:14px 19px 2px;scrollbar-width:thin;scrollbar-color:#48646a #13262e}
+.bubble{display:grid;grid-template-columns:48px minmax(0,1fr);gap:9px;padding:6px 0}.bubble b{color:#68d8b9;font-size:13px}.bubble.owner b{color:#98c6ff}
+.bubble p{white-space:pre-wrap;overflow-wrap:anywhere}
+.prompt{display:flex;align-items:center;gap:12px;border:1px solid #416067;border-radius:8px;background:#1a343c;padding:12px 13px;margin:10px 16px 7px}
+.prompt:focus-within{border-color:#73daba}textarea{width:100%;height:41px;min-width:0;flex:1;resize:none;outline:0;background:none;padding:0;border:none;color:white;font-size:14px}
+textarea:focus-visible{outline:none}textarea::placeholder{color:#b3c9cd}.prompt button{background:#88e3c7;font-weight:600;color:#0c372f;border:0}
+.prompt button:hover{background:#9feeda}.hint{color:#bed0d4;padding:2px 19px 13px;font-size:12px}
+footer{text-align:center;margin:15px 3px 0;font-size:12px}
+@media(max-width:1000px){.bar{grid-template-columns:1fr 1.1fr;gap:12px}.actions#choices{grid-column:1/-1}.details{grid-template-columns: .95fr 1.05fr}.session{padding:9px 6px;gap:6px}}
+@media(max-width:760px){
+ main,.nav{width:calc(100% - 26px)}.nav{gap:9px}main{padding:12px 0}.tools{width:100%;min-width:0}.tools select{flex:1;min-width:0}
+ .intake{padding:13px}.bar,.board,.details{display:flex;flex-direction:column;align-items:stretch;gap:10px}
+ .match{border:0;border-top:1px solid var(--line);padding:10px 0 0}.actions#choices button{flex:1}.heading{margin:14px 0 8px}
+ .lane{padding:9px}.lane h3,.empty{display:none}.lane:not(:has(article)){display:none}
+ .tabsMobile{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:6px}
+ .tab{background:#ecedee;border-radius:6px;text-align:center;color:var(--muted);font-size:13px;padding:5px}
+ .tab.active{box-shadow:inset 0 0 0 1px currentColor}.tab:nth-child(1){background:#f4ede3;color:#884c08}.tab:nth-child(2){background:#e7effa;color:#2b55a0}.tab:nth-child(3){background:#e4f1ed;color:#0c6b5d}
+ .details{margin-top:11px}.sessions{padding:12px}.termHead{padding:10px 13px}.session{padding:10px 8px;gap:8px}
+ .prompt{margin:9px 12px 7px}.hint{padding-left:14px}#chat{padding:10px 13px}#receipt small{flex-basis:100%}
+}
+@media(max-width:400px){.brand small{font-size:12px}.tools label{display:none}.card{padding:10px}.session .id{display:none}.session{gap:5px}.bottom{gap:5px}.bottom button{padding:4px 9px}}
+</style>
+<header><div class="nav">
+  <div class="brand"><div class="mark" aria-hidden="true"><i></i><i></i><i></i></div><h1>OMP 工作台</h1><small>交互提案</small></div>
+  <div class="tools">
+    <label for="scene">演示场景</label>
+    <select id="scene" aria-label="演示场景">
+      <option value="similar">内容相似，未指定工单</option>
+      <option value="linked">已指定原工单</option>
+      <option value="repeat">同一请求重复送达</option>
+      <option value="other">不同项目，编号相同</option>
+    </select>
+    <button id="reset">重置演示</button>
+  </div>
+</div></header>
+<main>
+  <section class="panel intake" aria-label="新任务归属">
+    <div class="bar" id="proposal">
+      <div class="input"><small>新建任务</small><p>单独开个会话，补测订单导出里的退款状态。</p></div>
+      <div class="match">
+        <div class="eyebrow">Router 推荐</div>
+        <p>商城 · WK-482　订单导出增加退款状态</p>
+        <small>同一项目，这张卡也在处理「退款状态」字段。</small>
+      </div>
+      <div class="actions" id="choices"><button class="primary" id="join">加入原卡</button><button id="new">新建工单</button></div>
+    </div>
+    <div id="receipt" hidden role="status"><span class="check" aria-hidden="true">✓</span><strong id="result"></strong><small id="detail"></small></div>
+  </section>
+  <div class="heading"><h2>看板</h2><small id="total"></small></div>
+  <div id="mobile" class="tabsMobile" aria-hidden="true"></div>
+  <section class="board" id="board" aria-label="工单看板" aria-live="polite"></section>
+  <div class="details">
+    <section class="panel sessions" aria-label="当前工单">
+      <div class="row"><h2 id="task"></h2><small id="amount"></small></div>
+      <p id="which"></p>
+      <div id="list"></div>
+      <details id="audit"><summary>分派记录</summary><ul id="journal"></ul></details>
+    </section>
+    <section class="terminal" aria-label="模拟 OMP 终端" id="terminal">
+      <div class="termHead"><span class="sign" aria-hidden="true">›_</span><b id="target"></b><small>模拟终端</small></div>
+      <div id="chat" role="log"></div>
+      <div class="prompt" id="prompt"><textarea id="reply" rows="2" placeholder="直接回复这个会话" aria-label="回复当前会话"></textarea><button id="send">发送</button></div>
+      <div class="hint" id="hint"></div>
+    </section>
+  </div>
+  <footer>离线演示 · 切换场景会重置样例。所有消息和会话均为模拟，不连接真实项目。</footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const lanes = ["待我处理", "进行中", "已结束"];
+const askA = "退款中和已退款要分开显示吗？";
+const askC = "历史订单没有退款记录，导出时留空吗？";
+let tickets, selected, current, choosing;
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function button(label, click, cls) {
+  const b = el("button", cls, label);
+  b.onclick = click;
+  return b;
+}
+function session(id, label, task, question = "") {
+  return {id, label, task, question, draft:"", finished:false, history:[["Agent", question || task]]};
+}
+function ticket(key, name, sessions, reason) {
+  return {key, name, sessions, phase:"active", audit:[reason], round:1, accepted:0, timer:0};
+}
+function baseTicket() {
+  return ticket("商城 · WK-482","订单导出增加退款状态",[
+    session("a813","导出字段","核对退款状态的显示方式",askA),
+    session("b421","订单接口","正在核对接口返回的状态值。")
+  ],"从原工单启动导出字段和订单接口两个会话。");
+}
+function testSession() {
+  return session("c729","回归测试","检查历史订单和退款数据",askC);
+}
+function pending(t) { return t.sessions.filter(s => s.question); }
+function position(t) {
+  if (t.phase === "accepted") return 2;
+  return pending(t).length || t.phase === "review" ? 0 : 1;
+}
+function activate(t, s) {
+  if (selected !== t) $("audit").open = false;
+  selected = t;
+  current = s;
+  render();
+}
+function showReceipt(title, detail) {
+  $("proposal").hidden = true;
+  $("receipt").hidden = false;
+  $("result").textContent = title;
+  $("detail").textContent = detail;
+}
+function start() {
+  if (tickets) tickets.forEach(t => clearTimeout(t.timer));
+  tickets = [baseTicket()];
+  choosing = true;
+  $("audit").open = false;
+  $("proposal").hidden = false;
+  $("receipt").hidden = true;
+  activate(tickets[0], tickets[0].sessions[0]);
+  if ($("scene").value !== "similar") route($("scene").value);
+}
+function route(mode) {
+  if (!choosing) return;
+  choosing = false;
+  const original = tickets[0];
+  const study = testSession();
+  if (mode === "new" || mode === "other") {
+    const other = mode === "other";
+    const t = ticket(other ? "零售 · WK-482" : "商城 · WK-483", "补测订单导出的退款状态", [study],
+      other ? "零售项目首次收到 WK-482。商城的同号工单属于另一个项目。" :
+      "Router 推荐商城 · WK-482。你选择了新建工单，原卡和两个会话都保留。");
+    tickets.push(t);
+    showReceipt("已新建 " + t.key, other ? "同号但项目不同，保留各自的工单。" : "已按你的选择单独开卡。原卡没有变化。");
+    activate(t,study);
+    return;
+  }
+  clearTimeout(original.timer);
+  if (original.phase === "accepted") original.round++;
+  original.phase = "active";
+  original.sessions[0].finished = false;
+  original.sessions.push(study);
+  const why = mode === "similar-choice" ?
+    "同一项目和退款字段。你确认加入商城 · WK-482，另开回归测试会话。" :
+    "请求指定了商城 · WK-482，已在原卡增加回归测试会话。";
+  original.audit.unshift(why);
+  if (mode === "repeat") original.audit.unshift("相同的投递编号再次送达。返回上次结果，没有再次启动会话。");
+  showReceipt("已加入 " + original.key, mode === "repeat" ? "同一请求收到两次，只增加了一个会话。" : "新增「回归测试」会话，之前的对话各自保留。");
+  activate(original,study);
+}
+function openSession(t,s,scroll) {
+  activate(t,s);
+  if (scroll) {
+    $("terminal").scrollIntoView({block:"nearest"});
+    if (!$("prompt").hidden) $("reply").focus({preventScroll:true});
+  }
+}
+function inspect(t) {
+  const q=pending(t);
+  if (q.length>1) {
+    activate(t, q.includes(current) ? current : q[0]);
+    $("list").scrollIntoView({block:"nearest"});
+    $("list").querySelector("button").focus({preventScroll:true});
+  } else openSession(t,q[0] || t.sessions[0],true);
+}
+function accept(t) {
+  if (t.phase !== "review" || pending(t).length || t.sessions.some(s => s.draft)) return;
+  t.accepted=t.round;
+  t.phase="accepted";
+  activate(t,t.sessions[0]);
+}
+function card(t) {
+  const box = el("article","card"+(t===selected?" chosen":""));
+  const q=pending(t), count=t.sessions.length;
+  const done=t.phase==="accepted", review=t.phase==="review";
+  const title=button("",()=>activate(t,q[0]||t.sessions[0]),"pick");
+  const labels=el("span","labels");
+  labels.append(el("span","ticketKey",t.key),el("span","cardCount",count+" 个会话"));
+  title.append(labels,el("b","",t.name));
+  const sub = done ? "上次验收和对话都已保留。" : review ? "本轮结果已汇总，等你验收。" :
+    q.length>1 ? q.map(s=>s.label).join("、")+"都在等你回复。" :
+    q.length ? q[0].question : "正在处理你的要求。";
+  const bottom=el("div","bottom"), actions=el("div","actions");
+  const status=done ? "已验收" : review ? "待验收" : q.length ? q.length+" 个待答" : "执行中";
+  bottom.append(el("small","",status));
+  actions.append(button(q.length>1?"查看问题":"打开会话",()=>inspect(t),review?"":"primary"));
+  if (review) {
+    const finish=button("完成",()=>accept(t),"primary");
+    finish.disabled=t.sessions.some(s=>s.draft);
+    actions.append(finish);
+  }
+  bottom.append(actions);
+  box.append(title,el("p","summary",sub),bottom);
+  return box;
+}
+function renderBoard() {
+  $("total").textContent=tickets.length+" 张卡 · "+tickets.reduce((n,t)=>n+t.sessions.length,0)+" 个会话";
+  $("board").replaceChildren();
+  $("mobile").replaceChildren();
+  lanes.forEach((name,i)=>{
+    const group=tickets.filter(t=>position(t)===i);
+    const lane=el("section","lane"), tab=el("h3","",name);
+    lane.setAttribute("aria-label",name);
+    tab.append(el("span","count",group.length));
+    lane.append(tab);
+    if (!group.length) lane.append(el("div","empty","暂无任务"));
+    group.forEach(t=>lane.append(card(t)));
+    $("board").append(lane);
+    $("mobile").append(el("span","tab"+(position(selected)===i?" active":""),name+" "+group.length));
+  });
+  $("join").textContent=tickets[0].phase==="accepted"?"加入并继续":"加入原卡";
+}
+function renderSessions() {
+  const t=selected;
+  $("task").textContent=t.name;
+  $("amount").textContent=t.sessions.length+" 个会话";
+  $("which").textContent=t.key+(t.accepted?" · 已验收 "+t.accepted+" 次":"");
+  $("journal").replaceChildren(...t.audit.map(item=>el("li","",item)));
+  $("list").replaceChildren();
+  const ordered=t.sessions.slice().sort((a,b)=>Number(!!b.question)-Number(!!a.question));
+  ordered.forEach(s=>{
+    const b=button("",()=>openSession(t,s,true),"session");
+    const line=el("span"), read=s.finished;
+    const state=s.question?"ask":read?"past":"run";
+    const label=s.draft?"有草稿":s.question?"待答":read?"查看记录":"执行中";
+    const note=s.question || (read ? "会话记录已保留" : s.task);
+    line.append(el("b","",s.label),el("span","id",s.id),el("small","",note));
+    b.setAttribute("aria-pressed",String(s===current));
+    b.append(el("span","indicator "+state),line,el("em","",label));
+    $("list").append(b);
+  });
+}
+function renderChat() {
+  const s=current,t=selected;
+  $("target").textContent="OMP · "+s.label+"  "+s.id;
+  $("chat").replaceChildren();
+  s.history.forEach(([sender,msg])=>{
+    const node=el("div","bubble"+(sender==="你"?" owner":""));
+    node.append(el("b","",sender),el("p","",msg));
+    $("chat").append(node);
+  });
+  $("chat").scrollTop=$("chat").scrollHeight;
+  const read=s.finished && s!==t.sessions[0];
+  $("prompt").hidden=read;
+  $("reply").value=s.draft;
+  $("send").disabled=!s.draft.trim();
+  $("reply").placeholder=s.question?"直接回答这个问题":"继续跟这个会话说…";
+  $("hint").textContent=read?"这是历史记录。需要继续时，请打开主会话「"+t.sessions[0].label+"」。":
+    t.phase==="accepted"?"查看不会重开。发送新要求后继续原工单。":
+    t.phase==="review"?(s.draft?"有未发草稿，发送或清空后再验收。":"可继续提意见，满意后在卡片上点「完成」。"):
+    s.question?"Enter 发送 · 只回答当前会话的问题":
+    pending(t).length?"还有其他会话需要你的回复。":"模拟 Agent 正在处理，稍后交回本轮结果。";
+}
+function render(){ renderBoard();renderSessions();renderChat(); }
+function beginDelivery(t) {
+  clearTimeout(t.timer);
+  if (pending(t).length || t.phase!=="active" || t.sessions.some(s=>s.draft)) return;
+  t.timer=setTimeout(()=>{
+    if (t.phase!=="active" || pending(t).length || t.sessions.some(s=>s.draft)) return;
+    t.phase="review";
+    t.sessions.forEach(s=>{s.finished=true;});
+    t.sessions[0].history.push(["Agent","已汇总本轮结果，请核对导出样例。"]);
+    if (t===selected) {
+      current=t.sessions[0];
+      render();
+    } else renderBoard();
+  },3200);
+}
+function send() {
+  const t=selected,s=current,body=s.draft.trim();
+  if (!body || $("prompt").hidden) return;
+  if (t.phase==="accepted") {
+    t.round++;
+    t.audit.unshift("你在「"+s.label+"」提出新要求。沿用原会话，保留上次验收。");
+  }
+  t.phase="active";
+  s.history.push(["你",body],["Agent","收到，我继续处理。"]);
+  s.draft="";s.question="";s.finished=false;s.task="正在处理你的回复。";
+  render();
+  beginDelivery(t);
+}
+$("join").onclick=()=>route("similar-choice");
+$("new").onclick=()=>route("new");
+$("scene").onchange=start;
+$("reset").onclick=start;
+$("reply").oninput=()=>{
+  const previous=!!current.draft;
+  current.draft=$("reply").value;
+  $("send").disabled=!current.draft.trim();
+  if (previous!==!!current.draft) {
+    renderBoard();renderSessions();beginDelivery(selected);
+    if (selected.phase==="review") $("hint").textContent=current.draft?
+      "有未发草稿，发送或清空后再验收。":"可继续提意见，满意后在卡片上点「完成」。";
+  }
+};
+$("reply").onkeydown=e=>{
+  if(e.key==="Enter" && !e.shiftKey && !e.isComposing){e.preventDefault();send();}
+};
+$("send").onclick=send;
+start();
+</script>
+</html>

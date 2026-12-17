@@ -48,3 +48,15 @@
 - [子任务让位后汇合](../../gateway/src/store.rs#L2572)会重新调度。工作台安排的[看板子任务](../../gateway/src/child_work.rs#L67)仍限调研，和 OMP 主会话的工具、原生子 Agent 分开。不要把旧通用 Worker 的能力直接套到主会话，也不要默认扩大外部或子任务授权。
 - [旧回复路径](../../gateway/src/api.rs#L161)、[手动委托命令](../../omp/workbench.ts#L898)、[显式答复](../../omp/workbench.ts#L976)仍有代码。没有以此断言当前默认界面仍提供这些入口。[只结束会话等操作](../../board/src/workflow.rs#L849)与[升级前排队保护](../../gateway/src/store.rs#L426)需分别处理。
 - 对照测试使用发布版 Gateway，8 组共 47 个用例通过，涵盖 `board_tasks` 9、`owner_review` 11、`conversation` 6、`verification` 7、`same_ticket_work` 4、`commission` 5、`deployment` 4、`deployment_review` 1。测试脚本位于 [tests](../../tests/)，文件名以 `_e2e.py` 结尾。旧库对照分别使用 v0.1.5 和 v0.1.9。既有测试覆盖原定行为，不能据此排除上述组合问题。
+
+## 工单归属对照
+
+2026-12-17 · [B063 交互稿](../../docs/poc/016-attention-feedback/README.md#统一路由与一单一卡)。用 v0.1.10 正式 Gateway 和隔离临时库对照现状。以下三组操作分别用新的临时目录，不需要个人配置。代派工的测试入口使用固定响应。
+
+| 对照 | 复跑方法 | v0.1.10 实测 |
+| --- | --- | --- |
+| 两个已绑定会话 | 在 [GatewayE2E](../../tests/gateway_e2e.py#L242) 临时库中先 `bind()`，再 `bind(ticket_id=第一张工单的编号)`。两个会话分别上报一个不同节点的 `discussion` 问题。通过 `/v2/session/turn` 只回答第一题，再重启 Gateway | 起初 1 张卡、2 个会话、2 个待答。回复后 1 张卡、2 个会话、1 个待答。重启后这三个数保持不变。这里只检查归属和数量，没有模拟进程接回 |
+| 两次从看板发起 | 使用 [BoardTasks](../../tests/board_tasks_e2e.py#L40) 启动测试 Router 和 Worker。向 `/v2/board/submit` 提交 `WK-482: check order export`，原样重投，再用新 `eventId` 发送相同文字 | 原样重投得到原回执。两次不同投递共 2 张卡，Router 和 Worker 各运行 2 次。正文相同不构成可信工单关联 |
+| 外部来件 | 在未启动派工的 Gateway 上通过 [inbox](../../tests/gateway_e2e.py#L236) 发送相同文字、标签与引用。重复第一条，再以不同投递编号发送一次 | 相同编号同文复用回执，换编号后得到第 2 张卡。说明仅靠投递去重无法判断跨消息的工单归属 |
+
+另复跑 [单题与验收保护](../../tests/conversation_e2e.py#L17) 两例、[原卡澄清](../../tests/board_tasks_e2e.py#L210) 一例和[同单子工作](../../tests/same_ticket_work_e2e.py) 四例，均通过。上面三组与这七例共十项。这些测试不证明正式版已具备跨请求推荐能力。
