@@ -100,6 +100,8 @@ def drive_console(pid, second):
                 nstep=sys.argv[3][4:]
                 text=json.loads(Path("step"+nstep+".json").read_text("utf8"))["text"]
                 time.sleep(1.05)
+                if nstep=="1" and Path("router-question").is_file():
+                    wait(lambda: "report format" in screen(), "Router question is not visible in OMP", 7)
                 if text:
                     for c in text:
                         type_key(c,ord(c.upper()))
@@ -139,7 +141,8 @@ def host(folder, package, standalone, gui):
         "--signals=" + str(folder),
     ]
     args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
-    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow"))
+    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first"))
+    args.extend(a for a in sys.argv if a.startswith("--previous-gateway="))
     if standalone:
         args += ["--omp=" + str(standalone)]
     env = {
@@ -233,7 +236,12 @@ def exercise(folder, package, standalone, gui):
 
     desktop.api(desktop.U, "SetProcessDpiAwarenessContext", W.BOOL, desktop.H)(-4)
     command = [sys.executable, "-B", HERE, "--inner", package, standalone or "-", str(int(gui))]
-    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow"))
+    if "--router-question" in sys.argv:
+        (folder / "router-question").touch()
+        for value in sys.argv:
+            if value.startswith("--previous-gateway="):
+                command.append("--previous-gateway=" + str(Path(value.split("=",1)[1]).resolve(strict=True)))
+    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first"))
     with desktop.desktop() as (name, desk), desktop.launch(name, command, folder, False) as (_, pid, _):
 
         def signal(key):
@@ -294,7 +302,7 @@ def exercise(folder, package, standalone, gui):
                             click(hwnd,x,y,dpi)
                             (folder/(label+".clicked")).touch()
                         click_action("open",410)
-                    for n in ([0] if "--park-open" in sys.argv else []) + [1,2,3,4,5]:
+                    for n in ([0] if "--park-open" in sys.argv or "--exit-first" in sys.argv else []) + [1,2,3,4,5]:
                         if "--card-flow" in sys.argv and n==3:
                             click_action("complete",410)
                             click_action("reopen1",1306)
@@ -356,6 +364,8 @@ if __name__ == "__main__":
             os._exit(1)
         os._exit(0)
     else:
+        if "--exit-first" in sys.argv and ("--router-question" not in sys.argv or "--park-open" in sys.argv):
+            raise SystemExit("Use --exit-first with --router-question only.")
         if "--card-flow" in sys.argv and "--park-open" in sys.argv:
             raise SystemExit("Run --follow --card-flow and --follow --park-open separately.")
         package = Path(sys.argv[1]).resolve(strict=True)

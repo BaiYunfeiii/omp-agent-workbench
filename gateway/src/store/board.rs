@@ -87,6 +87,7 @@ pub fn directory(value: &str) -> Result<(PathBuf, String)> {
 
 #[derive(Clone)]
 pub struct BoardRun {
+    pub first_question: Option<String>,
     pub view_file: Option<String>,
     pub bound_file: Option<String>,
     pub cwd: PathBuf,
@@ -105,6 +106,102 @@ impl BoardRun {
             .is_some_and(|(_, k)| k == self.location_key)
     }
 }
+/// Only a genuine Router question can be opened as a conversation. An
+/// implementation rejected for missing verification has the same legacy
+/// ticket state but a different immutable proposal.
+pub fn clarification(
+    db: &Connection,
+    ticket: &str,
+    launch: Option<&Launch>,
+) -> Result<&'static str> {
+    let row=db.query_row("SELECT rr.proposal,rr.outcome,b.config_key,
+          json_extract(rr.facts,'$.decisionRevision') IS t.decision_revision, b.verification_required,
+          t.profile_id,t.profile_pin
+        FROM tickets t JOIN board_targets b ON b.ticket_id=t.id
+        LEFT JOIN route_rounds rr ON rr.id=(SELECT max(id) FROM route_rounds WHERE ticket=t.id)
+        WHERE t.id=?1 AND t.state='clarify' AND t.visibility='board'",
+        [ticket],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,
+            r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?))).optional()?;
+    let Some((action, outcome, config, current, verify, profile, pin)) = row else {
+        return Ok("external");
+    };
+    if action.as_deref() == Some("implement") && outcome.as_deref() == Some("clarify") {
+        return Ok("configuration");
+    }
+    if action.as_deref() != Some("clarify") || outcome.as_deref() != Some("clarify") || !current {
+        return Ok("recheck");
+    }
+    let Some(l) = launch.filter(|l| l.board_enabled() && config.as_ref() == Some(&l.config_key))
+    else {
+        return Ok("configuration");
+    };
+    let Ok(project) = l.pinned_profile(profile.as_deref(), pin.as_deref()) else {
+        return Ok("configuration");
+    };
+    if verify && l.verifier_args(project).is_none() {
+        return Ok("configuration");
+    }
+    if !l.supports_question() {
+        return Ok("extension");
+    }
+    Ok("question")
+}
+
+pub(super) fn awaiting_answer(db: &Connection, ticket: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_info w JOIN runs r ON w.run=r.token
+         WHERE r.ticket_id=?1 AND r.state='active' AND w.request GLOB 'ask:*')",
+        [ticket],
+        |r| r.get(0),
+    )
+}
+
+pub(super) fn question_id(db: &Connection, token: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT substr(request,5) FROM worker_info WHERE run=?1 AND request GLOB 'ask:*'",
+        [token],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+// Marker and session are claimed in the same transaction. A pre-upgrade
+// extension must never mistake the question for a normal executable prompt.
+pub(super) fn register_question(
+    db: &Connection,
+    token: &str,
+    ticket: &str,
+    b: &Binding,
+) -> Result<()> {
+    let Some(q) = question_id(db, token)? else {
+        if b.question_node.is_some() {
+            return Err(Failure::Conflict);
+        }
+        return Ok(());
+    };
+    let node = b
+        .question_node
+        .as_deref()
+        .filter(|n| !n.trim().is_empty() && n.len() <= 256)
+        .ok_or(Failure::Conflict)?;
+    if b.activation.is_none() || b.wait_for_input != Some(true) {
+        return Err(Failure::Conflict);
+    }
+    let inserted = db.execute(
+        "INSERT INTO questions(id,ticket_id,origin,session_id,node,origin_node,summary,kind)
+        SELECT ?1,t.id,?3,?3,?4,?4,rr.reason,'discussion' FROM tickets t
+        JOIN route_rounds rr ON rr.id=(SELECT max(id) FROM route_rounds WHERE ticket=t.id)
+        WHERE t.id=?2 AND t.state='working' AND t.visibility='board' AND NOT t.paused
+          AND rr.proposal='clarify' AND rr.outcome='clarify' AND length(trim(rr.reason))>0
+          AND json_extract(rr.facts,'$.decisionRevision')=t.decision_revision",
+        params![q, ticket, b.session_id, node],
+    )?;
+    if inserted != 1 {
+        return Err(Failure::Conflict);
+    }
+    Ok(())
+}
+
 pub(super) fn consume_claim(
     db: &Connection,
     claim: &str,
@@ -118,7 +215,8 @@ pub(super) fn consume_claim(
          JOIN tickets t ON t.id=b.ticket_id JOIN runs r ON r.ticket_id=t.id
          JOIN board_claims a ON a.token=r.token
          WHERE t.id=?1 AND a.claim=?2 AND r.token=?3 AND r.state='active' AND r.role='worker'
-           AND t.paused=0 AND t.state='working'",
+           AND t.paused=0 AND t.state='working'
+           AND NOT EXISTS(SELECT 1 FROM worker_info WHERE run=r.token AND request='interrupt')",
             params![ticket, claim, token],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -147,6 +245,30 @@ pub(super) fn consume_claim(
 }
 
 impl Store {
+    #[cfg(windows)]
+    pub fn discussion_session(&self, token: &str) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT s.id FROM runs r JOIN tickets t ON t.id=r.ticket_id
+            LEFT JOIN sessions s ON s.run=r.token AND s.seen>=?2
+            WHERE r.token=?1 AND r.state='active' AND t.state='working'",
+                params![token, now() - LEASE_SECONDS],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Failure::Conflict)
+    }
+
+    #[cfg(windows)]
+    pub fn expire_discussion(&self, token: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE worker_info SET request='interrupt' WHERE run=?1 AND request GLOB 'ask:*'
+            AND EXISTS(SELECT 1 FROM board_claims WHERE token=?1)",
+            [token],
+        )?;
+        Ok(())
+    }
+
     pub fn claim_board(&mut self, claim: &str, binding: Binding) -> Result<serde_json::Value> {
         let ticket = binding.ticket_id.as_deref().ok_or(Failure::Invalid)?;
         let (token, text, verification): (String, String, bool) = self
@@ -165,6 +287,19 @@ impl Store {
         if conversation::waiting(&self.db, &token)? {
             return Ok(
                 serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,"waitForInput":true,"verificationRequired":verification}),
+            );
+        }
+        if let Some(q) = question_id(&self.db, &token)? {
+            let summary: String = self.db.query_row(
+                "SELECT summary FROM questions WHERE id=?1 AND pending=1",
+                [&q],
+                |r| r.get(0),
+            )?;
+            let decisions = effective_decisions(&self.db, &ticket)?;
+            return Ok(
+                serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,
+                "waitForInput":true,"verificationRequired":verification,
+                "question":{"id":q,"summary":summary,"instruction":text,"decisions":decisions}}),
             );
         }
         let answer: Option<String> = self
@@ -236,7 +371,7 @@ impl Store {
 
 pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<BoardRun>> {
     let result=db.query_row("SELECT cwd,location_key,config_key,resume_id,stamp FROM board_targets WHERE ticket_id=?1",
-        [ticket],|r| Ok((BoardRun{view_file:None,bound_file:None,cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None,checkpoint:None},r.get::<_,Option<String>>(2)?))).optional()?;
+        [ticket],|r| Ok((BoardRun{first_question:None,view_file:None,bound_file:None,cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None,checkpoint:None},r.get::<_,Option<String>>(2)?))).optional()?;
     let Some((mut run, config)) = result else {
         return Ok(None);
     };
@@ -503,6 +638,8 @@ impl Store {
             let n=tx.execute("UPDATE tickets SET state='queued',waiting='已补充委托，等 Router 复核',
                execution=NULL,revision=revision+1 WHERE id=?1 AND revision=?2 AND state='clarify' AND paused=0
                AND EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1 AND cwd=?3 AND location_key=?4 AND config_key=?5)
+               AND EXISTS(SELECT 1 FROM route_rounds WHERE id=(SELECT max(id) FROM route_rounds WHERE ticket=?1)
+                   AND proposal='clarify' AND outcome='clarify' AND json_extract(facts,'$.decisionRevision')=tickets.decision_revision)
                AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1 AND state<>'done')
                AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs r ON c.run_token=r.token WHERE r.ticket_id=?1)",
                params![ticket,reply.ticket_revision,input.cwd,key,settings.config])?;

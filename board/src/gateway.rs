@@ -95,6 +95,7 @@ pub struct ToolSample {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    pub clarification: Option<String>,
     #[serde(default, rename = "queuedSessions")]
     pub queued_sessions: usize,
     pub reopen: Option<String>,
@@ -542,6 +543,19 @@ impl Ticket {
         })
     }
 
+    pub fn can_discuss(&self) -> bool {
+        self.on_board()
+            && self.state == "clarify"
+            && self.scope.as_deref() == Some("agent")
+            && self.clarification.as_deref() == Some("question")
+            && self.paused == Some(false)
+            && self.questions().next().is_none()
+            && self.saved.is_none()
+            && self
+                .card
+                .as_ref()
+                .is_some_and(|c| c.running == 0 && c.unknown == 0 && !c.can_reconcile)
+    }
     pub fn execution_gate(&self) -> Option<bool> {
         if self.state == "delivered" && self.on_board() && self.paused == Some(true) {
             return Some(true);
@@ -703,7 +717,12 @@ impl Ticket {
             return "已暂停";
         }
         match self.state.as_str() {
-            "clarify" => "请补充任务说明",
+            "clarify" => match self.clarification.as_deref() {
+                Some("question") => "等你回复",
+                Some("configuration") => "请检查启动配置",
+                Some("extension") => "请检查 OMP 扩展",
+                _ => "请核对分派记录",
+            },
             "queued" | "ready" if !dispatch => "自动执行未开启",
             "queued" | "ready" if self.waiting.as_deref() == Some("等待工作树或测试环境可用") => {
                 "正在等其他任务释放资源"
@@ -873,9 +892,8 @@ pub enum Action {
         revision: u64,
         evidence: String,
     },
-    SetExecutionGate {
+    Resume {
         ticket: String,
-        paused: bool,
         revision: u64,
     },
     SetTags {
@@ -899,7 +917,7 @@ impl Action {
             | Self::Stop { ticket, .. }
             | Self::Move { ticket, .. }
             | Self::Reconcile { ticket, .. }
-            | Self::SetExecutionGate { ticket, .. }
+            | Self::Resume { ticket, .. }
             | Self::SetTags { ticket, .. } => Some(ticket),
             Self::SetExecutionLimit { .. } => None,
         }
@@ -931,7 +949,9 @@ impl Action {
             } => {
                 ticket.on_board()
                     && ticket.revision == *revision
-                    && (if *operation == "withdraw" {
+                    && (if *operation == "discuss" {
+                        ticket.can_discuss()
+                    } else if *operation == "withdraw" {
                         ticket.queued_sessions > 0
                     } else if *operation == "recheck" {
                         ticket.card.as_ref().is_some_and(|c| c.unknown > 0)
@@ -1009,9 +1029,9 @@ impl Action {
                     && !evidence.trim().is_empty()
                     && ticket.card.as_ref().is_some_and(|c| c.can_reconcile)
             }
-            Self::SetExecutionGate {
-                paused, revision, ..
-            } => ticket.execution_gate() == Some(!*paused) && ticket.revision == *revision,
+            Self::Resume { revision, .. } => {
+                ticket.execution_gate() == Some(true) && ticket.revision == *revision
+            }
             Self::SetTags { tags, revision, .. } => {
                 ticket.on_board() && ticket.tags_revision == Some(*revision) && ticket.tags != *tags
             }
@@ -1386,6 +1406,9 @@ impl Client {
         match action {
             Action::Review { body, .. } => {
                 let reply: serde_json::Value = self.post_board("review", body)?;
+                if let Some(opened) = reply["opened"].as_bool() {
+                    return Ok(ActionResult::Terminal(opened));
+                }
                 if reply["cleared"] == false {
                     return Ok(ActionResult::Unconfirmed);
                 }
@@ -1516,16 +1539,12 @@ impl Client {
                 Problem::from_http(response.status().as_u16())?;
                 Ok(ActionResult::StopAccepted)
             }
-            Action::SetExecutionGate {
-                ticket,
-                paused,
-                revision,
-            } => {
+            Action::Resume { ticket, revision } => {
                 let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
                 self.set(
                     &format!("/v2/tickets/{ticket}/execution-gate"),
                     ExecutionGateRequest {
-                        paused: *paused,
+                        paused: false,
                         revision: *revision,
                     },
                 )
@@ -1616,6 +1635,7 @@ mod tests {
             ],
         };
         let ticket = Ticket {
+            clarification: None,
             queued_sessions: 0,
             reopen: None,
             saved: None,
@@ -1694,6 +1714,27 @@ mod tests {
     }
 
     #[test]
+    fn clarification_needs_a_current_board_question_and_never_auto_resumes() {
+        let mut t:Ticket=serde_json::from_value(serde_json::json!({
+            "id":"t", "revision":1, "title":"test", "text":"test","tags":[], "state":"clarify",
+            "scope":"agent","paused":false,"sessions":[],"clarification":"question",
+            "card":{"location":"board","running":0,"unknown":0,"canCancel":false,"canReconcile":false}
+        })).unwrap();
+        assert!(t.can_discuss());
+        assert_eq!(t.headline(true), "等你回复");
+        t.paused = Some(true);
+        assert!(!t.can_discuss());
+        t.paused = Some(false);
+        for reason in ["configuration", "extension", "recheck", "external"] {
+            t.clarification = Some(reason.into());
+            assert!(!t.can_discuss());
+        }
+        t.clarification = Some("question".into());
+        t.scope = Some("research".into());
+        assert!(!t.can_discuss());
+    }
+
+    #[test]
     fn the_card_uses_one_live_status_instead_of_saved_waiting_text() {
         let mut task: Ticket = serde_json::from_value(serde_json::json!({
             "id":"n", "revision":1, "tags":[], "text":"原话", "title":"检查目录",
@@ -1727,6 +1768,7 @@ mod tests {
     #[test]
     fn owner_controls_use_their_own_current_versions() {
         let ticket = Ticket {
+            clarification: None,
             queued_sessions: 0,
             reopen: None,
             saved: None,
@@ -1756,15 +1798,16 @@ mod tests {
             resource_claims: vec![],
             deployment_review: None,
         };
-        let pause = Action::SetExecutionGate {
+        let resume = Action::Resume {
             ticket: "ticket".into(),
-            paused: true,
             revision: 5,
         };
-        assert!(pause.available_for(&ticket));
+        assert!(!resume.available_for(&ticket));
         let mut latest = ticket;
+        latest.paused = Some(true);
+        assert!(resume.available_for(&latest));
         latest.revision = 6;
-        assert!(!pause.available_for(&latest));
+        assert!(!resume.available_for(&latest));
         let labels = Action::SetTags {
             ticket: "ticket".into(),
             tags: vec!["ID-0010".into()],
@@ -1798,6 +1841,7 @@ mod tests {
     #[test]
     fn verification_evidence_cannot_present_a_stale_delivery() {
         let mut ticket = Ticket {
+            clarification: None,
             queued_sessions: 0,
             reopen: None,
             saved: None,
@@ -1891,6 +1935,7 @@ mod tests {
     #[test]
     fn child_wait_and_resource_ownership_do_not_become_owner_actions() {
         let mut ticket = Ticket {
+            clarification: None,
             queued_sessions: 0,
             reopen: None,
             saved: None,

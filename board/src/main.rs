@@ -887,6 +887,20 @@ impl Board {
                             board.flow.restore = None;
                             ("已打开原会话。发送新消息后继续。".into(), false)
                         }
+                        Err(Problem::Stale)
+                            if matches!(
+                                action,
+                                Action::Review {
+                                    operation: "discuss",
+                                    ..
+                                }
+                            ) =>
+                        {
+                            (
+                                "暂时无法打开会话，请检查执行名额、工作目录和启动配置。".into(),
+                                true,
+                            )
+                        }
                         Err(Problem::Stale) if matches!(action, Action::Reopen { .. }) => (
                             "无法恢复原会话，请检查名额、目录占用、启动配置和会话文件。".into(),
                             true,
@@ -924,12 +938,7 @@ impl Board {
                             Action::Review { operation, .. } => {
                                 (workflow::caption(operation).into(), false)
                             }
-                            Action::SetExecutionGate { paused: true, .. } => {
-                                ("后续任务已暂停".into(), false)
-                            }
-                            Action::SetExecutionGate { paused: false, .. } => {
-                                ("已允许继续执行".into(), false)
-                            }
+                            Action::Resume { .. } => ("已允许继续执行".into(), false),
                             Action::SetTags { .. } => ("标签已保存".into(), false),
                             Action::Reconcile { .. } => ("已释放占用".into(), false),
                             _ => ("设置已保存".into(), false),
@@ -1173,7 +1182,12 @@ impl Board {
         let configure = ticket.needs_config(self.dispatch());
         let pending = ticket.questions().count();
         let key = ticket.id.clone();
-        let topics = if ticket.state == "stopped" {
+        let topics = if ticket.state == "clarify"
+            && ticket.questions().next().is_none()
+            && ticket.working_directory.is_some()
+        {
+            ticket.execution.clone().unwrap_or_default()
+        } else if ticket.state == "stopped" {
             String::new()
         } else if let Some(d) = &ticket.delivery
             && ticket.state == "delivered"
@@ -1968,18 +1982,9 @@ impl Board {
                 "停止任务"
             };
             let revision = ticket.revision;
-            bar.when(
-                ticket.state == "clarify"
-                    && ticket.scope.as_deref() == Some("agent")
-                    && ticket.paused != Some(true),
-                |bar| {
-                    bar.child(
-                        button("add-clarification", "补充说明", Some(TEAL), actionable).on_click(
-                            cx.listener(|b, _, window, cx| b.open_composer(false, window, cx)),
-                        ),
-                    )
-                },
-            )
+            bar.when(ticket.can_discuss(), |bar| {
+                bar.child(self.discuss_button(ticket, cx))
+            })
             .when_some(
                 ticket.saved.as_ref().filter(|p| p.status == "saved"),
                 |bar, _| {
@@ -2007,12 +2012,12 @@ impl Board {
             .when_some(
                 ticket
                     .execution_gate()
+                    .filter(|paused| *paused || ticket.needs_config(self.dispatch()))
                     .filter(|_| ticket.saved.is_none())
                     .filter(|_| !matches!(ticket.state.as_str(), "failed" | "unknown" | "review")),
                 |bar, paused| {
-                    let action = Action::SetExecutionGate {
+                    let action = Action::Resume {
                         ticket: ticket.id.clone(),
-                        paused: !paused,
                         revision: ticket.revision,
                     };
                     if ticket.needs_config(self.dispatch())
@@ -2027,14 +2032,10 @@ impl Board {
                                 .on_click(cx.listener(|b, _, w, cx| b.open_guide(w, cx))),
                         );
                     }
-                    let caption = if paused {
-                        if ticket.card.as_ref().is_some_and(|c| c.first_start) {
-                            "开始任务"
-                        } else {
-                            "继续任务"
-                        }
+                    let caption = if ticket.card.as_ref().is_some_and(|c| c.first_start) {
+                        "开始任务"
                     } else {
-                        "暂停后续步骤"
+                        "继续任务"
                     };
                     bar.child(
                         button("execution-gate", caption, None, actionable).on_click(cx.listener(

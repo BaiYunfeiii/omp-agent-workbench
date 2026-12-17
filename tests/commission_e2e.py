@@ -149,6 +149,10 @@ class CommissionE2E(GatewayE2E):
         self.start_gateway(launch=True)
         ticket = self.ok(self.inbox("waiting-for-wallet-clarification", WALLET))["ticketId"]
         self.wait_for("Router saved the clarification", lambda: self.ticket(ticket)["state"] == "clarify")
+        old = self.ticket(ticket)
+        self.assertEqual(old["clarification"], "external")
+        blocked = {"ticketId":ticket, "revision":old["revision"], "eventId":"external", "action":"discuss"}
+        self.assertEqual(request(self.url, "/v2/board/review", self.control, blocked).status, 409)
         owner = self.bind(ticket_id=ticket)
         path = "/v2/session/continue"
         old = self.ticket(ticket)

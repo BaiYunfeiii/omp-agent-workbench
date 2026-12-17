@@ -764,6 +764,42 @@ async fn review_action(
     {
         return Err(Failure::Invalid);
     }
+    if req.action == "discuss" {
+        #[cfg(not(windows))]
+        return Err(Failure::Conflict);
+        #[cfg(windows)]
+        return tokio::spawn(async move {
+            let launch = app.launch.as_ref().ok_or(Failure::Conflict)?;
+            let (token, hosted) = {
+                let mut db = app.db();
+                let run = db.discuss(launch, &req.ticket_id, req.revision)?;
+                let token = run.token.clone();
+                let hosted = launch.hosted_worker(run.scope, run.project.as_ref());
+                crate::launch::launch_view(app.clone(), launch, &db, run, &app.url);
+                (token, hosted)
+            };
+            // Wait for the exact process and question marker. A failed display
+            // leaves a claimed session reachable through the usual Open action.
+            for _ in 0..120 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let session = app.db().discussion_session(&token)?;
+                if let Some(s) = session {
+                    if !hosted {
+                        return Ok(Json(json!({"opened":true})));
+                    }
+                    let host = crate::terminal::find(&token).ok_or(Failure::Conflict)?;
+                    let opened = tokio::task::spawn_blocking(move || host.show(&s))
+                        .await
+                        .map_err(|_| Failure::Conflict)??;
+                    return Ok(Json(json!({"opened":opened})));
+                }
+            }
+            app.db().expire_discussion(&token)?;
+            Err(Failure::Conflict)
+        })
+        .await
+        .map_err(|_| Failure::Conflict)?;
+    }
     if req.action == "recheck" {
         let confirmed = app.db().recheck(&req.ticket_id)?;
         return Ok(Json(json!({"cleared":confirmed})));

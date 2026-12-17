@@ -167,6 +167,13 @@ class BoardTasks(GatewayE2E):
         data = {**self.submission(self.options()), "text":"Implement and verify"}
         ticket = self.ok(self.post("submit",data))["ticketId"]
         self.wait_for("missing verifier", lambda: self.ticket(ticket)["state"] == "clarify")
+        t = self.ticket(ticket)
+        self.assertEqual(t["clarification"], "configuration")
+        action = dict(ticketId=ticket, revision=t["revision"], eventId="no-override", action="discuss")
+        self.assertEqual(self.post("review", action).status, 409)
+        old = dict(self.submission(self.options()), clarify=dict(ticketId=ticket, ticketRevision=t["revision"]))
+        self.assertEqual(self.post("submit", old).status, 409)
+        self.assertEqual(self.ticket(ticket)["state"], "clarify")
         self.assertEqual(self.observations("board-worker"), [])
 
     def test_launch_exact_cwd_and_gate(self):
@@ -214,6 +221,11 @@ class BoardTasks(GatewayE2E):
         original=self.ok(self.post("submit",first))
         ticket=original["ticketId"]
         self.wait_for("router clarification",lambda:self.ticket(ticket)["state"]=="clarify")
+        t = self.ticket(ticket)
+        self.assertEqual(t["clarification"], "extension")
+        op = dict(ticketId=ticket, revision=t["revision"], eventId="old-extension", action="discuss")
+        self.assertEqual(self.post("review", op).status, 409)
+        self.assertEqual(self.observations("board-worker"), [])
         follow={**self.submission(cfg), "text":"Only check the local example",
                 "clarify":{"ticketId":ticket,"ticketRevision":self.ticket(ticket)["revision"]}}
         self.assertEqual(self.post("submit",{**follow,"cwd":str(self.directory)}).status,403)

@@ -4,6 +4,12 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+## v0.1.12 本地构建
+
+看板任务分派时，Router 有普通问题要问，点「打开会话」直接在 OMP 里答复。看板去掉了「补充说明」和「暂停后续步骤」两个常规入口。仍由你决定「完成」或「停止任务」，旧版已暂停的卡保留「继续任务」。[操作和限制](docs/releases/board-tasks.md#在终端回答问题)
+
+数据库沿用 V20。升级前请备份数据库和配置，并配套使用新版 `app/omp/workbench.ts`。以下公开下载仍为 v0.1.11。
+
 ## Windows x64 · v0.1.11
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.11/omp-agent-workbench-v0.1.11-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.11/omp-agent-workbench-v0.1.11-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.11)

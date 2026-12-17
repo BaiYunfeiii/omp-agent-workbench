@@ -71,6 +71,7 @@ fn eligible(db: &Connection, run: &str) -> rusqlite::Result<bool> {
         JOIN questions q ON q.ticket_id=t.id AND q.session_id=s.id
         WHERE s.run=?1 AND r.role='worker' AND r.state='active' AND t.state='working'
           AND t.visibility='board' AND NOT t.paused AND NOT b.verification_required
+          AND NOT EXISTS(SELECT 1 FROM worker_info WHERE run=?1 AND request GLOB 'ask:*')
           AND NOT EXISTS(SELECT 1 FROM ticket_routes x WHERE x.ticket=t.id AND x.state='queued')
           AND s.seen>=?2 AND s.file IS NOT NULL AND q.pending AND q.kind='discussion' AND q.node IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending AND id<>q.id)
@@ -177,7 +178,7 @@ impl Store {
             .db
             .query_row(
                 "SELECT file,digest FROM session_parks
-            WHERE ticket_id=?1 AND id=?2 AND status='saved'",
+            WHERE ticket_id=?1 AND id=?2 AND status='saved' AND question<>id",
                 params![a.ticket_id, a.checkpoint],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -220,7 +221,7 @@ impl Store {
             "SELECT p.session_id,p.digest FROM session_parks p JOIN tickets t ON p.ticket_id=t.id
              JOIN questions q ON q.id=p.question JOIN sessions s ON s.run=p.run AND s.ticket_id=t.id
              JOIN runs r ON r.token=p.run
-             WHERE p.id=?1 AND t.id=?2 AND t.revision=?3 AND p.status='saved' AND r.state='done'
+             WHERE p.id=?1 AND p.question<>p.id AND t.id=?2 AND t.revision=?3 AND p.status='saved' AND r.state='done'
              AND t.visibility='board' AND t.state='parked' AND t.paused=0 AND p.decision_revision=t.decision_revision
              AND q.pending AND q.version=p.version AND q.session_id=p.session_id AND q.node=p.node
              AND s.file=p.file AND s.instance=p.instance AND s.seen<0
@@ -281,6 +282,11 @@ pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
         return None;
     }
     let mut exit = false;
+    // OMP 19.2.1 intentionally omits session_exit before the first assistant
+    // turn. Only a fully inspected, message-free journal created for this
+    // specific discussion can use the clean, owned process exit instead.
+    let mut fresh_question = false;
+    let mut view_claim = false;
     for line in tail.rsplit(|b| *b == b'\n').filter(|l| !l.is_empty()) {
         let entry: Value = serde_json::from_slice(line).ok()?;
         match entry["customType"].as_str() {
@@ -297,6 +303,16 @@ pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
                 }
                 exit = true;
             }
+            Some("omp-workbench-claim") if !exit && marker == "@view" => {
+                view_claim = true;
+            }
+            Some("omp-workbench-saved")
+                if !exit
+                    && entry["data"]["firstQuestion"] == true
+                    && (entry["data"]["id"] == marker || view_claim) =>
+            {
+                fresh_question = true;
+            }
             Some("omp-workbench-claim") if exit && marker == "@view" => {
                 return Some((marker, format!("{:x}", hash.finalize())));
             }
@@ -306,6 +322,9 @@ pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
             _ if entry["type"] == "message" => return None,
             _ => {}
         }
+    }
+    if fresh_question && !exit && meta.len() == tail.len() as u64 && marker != "@delivery" {
+        return Some((marker, format!("{:x}", hash.finalize())));
     }
     None
 }
@@ -404,5 +423,38 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_exit_is_only_for_a_pristine_first_question() {
+        let file = std::env::temp_dir().join(format!("omp-question-{}.jsonl", id()));
+        let filename = file.to_str().unwrap().to_owned();
+        let marker = json!({"type":"custom","customType":"omp-workbench-saved","data":{"id":"first","firstQuestion":true}});
+        let claim = json!({"type":"custom","customType":"omp-workbench-claim"});
+        let message = json!({"type":"message","message":{"role":"user"}});
+        let fatal = json!({"type":"custom","customType":"session_exit","data":{"kind":"fatal"}});
+        let check = |key: &str, rows: &[&Value]| {
+            let data = rows
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            std::fs::write(&file, data).unwrap();
+            proof((key.into(), filename.clone())).is_some()
+        };
+        assert!(check("first", &[&marker]));
+        assert!(!check("wrong", &[&marker]));
+        assert!(!check("@delivery", &[&marker]));
+        assert!(!check("@view", &[&marker]));
+        assert!(check("@view", &[&marker, &claim]));
+        assert!(!check("first", &[&message, &marker]));
+        assert!(!check("first", &[&marker, &message]));
+        assert!(!check("first", &[&marker, &fatal]));
+        std::fs::remove_file(file).unwrap();
     }
 }

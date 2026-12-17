@@ -19,7 +19,6 @@ pub(super) struct Composer {
     request: Entity<TagInput>,
     search: Entity<TagInput>,
     session: Option<Candidate>,
-    reply: Option<gateway::Clarification>,
     saved_draft: Option<(String, Option<Candidate>, Option<String>)>,
     choices: Option<Vec<Candidate>>,
     next: Option<String>,
@@ -68,7 +67,6 @@ impl Composer {
             folder_picked: false,
             once: None,
             session: None,
-            reply: None,
             saved_draft: None,
             choices: None,
             next: None,
@@ -88,7 +86,6 @@ impl Composer {
     }
 
     fn restore(&mut self, cx: &mut Context<Board>) {
-        self.reply = None;
         self.target = None;
         if let Some((body, session, once)) = self.saved_draft.take() {
             self.request
@@ -163,7 +160,7 @@ impl Composer {
         self.guide = false;
         self.generation += 1;
         self.error = (self.panel == Some(Panel::Task)).then(|| {
-            if self.session.is_some() || self.reply.is_some() {
+            if self.session.is_some() || self.target.is_some() {
                 "配置已切换，请核对原任务和会话。"
             } else {
                 "配置已切换，请核对工作目录后提交。"
@@ -177,12 +174,11 @@ impl Composer {
             return false;
         }
         if let Some(request) = &self.retry {
-            return request.preview.is_none();
+            return request.preview.is_none() && request.clarify.is_none();
         }
         let pref = self.settings.as_ref().unwrap();
         if pref.worker.as_ref().is_some_and(|w| w.0 == "fallback")
-            || (!pref.dispatch
-                && (self.session.is_some() || self.reply.is_some() || self.target.is_some()))
+            || (!pref.dispatch && (self.session.is_some() || self.target.is_some()))
         {
             return false;
         }
@@ -289,34 +285,17 @@ impl Board {
         if self.composer.opened() || self.sync != SyncState::Current || self.pending.is_some() {
             return;
         }
-        let reply = self
-            .selected
-            .as_ref()
-            .and_then(|id| self.tickets().iter().find(|t| &t.id == id))
-            .filter(|t| !settings && t.state == "clarify" && t.scope.as_deref() == Some("agent"))
-            .and_then(|t| {
-                Some((
-                    gateway::Clarification {
-                        ticket_id: t.id.clone(),
-                        ticket_revision: t.revision,
-                    },
-                    t.working_directory.clone()?,
-                ))
-            });
         let target = self
             .selected
             .as_deref()
             .and_then(|id| self.tickets().iter().find(|t| t.id == id))
-            .filter(|t| !settings && reply.is_none() && t.can_add_session())
+            .filter(|t| !settings && t.can_add_session())
             .and_then(|t| Some((t.id.clone(), t.working_directory.clone()?)));
-        if !settings && self.selected.is_some() && reply.is_none() && target.is_none() {
+        if !settings && self.selected.is_some() && target.is_none() {
             return;
         }
         let draft = &mut self.composer;
-        if let Some((follow, cwd)) = reply
-            .map(|(r, c)| (Some(r), c))
-            .or_else(|| target.as_ref().map(|(_, c)| (None, c.clone())))
-        {
+        if let Some((id, cwd)) = target {
             draft.saved_draft = Some((
                 draft
                     .request
@@ -330,8 +309,7 @@ impl Board {
             draft
                 .request
                 .update(cx, |input, cx| input.replace_all(String::new(), cx));
-            draft.reply = follow;
-            draft.target = target.map(|(id, _)| id);
+            draft.target = Some(id);
             draft.once = Some(cwd);
         }
         draft.panel = Some(if settings {
@@ -377,14 +355,7 @@ impl Board {
                             if let Some(request) = &retry {
                                 let target =
                                     request.route.as_ref().and_then(|r| r.ticket_id.clone());
-                                if (draft.target.is_some() && draft.target != target)
-                                    || (draft.reply.is_some()
-                                        && draft.reply.as_ref().map(|r| r.ticket_id.as_str())
-                                            != request
-                                                .clarify
-                                                .as_ref()
-                                                .map(|r| r.ticket_id.as_str()))
-                                {
+                                if draft.target.is_some() && draft.target != target {
                                     draft.error = Some("请先到「新建任务」检查上次提交。".into());
                                     cx.notify();
                                     return;
@@ -412,7 +383,6 @@ impl Board {
                                 draft.request.update(cx, |edit, cx| {
                                     edit.replace_all(request.text.clone(), cx)
                                 });
-                                draft.reply = request.clarify.clone();
                                 draft.target = target;
                                 draft.session = request.session.clone();
                                 draft.once = Some(request.cwd.clone());
@@ -435,7 +405,7 @@ impl Board {
         if draft.busy {
             return;
         }
-        if (draft.reply.is_some() || draft.target.is_some())
+        if draft.target.is_some()
             && draft.panel == Some(Panel::Task)
             && draft.retry.is_none()
             && !draft.discard
@@ -751,8 +721,9 @@ impl Board {
             config: settings.config.clone(),
             text: draft.request.read(cx).value().unwrap().to_string(),
             cwd: draft.cwd().unwrap().into(),
-            one_time: draft.once.is_some() && draft.session.is_none() && draft.reply.is_none(),
-            clarify: draft.reply.clone(),
+            one_time: draft.once.is_some() && draft.session.is_none(),
+            // Old pending submissions retain their original fields on retry.
+            clarify: None,
             session: draft.session.clone(),
             route: Some(gateway::Routing {
                 ticket_id: draft.target.clone(),
@@ -906,10 +877,10 @@ impl Board {
             "配置 OMP"
         } else if settings {
             "工作台设置"
+        } else if draft.retry.as_ref().is_some_and(|r| r.clarify.is_some()) {
+            "核对旧版答复"
         } else if draft.target.is_some() {
             "另开会话"
-        } else if draft.reply.is_some() {
-            "补充说明"
         } else {
             "新建任务"
         };
@@ -1211,6 +1182,67 @@ impl Board {
                         .overflow_y_scroll()
                         .child(self.version_settings(cx).flex_shrink_0());
                 }
+            } else if let Some((request, reply)) = draft
+                .retry
+                .as_ref()
+                .and_then(|r| r.clarify.as_ref().map(|c| (r, c)))
+            {
+                // Old reply files are never a free-standing task. Keep the text
+                // recoverable even after the user returns to the original card.
+                let ticket = reply.ticket_id.clone();
+                panel = panel
+                    .child(text(
+                        "这条答复可能已送达。请在原卡核对，不会自动重发。",
+                        14.,
+                        MUTED,
+                    ))
+                    .child(
+                        column()
+                            .id("legacy-text")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(text(request.text.clone(), 14., INK).whitespace_normal()),
+                    )
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(self.copy_button(
+                                "copy-old",
+                                "复制答复",
+                                request.text.clone(),
+                                cx,
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                button("back-to-original", "回到原卡", Some(TEAL), enabled)
+                                    .on_click(cx.listener(move |b, e: &ClickEvent, _, cx| {
+                                        if !enabled || e.click_count() != 1 {
+                                            return;
+                                        }
+                                        let Some(path) =
+                                            b.composer.retry.as_ref().and_then(pending_path)
+                                        else {
+                                            return;
+                                        };
+                                        if fs::rename(&path, path.with_extension("old-reply"))
+                                            .is_err()
+                                        {
+                                            b.composer.error =
+                                                Some("无法保留这条答复，请检查待核对目录。".into());
+                                            cx.notify();
+                                            return;
+                                        }
+                                        b.dismiss(cx);
+                                        if b.tickets().iter().any(|t| t.id == ticket) {
+                                            b.select(Some(ticket.clone()), cx);
+                                        } else {
+                                            b.library.feedback =
+                                                Some(format!("请查找原工单 {}", short_id(&ticket)));
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    );
             } else if draft.choices.is_some() {
                 panel = panel.child(self.session_picker(cx));
             } else {
@@ -1252,14 +1284,6 @@ impl Board {
                             text(format!("加入 {}　{}", short_id(ticket), label), 14., TEAL)
                                 .truncate(),
                         )
-                        .child(directory_text(draft.cwd()));
-                } else if let Some(reply) = &draft.reply {
-                    body = body
-                        .child(text(
-                            format!("继续任务 {}", short_id(&reply.ticket_id)),
-                            13.,
-                            TEAL,
-                        ))
                         .child(directory_text(draft.cwd()));
                 } else if !draft.retry.as_ref().is_some_and(|r| r.preview.is_some()) {
                     let session_line = current.map_or_else(
@@ -1528,8 +1552,6 @@ impl Board {
                                         "检查并补发"
                                     } else if draft.target.is_some() {
                                         "加入原卡"
-                                    } else if draft.reply.is_some() {
-                                        "提交补充"
                                     } else if !pref.dispatch {
                                         "保存任务"
                                     } else {

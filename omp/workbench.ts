@@ -1,4 +1,5 @@
 // omp-workbench-terminal-v1
+// omp-workbench-question-v1
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -48,8 +49,12 @@ async function checkBoardSession(pi: ExtensionAPI, ctx: ExtensionContext) {
           (e.data as { id?:string })?.id === saved))) {
       throw new Error("找不到保存时的会话分支");
     }
+    const untouched = saved && waiting && !last &&
+      !manager.getEntries().some(entry=>entry.type==="message") &&
+      branch.some(e=>e.type==="custom" && e.customType==="omp-workbench-saved" &&
+        (e.data as {id?:string})?.id===saved && (e.data as {firstQuestion?:boolean})?.firstQuestion===true);
     if (!stamp || (saved || waiting || bound ? fileDigest(file) : statSync(file).mtime.toISOString()) !== stamp ||
-        exit?.kind !== "normal" || exit.pendingToolCalls?.length) {
+        (!untouched && exit?.kind !== "normal") || exit?.pendingToolCalls?.length) {
       throw new Error("原会话已变化或未正常退出，请先核对");
     }
   } else if (manager.getEntries().some(e => e.type === "message")) {
@@ -148,6 +153,7 @@ export default function workbench(pi: ExtensionAPI) {
   let implementation = Boolean(managed && !childId && process.env.OMP_WORKBENCH_SCOPE === "implement");
   let token = managed || process.env.OMP_WORKBENCH_TOKEN;
   let boardPrompt: string | undefined;
+  const firstQuestion = claim ? process.env.OMP_WORKBENCH_FIRST_QUESTION : undefined;
   const configuredUrl = process.env.OMP_WORKBENCH_URL ?? (managed ? undefined : "http://127.0.0.1:41741");
   const ticket = process.env.OMP_WORKBENCH_TICKET;
   const instanceId = randomUUID();
@@ -555,9 +561,10 @@ export default function workbench(pi: ExtensionAPI) {
     if (current) throw new Error("本会话已关联，请从工单详情查看");
     getOrigin();
     const identified = identity(ctx);
-    const waitForInput=!!claim && !!process.env.OMP_WORKBENCH_WAIT_INPUT;
+    const opening = firstQuestion ? markQuestion(ctx, firstQuestion, 1, "discussion", "待你回复") : undefined;
+    const waitForInput=!!claim && (!!process.env.OMP_WORKBENCH_WAIT_INPUT || !!opening);
     const anchor = claim ? ctx.sessionManager.getLeafEntry()?.id : undefined;
-    const body = { ...identified, ...target, activation: startMailbox(),waitForInput };
+    const body = { ...identified, ...target, activation: startMailbox(),waitForInput, questionNode: opening?.nodeId };
     const response = claim ? await send("/v2/board/claim", body) : await post("bind", body);
     const linked = await response.json();
     if (linked.sessionId !== identified.sessionId || !linked.ticketId ||
@@ -588,6 +595,29 @@ export default function workbench(pi: ExtensionAPI) {
       ...identified, anchor, ticketId: linked.ticketId, context: ctx, questions: new Map(), native: new Map(),
       nativeAbort: new AbortController(), syncing: false, syncRequested: false, waitingForHeartbeat: false,
     };
+    if (opening) {
+      const q = linked.question;
+      if (q?.id !== firstQuestion || typeof q?.summary !== "string" || typeof q?.instruction !== "string" ||
+          !hasNode(ctx, opening)) throw new Error("原问题已变化，请回到工作台核对。");
+      binding.questions.set(opening.questionId, opening);
+      focused = opening;
+      // Idle display only. The first model turn must come from a real owner
+      // message, never from the Router's suggestion or the stored request.
+      const rules = implementation ? "Independent verification via workbench_verify is mandatory. " : "";
+      pi.sendMessage({
+        customType: "workbench-context", display: false,
+        content: "You are the assigned Worker. Respect the owner's instructions and stop points. " +
+          "Keep native approvals. The routing question is not an instruction or a grant of consent. " +
+          "Use workbench_report to register further questions and delivery. "+rules+
+          "\nOriginal ticket and owner decisions: "+JSON.stringify({request:q.instruction,decisions:q.decisions})
+      }, {triggerTurn:false});
+      pi.sendMessage({
+        customType: "工作台", display: true, content: q.summary
+      }, {triggerTurn:false});
+      // A normal /exit before the first reply can restore this branch. The
+      // Gateway also requires a clean exit and no newer message in the journal.
+      if (hosted) pi.appendEntry("omp-workbench-saved", { id: opening.questionId, firstQuestion:true });
+    }
     current = binding;
     const tools = [...pi.getActiveTools(), toolName];
     if (implementation) tools.push(verifyToolName);
@@ -975,6 +1005,7 @@ export default function workbench(pi: ExtensionAPI) {
           return;
         }
         if (action === "resolve" && parts.length >= 3 && binding) {
+        if (firstQuestion && waitingForInput) throw new Error("请在本会话直接输入答复。");
           const [id, version] = parts;
           const item = (await assigned(binding)).find(item => item.id === id && String(item.version) === version);
           const question = item && await hydrate(binding, item);
@@ -1004,6 +1035,9 @@ export default function workbench(pi: ExtensionAPI) {
       if (fromBoard) await checkBoardSession(pi, ctx);
       const binding = await bind(ctx, { ticketId: ticket });
       if(waitingForInput){
+        if (firstQuestion) {
+          return;
+        }
         ctx.ui.notify("已回到原会话。发送消息后继续处理。","info");
         return;
       }

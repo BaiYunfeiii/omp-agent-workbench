@@ -1,4 +1,5 @@
 """Verify routing against the actual Windows board on an isolated desktop."""
+import json
 import os
 import sys
 import time
@@ -45,6 +46,21 @@ def exercise(app):
 
                 try:
                     time.sleep(2)
+                    # Legacy unacknowledged replies must never become a new submission.
+                    legacy = test.submission(test.options())
+                    legacy.update(text="旧版答复", clarify={"ticketId": first, "ticketRevision": 1})
+                    directory = test.directory / "OMP-Agent-Workbench" / "pending" / legacy["instance"]
+                    directory.mkdir(parents=True, exist_ok=True)
+                    pending = directory / (legacy["eventId"] + ".json")
+                    pending.write_text(json.dumps(legacy), encoding="utf8")
+                    press(285, 27)
+                    panel = capture(hwnd, "legacy-reply")
+                    press(935, filled_rows(panel, 935, dpi, TEAL)[-1])
+                    assert not pending.exists()
+                    assert pending.with_suffix(".old-reply").exists()
+                    assert len(test.snapshot()) == 1 and len(test.observations("board-router")) == 1
+                    press(1280, 32)
+                    print("PASS unconfirmed legacy reply retained, no new assignment")
                     submit()
                     capture(hwnd, "route-ranked")
                     assert len(test.snapshot()) == 1

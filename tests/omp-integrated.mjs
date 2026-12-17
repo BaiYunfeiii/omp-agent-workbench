@@ -19,6 +19,7 @@ const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".lengt
 const restartManual = process.argv.includes("--restart-manual");
 const boardApproval = process.argv.includes("--board-approval");
 const lifecycle = process.argv.includes("--session-lifecycle");
+const routerQuestion = process.argv.includes("--router-question");
 const viewerTest = process.argv.includes("--viewer-test");
 const manualViewer=process.argv.includes("--drive-window");
 const guiProof=process.argv.includes("--drive-board");
@@ -123,6 +124,10 @@ await withTerminals(import.meta.path, root => {
       const follow=["firstanswer","myreview","morework"].find(t=>content.includes(t));
       if(follow && names.includes("workbench_report")){
         if(follow==="morework")assert.ok(context.includes("Result myreview"));
+        if(routerQuestion && follow==="firstanswer"){
+          assert.ok(context.includes("board-new-unique"), "missing original task in OMP");
+          assert.ok(context.includes("Choose the report format"), "missing Router question in OMP");
+        }
         modelEvidence.push({follow});
         await Bun.sleep(1700);
         return completion({content:"Result "+follow},"stop");
@@ -166,8 +171,8 @@ await withTerminals(import.meta.path, root => {
         ...(restartOwned && clarify ? { previousOwnedExited: ownedMonitor?.exited() } : {}),
       });
       return completion({ content: JSON.stringify({
-        action: verifyNative ? "implement" : research ? "research" : "clarify",
-        reason: research ? "synthetic harness permits private research" : "synthetic harness requires clarification",
+        action: routerQuestion ? "clarify" : verifyNative ? "implement" : research ? "research" : "clarify",
+        reason: routerQuestion ? "Choose the report format" : research ? "synthetic harness permits private research" : "synthetic harness requires clarification",
       }) }, "stop");
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
@@ -288,12 +293,13 @@ await withTerminals(import.meta.path, root => {
     } : {}),
     activation,
   }));
-  const startGateway = (port = "0") => Bun.spawn([binary], { cwd, env: { ...process.env,
+  const previous = routerQuestion && process.argv.find(arg=>arg.startsWith("--previous-gateway="))?.slice("--previous-gateway=".length);
+  const startGateway = (port = "0", exe = binary) => Bun.spawn([exe], { cwd, env: { ...process.env,
     OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: port,
     OMP_WORKBENCH_LIMIT: nativeParallel ? "2" : "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
     OMP_WORKBENCH_NOTIFICATIONS: "off",
   }, stdin: "ignore", stdout: "pipe", stderr: "inherit" });
-  let gateway = startGateway();
+  let gateway = startGateway("0", previous || binary);
   let receive, first, listener;
   try {
     const address = await gatewayAddress(gateway);
@@ -395,8 +401,68 @@ await withTerminals(import.meta.path, root => {
         assert.equal(accepted.status,202);
         first=accepted.body.ticketId;
         const read = async () => (await snapshot()).tickets.find(t => t.id===first);
+        if (routerQuestion) {
+          let ask=await until(async()=>{const t=await read();return t.state==="clarify" && t},read);
+          if(previous) {
+            assert.equal(ask.clarification,undefined);
+            gateway.kill();
+            await gateway.exited;
+            gateway=startGateway(new URL(address).port);
+            assert.equal(await gatewayAddress(gateway),address);
+            ask=await read();
+            console.log("PASS prior Gateway ticket restored without launching a Worker");
+          }
+          assert.equal(ask.clarification,"question",JSON.stringify(ask));
+          assert.equal(ask.card.running,0);
+          assert.equal(ask.sessions.length,0);
+          const op={ticketId:first,action:"discuss",revision:ask.revision,eventId:"open-1"};
+          const gate=async paused=>receive("/v2/tickets/"+first+"/execution-gate",{paused,revision:(await read()).revision});
+          assert.equal((await gate(true)).status,204);
+          assert.equal((await post("review",{...op,revision:(await read()).revision})).status,409);
+          assert.equal((await read()).sessions.length,0);
+          assert.equal((await gate(false)).status,204);
+          op.revision=(await read()).revision;
+          assert.equal((await receive("/v2/board/review",op,source)).status,403);
+          assert.equal((await post("review",{...op,revision:0})).status,409);
+          if (process.argv.includes("--card-flow")) {
+            eventFile("open.json",{address,control});
+            await until(()=>existsSync(join(fixtureSignal,"open.clicked")),read,270);
+          } else {
+            const response=await post("review",op);
+            assert.equal(response.status,200,JSON.stringify({response,t:await read()}));
+          }
+          await until(async()=> (await read()).sessions[0]?.terminal?.viewing,read);
+          assert.equal((await post("review",op)).status,409);
+          await Bun.sleep(1200);
+          const bound=await read();
+          assert.equal(bound.sessions[0].questions[0].summary,"Choose the report format");
+          assert.equal(bound.sessions[0].terminal.canSave,false);
+          assert.equal(bound.delivery,undefined);
+          assert.equal(modelEvidence.filter(e=>e.worker || e.follow).length,0);
+          // The synthetic credentials belong solely to this private fixture.
+          const { Database }=await import("bun:sqlite");
+          const fixtureDb=new Database(join(root,"workbench.sqlite"),{readonly:true});
+          const {token}=fixtureDb.query("SELECT token FROM runs WHERE ticket_id=?1 AND role='worker' AND state='active'").get(first);
+          fixtureDb.close();
+          const session=bound.sessions[0], ref={ticketId:first,sessionId:session.id,instanceId:session.instance};
+          const check=async (route,body)=>receive("/v2/session/"+route,{...ref,...body},token);
+          for(const [route,payload] of [
+            ["report",{operation:"deliver",summary:"premature"}],
+            ["report",{operation:"resolve",questionId:session.questions[0].id,version:1,summary:"not an answer"}],
+            ["children",{requestId:"premature",objective:"no",decisionRevision:0}],
+            ["yield",{decisionRevision:0}],
+            ["verification",{basis:nativeBasis}],
+            ["turn",{node:"not-from-tui",question:session.questions[0].id,version:1,anchor:"stale"}],
+          ]){
+            const denial=await check(route,payload);
+            assert.equal(denial.status,403,JSON.stringify({route,status:denial.status}));
+          }
+          assert.equal((await read()).sessions[0].questions.length,1);
+          console.log("PASS displayed the question, no automatic task, ignored synthetic answers and blocked early delivery, delegation and verification");
+        }
         const ready = async () => {
           const t = await read();
+          if(routerQuestion) return t.sessions[0]?.questions.length===1 && t;
           return t.sessions.some(s=>s.terminal?.canSave) && modelEvidence.some(m=>m.idle) && t;
         };
         const old = await until(ready,read);
@@ -450,6 +516,18 @@ await withTerminals(import.meta.path, root => {
             console.log("PASS original conversation answered",text);
             return t;
           };
+          if (routerQuestion && process.argv.includes("--exit-first")) {
+            await step(0,"/exit");
+            const parked=await closed();
+            assert.equal(parked.state,"parked");
+            assert.equal(parked.saved.sessionId,original.id);
+            assert.equal(parked.sessions[0].questions[0].id,original.questions[0].id);
+            assert.equal((await post("reply",{ticketId:first,checkpoint:parked.saved.id,eventId:"stale-answer",revision:parked.revision,answer:"skip"})).status,409);
+            const wake=await post("reopen",{...req,revision:parked.revision});
+            assert.equal(wake.status,200,JSON.stringify({wake,t:await read()}));
+            assert.equal((await read()).sessions[0].id,original.id);
+            console.log("PASS normal exit before answering preserves the exact question and session");
+          }
           if(process.argv.includes("--park-open")) {
             const saved=await post("save-session",req);
             assert.equal(saved.status,200);
@@ -462,7 +540,7 @@ await withTerminals(import.meta.path, root => {
             assert.ok(again.resourceClaims.length>0&&!again.card.canReconcile);
             await reopen(again);
             console.log("PASS saved, read only, released and re-opened");
-          }else{
+          }else if (!routerQuestion) {
             const q=original.questions[0];
             if(viaBoard){
               await card("open");
@@ -511,7 +589,7 @@ await withTerminals(import.meta.path, root => {
           const audit=(await receive("/v2/tickets/"+first+"/inspection")).body;
           assert.deepEqual(audit.history.map(d=>d.decision),[null,"accept","revise"]);
           assert.equal(modelEvidence.filter(m=>m.router).length,1);
-          assert.equal(modelEvidence.filter(m=>m.worker).length,1);
+          assert.equal(modelEvidence.filter(m=>m.worker).length,routerQuestion?0:1);
           assert.deepEqual(modelEvidence.filter(m=>m.follow).map(m=>m.follow),["firstanswer","myreview","morework"]);
           assert.equal((await snapshot()).tickets.length,1);
           console.log("PASS re-open completed, keep acceptance, original context, one task and no duplicate");

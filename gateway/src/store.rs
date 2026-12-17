@@ -148,6 +148,7 @@ pub struct Receipt {
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     pub wait_for_input: Option<bool>,
+    pub question_node: Option<String>,
     pub ticket_id: Option<String>,
     pub title: Option<String>,
     pub text: Option<String>,
@@ -213,6 +214,8 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clarification: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     queued_sessions: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -822,7 +825,9 @@ impl Store {
 
     pub fn owner_decision(&mut self, decision: &DecisionInput) -> Result<()> {
         visibility::visible(&self.db, &decision.ticket_id)?;
-        if handoff::saved(&self.db, &decision.ticket_id)?.is_some() {
+        if handoff::saved(&self.db, &decision.ticket_id)?.is_some()
+            || board::awaiting_answer(&self.db, &decision.ticket_id)?
+        {
             return Err(Failure::Conflict);
         }
         let tx = self.db.transaction()?;
@@ -1209,7 +1214,8 @@ impl Store {
 
     fn validate_worker(&self, ticket: &str, token: &str) -> Result<()> {
         self.bound_worker(ticket, token)?;
-        if conversation::waiting(&self.db, token)? {
+        if conversation::waiting(&self.db, token)? || board::question_id(&self.db, token)?.is_some()
+        {
             return Err(Failure::Forbidden);
         }
         Ok(())
@@ -1284,7 +1290,11 @@ impl Store {
                 conversation::claim(&tx, worker.ok_or(Failure::Unauthorized)?, &binding)?;
                 true
             } else {
-                if binding.wait_for_input == Some(true) {
+                let question =
+                    board::question_id(&tx, worker.ok_or(Failure::Unauthorized)?)?.is_some();
+                if (binding.wait_for_input == Some(true)) != question
+                    || binding.question_node.is_some() != question
+                {
                     return Err(Failure::Conflict);
                 }
                 board::consume_claim(
@@ -1357,6 +1367,9 @@ impl Store {
                 binding.activation, worker, now()],
         )?;
         if let Some(worker) = worker {
+            if claim.is_some() && !viewing {
+                board::register_question(&tx, worker, &ticket, &binding)?;
+            }
             let child: bool = tx.query_row(
                 "SELECT role='child' FROM runs WHERE token=?1",
                 [worker],
@@ -1657,7 +1670,9 @@ impl Store {
 
     pub fn transfer(&mut self, id: &str, reference: &QuestionRef, next: &str) -> Result<i64> {
         let target = self.target(id, reference)?;
-        if handoff::saved(&self.db, &target.ticket_id)?.is_some() {
+        if handoff::saved(&self.db, &target.ticket_id)?.is_some()
+            || board::awaiting_answer(&self.db, &target.ticket_id)?
+        {
             return Err(Failure::Conflict);
         }
         if next == target.session_id {
@@ -1836,6 +1851,11 @@ impl Store {
             }
             let queued = routing::queued(&self.db, &ticket)?;
             cards.push(TicketView {
+                clarification: if state == "clarify" {
+                    Some(board::clarification(&self.db, &ticket, launch)?)
+                } else {
+                    None
+                },
                 queued_sessions: (queued > 0).then_some(queued),
                 reopen: if matches!(state.as_str(), "delivered" | "parked") {
                     conversation::candidate(&self.db, &ticket, launch)?
@@ -1886,13 +1906,36 @@ impl Store {
     }
 
     pub fn reserve(&mut self, owned_console: bool, launch: &Launch) -> Result<Option<Run>> {
+        self.reserve_next(owned_console, launch, None)
+    }
+
+    #[cfg(windows)]
+    pub fn discuss(&mut self, launch: &Launch, ticket: &str, revision: i64) -> Result<Run> {
+        self.reserve_next(true, launch, Some((ticket, revision)))?
+            .ok_or(Failure::Conflict)
+    }
+
+    fn reserve_next(
+        &mut self,
+        owned_console: bool,
+        launch: &Launch,
+        discussion: Option<(&str, i64)>,
+    ) -> Result<Option<Run>> {
         if self.draining {
             return Ok(None);
         }
         self.reconcile_console_jobs()?;
         let tx = self.db.transaction()?;
-        advance_yielded(&tx)?;
-        routing::advance(&tx)?;
+        if let Some((ticket, _)) = discussion {
+            if board::clarification(&tx,ticket,Some(launch))? != "question"
+                || handoff::saved(&tx,ticket)?.is_some() || child_work::has_unsettled_children(&tx,ticket)?
+                || tx.query_row("SELECT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND pending
+                    UNION ALL SELECT 1 FROM run_effect_claims c JOIN runs r ON c.run_token=r.token WHERE r.ticket_id=?1)",
+                    [ticket],|r|r.get::<_,bool>(0))?{return Err(Failure::Conflict)}
+        } else {
+            advance_yielded(&tx)?;
+            routing::advance(&tx)?;
+        }
         let limit = limits::view(&tx)?;
         if limit.occupied >= limit.limit {
             tx.commit()?;
@@ -1906,24 +1949,29 @@ impl Store {
              FROM tickets t LEFT JOIN receipts r ON r.ticket_id=t.id
              LEFT JOIN board_targets b ON b.ticket_id=t.id
              LEFT JOIN ticket_routes x ON x.ticket=t.id AND x.state='current'
-             WHERE t.visibility='board' AND (r.body IS NOT NULL OR b.ticket_id IS NOT NULL) AND t.state IN ('queued','ready','verification_ready')
+             WHERE t.visibility='board' AND (r.body IS NOT NULL OR b.ticket_id IS NOT NULL)
+                AND ((?1 IS NULL AND t.state IN ('queued','ready','verification_ready'))
+                   OR (t.id=?1 AND t.revision=?2 AND t.state='clarify' AND b.ticket_id IS NOT NULL))
                 AND t.paused=0 AND NOT EXISTS (
                     SELECT 1 FROM runs x WHERE x.ticket_id=t.id AND x.state IN ('active','unknown'))
              ORDER BY t.rowid",
             )?;
             query
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, u64>(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                    ))
-                })?
+                .query_map(
+                    params![discussion.map(|x| x.0), discussion.map(|x| x.1)],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, u64>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                            row.get::<_, Option<String>>(7)?,
+                        ))
+                    },
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut next = None;
@@ -1953,7 +2001,7 @@ impl Store {
             };
             let role = match state.as_str() {
                 "queued" => Role::Router,
-                "ready" => Role::Worker,
+                "ready" | "clarify" => Role::Worker,
                 _ => Role::Verifier,
             };
             if role == Role::Verifier && launch.verifier_args(project).is_none() {
@@ -2015,6 +2063,9 @@ impl Store {
             transferable,
         )) = next
         else {
+            if discussion.is_some() {
+                return Err(Failure::Conflict);
+            }
             let child = reserve_child_run(&tx, launch, owned_console)?;
             tx.commit()?;
             return Ok(child);
@@ -2037,6 +2088,15 @@ impl Store {
                 params![token, claim],
             )?;
             target.claim = Some(claim);
+            if discussion.is_some() {
+                if target.checkpoint.is_some()
+                    || launch.board_profile(&target.cwd)?.as_ref().map(|p| &p.id)
+                        != project.as_ref().map(|p| &p.id)
+                {
+                    return Err(Failure::Conflict);
+                }
+                target.first_question = Some(id());
+            }
             if target.checkpoint.is_some() && tx.execute("UPDATE session_parks SET resume_run=?1,status='opening' WHERE ticket_id=?2 AND status='queued'",params![token,ticket_id])?!=1{return Err(Failure::Conflict)}
         }
         if !resources::try_claim(&tx, &token, &effects)? {
@@ -2099,6 +2159,12 @@ impl Store {
         }
         if role == Role::Worker {
             launch.remember_worker(&tx, &run.token, scope, run.project.as_ref())?;
+            if let Some(q) = run.board.as_ref().and_then(|b| b.first_question.as_ref()) {
+                tx.execute(
+                    "UPDATE worker_info SET request='ask:'||?2 WHERE run=?1",
+                    params![run.token, q],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(Some(run))
@@ -2240,6 +2306,21 @@ impl Store {
             if conversation::finish(tx, run, clean, proof.as_ref())? {
                 return Ok(());
             }
+            if clean
+                && let Some((marker, _)) = proof.as_ref()
+                && run.board.as_ref().and_then(|b| b.first_question.as_ref()) == Some(marker)
+                && board::question_id(tx, &run.token)?.as_ref() == Some(marker)
+            {
+                // A normal exit with the untouched first question can reuse
+                // the verified saved-session path. Never infer this on a crash.
+                tx.execute("INSERT INTO session_parks(id,ticket_id,run,session_id,instance,file,question,version,node,decision_revision,status)
+                    SELECT q.id,t.id,s.run,s.id,s.instance,s.file,q.id,q.version,q.node,t.decision_revision,'saving'
+                    FROM tickets t JOIN sessions s ON s.ticket_id=t.id JOIN questions q ON q.ticket_id=t.id AND q.session_id=s.id
+                    WHERE t.id=?1 AND t.state='working' AND t.visibility='board' AND s.run=?2
+                      AND q.id=?3 AND q.pending AND q.version=1 AND q.node IS NOT NULL AND t.decision_revision=?4
+                      AND NOT EXISTS(SELECT 1 FROM session_parks WHERE ticket_id=t.id AND status IN ('saving','saved','queued','opening','delivering'))",
+                    params![run.ticket_id,run.token,marker,run.evidence.decision_revision])?;
+            }
             let saving: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_parks WHERE run=?1 AND status='saving')",
                 [&run.token],
@@ -2357,7 +2438,15 @@ impl Store {
                             Code::NoClaim
                         },
                     );
-                    tx.execute("UPDATE tickets SET state='review',waiting='会话未通过接续检查，未派发本次任务',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
+                    if run
+                        .board
+                        .as_ref()
+                        .is_some_and(|b| b.first_question.is_some())
+                    {
+                        tx.execute("UPDATE tickets SET state='clarify',waiting='打开会话失败，请确认启动配置和扩展版本',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
+                    } else {
+                        tx.execute("UPDATE tickets SET state='review',waiting='会话未通过接续检查，未派发本次任务',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
+                    }
                 }
 
                 return Ok(());
@@ -2367,7 +2456,10 @@ impl Store {
         if run.role == Role::Router
             && matches!(
                 result,
-                Completion::Dispatch(_) | Completion::Research(_) | Completion::Implement(_)
+                Completion::Dispatch(_)
+                    | Completion::Research(_)
+                    | Completion::Implement(_)
+                    | Completion::Clarify(_)
             )
         {
             let decision_revision: u64 = tx.query_row(
@@ -2688,7 +2780,12 @@ fn primary_binding(
         params![session.ticket_id, session.session_id, session.instance_id, now()-LEASE_SECONDS],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
     ).optional()?.ok_or(Failure::Conflict)?;
-    if run.as_deref() != worker || (worker.is_some() && !primary) {
+    if run.as_deref() != worker {
+        return Err(Failure::Forbidden);
+    }
+    if let Some(token) = worker
+        && (!primary || board::question_id(db, token)?.is_some())
+    {
         return Err(Failure::Forbidden);
     }
     Ok((profile, pin, state))

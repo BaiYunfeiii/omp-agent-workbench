@@ -246,8 +246,14 @@ def run_owner_controls(test, executable):
 
             click(hwnd, 120, 174, dpi)
             wait_for_controls(hwnd, "owner-details", dpi, enabled=3, disabled=0)
+            # The old Pause position must no longer change the ticket.
             click(hwnd, 1202, 736, dpi)
-            test.wait_for("pause new execution", lambda: test.ticket(ticket)["paused"])
+            time.sleep(.65)
+            assert not test.ticket(ticket)["paused"]
+            # Simulate an already paused commission from the API/previous version.
+            test.ok(request(test.url, f"/v2/tickets/{ticket}/execution-gate", test.control,
+                            {"revision": test.ticket(ticket)["revision"], "paused": True}))
+            test.wait_for("pre-existing pause", lambda: test.ticket(ticket)["paused"])
             time.sleep(1.5)
             capture(hwnd, "owner-paused")
             click(hwnd, 1202, 736, dpi)
@@ -505,7 +511,7 @@ def main():
         finally:
             test.doCleanups()
     if args.controls:
-        print("Board execution limit, pause/resume and exact labels passed")
+        print("Board execution limit, hidden pause, resume existing hold and exact labels passed")
     else:
         print("Board close/reopen, exact double-click, stop, incompatible protocol and in-place Gateway reconnect passed")
 

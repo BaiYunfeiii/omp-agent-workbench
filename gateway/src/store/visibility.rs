@@ -137,7 +137,7 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
         if approved {
             None
         } else {
-            Some("请先验收或终止任务。")
+            Some("请先完成或停止任务。")
         }
     } else {
         Some("任务结束后才能归档或删除。")

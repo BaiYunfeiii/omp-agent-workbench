@@ -68,7 +68,7 @@ pub fn worker(
     instance: &str,
 ) -> rusqlite::Result<Option<Value>> {
     let Some(run) = run else { return Ok(None) };
-    db.query_row("SELECT source,limited,approval,tools,activity,sampled,request,instance,r.role,r.state FROM worker_info w JOIN runs r ON r.token=w.run WHERE w.run=?1",
+    db.query_row("SELECT source,limited,approval,tools,activity,sampled,CASE WHEN request GLOB 'ask:*' THEN NULL ELSE request END,instance,r.role,r.state FROM worker_info w JOIN runs r ON r.token=w.run WHERE w.run=?1",
     [run], |r|{
         let same=r.get::<_,Option<String>>(7)?.as_deref()==Some(instance);
         let tools=if same{r.get::<_,Option<String>>(3)?}else{None};

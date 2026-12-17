@@ -28,7 +28,7 @@ pub fn waiting(db: &Connection, token: &str) -> rusqlite::Result<bool> {
 // Only one exact, previously attached board Worker can be restored. A manual
 // window, external intake, archived ticket or verifier never inherits its grant.
 pub fn candidate(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<Option<String>> {
-    if routing::queued(db, ticket)? > 0 {
+    if routing::queued(db, ticket)? > 0 && handoff::saved(db, ticket)?.is_none() {
         return Ok(None);
     }
     if let Some(s) = db
@@ -261,6 +261,7 @@ impl Store {
             return Ok(None);
         }
         let view = waiting(&self.db, &run.token)?;
+        let question = board::question_id(&self.db, &run.token)?;
         Ok(self
             .db
             .query_row(
@@ -268,7 +269,9 @@ impl Store {
                 [&run.token],
                 |r| {
                     Ok((
-                        if view { "@view" } else { "@delivery" }.to_string(),
+                        question.unwrap_or_else(|| {
+                            if view { "@view" } else { "@delivery" }.to_string()
+                        }),
                         r.get(0)?,
                     ))
                 },
@@ -473,6 +476,15 @@ impl Store {
         }
         if delivery != a.delivery {
             return Err(Failure::Conflict);
+        }
+        if let Some(token) = worker
+            && let Some(q) = board::question_id(&tx, token)?
+        {
+            if state!="working" || a.question.as_deref()!=Some(q.as_str()) || a.version!=Some(1) ||
+                tx.execute("UPDATE worker_info SET request=NULL WHERE run=?1 AND request='ask:'||?2
+                    AND EXISTS(SELECT 1 FROM tickets t JOIN route_rounds d ON d.id=(SELECT max(id) FROM route_rounds WHERE ticket=t.id)
+                      WHERE t.id=?3 AND t.visibility='board' AND t.paused=0 AND json_extract(d.facts,'$.decisionRevision')=t.decision_revision)",
+                    params![token,q,id])?!=1 { return Err(Failure::Conflict) }
         }
         if let Some(q) = &a.question {
             let n=tx.execute("UPDATE questions SET pending=0,outcome='answered',version=version+1

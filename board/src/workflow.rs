@@ -301,9 +301,13 @@ impl Board {
             self.sync == SyncState::Current && self.pending.is_none() && action.available_for(t);
         let label = if self.pending.as_ref() == Some(&action) {
             match action {
-                Action::Reopen { .. } | Action::Terminal { .. } | Action::Open { .. } => {
-                    "正在打开…"
+                Action::Review {
+                    operation: "discuss",
+                    ..
                 }
+                | Action::Reopen { .. }
+                | Action::Terminal { .. }
+                | Action::Open { .. } => "正在打开…",
                 Action::Review {
                     operation: "accept" | "acceptExit",
                     ..
@@ -325,6 +329,9 @@ impl Board {
                 b.immediate(action.clone(), cx)
             }
         }))
+    }
+    pub(super) fn discuss_button(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
+        self.command(t, "discuss", "打开会话", true, cx)
     }
     fn command(
         &self,
@@ -368,10 +375,6 @@ impl Board {
             if mode == "cancel" {
                 b.library.sheet = Some(Sheet::Trash(rev, true));
                 cx.notify();
-                return;
-            }
-            if mode == "clarify" {
-                b.open_composer(false, w, cx);
                 return;
             }
             b.show_tab(
@@ -432,9 +435,8 @@ impl Board {
                 t,
                 "continue",
                 "继续任务",
-                Action::SetExecutionGate {
+                Action::Resume {
                     ticket: t.id.clone(),
-                    paused: false,
                     revision: t.revision,
                 },
                 true,
@@ -520,20 +522,23 @@ impl Board {
         if t.questions().next().is_some() {
             return bar.child(self.task_button(t, "task", "查看问题", true, cx));
         }
-        if t.state == "clarify" && t.working_directory.is_some() && t.paused != Some(true) {
-            return bar
-                .child(self.task_button(t, "clarify", "补充说明", true, cx))
-                .child(self.task_button(t, "route", "分派记录", false, cx));
+        if t.state == "clarify" && t.paused != Some(true) {
+            if t.can_discuss() {
+                return bar.child(self.discuss_button(t, cx));
+            }
+            if t.working_directory.is_some() {
+                return bar.child(self.task_button(t, "config", "检查配置", true, cx));
+            }
+            return bar.child(self.task_button(t, "route", "分派记录", false, cx));
         }
         if c.first_start && c.resume_blocked.is_none() && self.dispatch() {
             return bar.child(self.act_button(
                 t,
                 "start",
                 "开始任务",
-                Action::SetExecutionGate {
+                Action::Resume {
                     ticket: t.id.clone(),
                     revision: t.revision,
-                    paused: false,
                 },
                 true,
                 cx,
@@ -624,10 +629,7 @@ impl Board {
                 "结束跟进，成果未验收。手动打开的终端仍由你管理。",
                 "确认结束跟进",
             ),
-            "abandon" => (
-                "终止这项任务的受管执行，保留历史成果，不计为完成。",
-                "确认停止",
-            ),
+            "abandon" => ("停止后保留已有成果，不计为完成。", "确认停止"),
             "retry" => (
                 "只重新分派当前任务。若配置已变，将使用上方列出的当前配置和权限。",
                 "确认重新分派",
@@ -1220,7 +1222,7 @@ impl Board {
                         "已继续处理"
                     }
                     "accept" => "已验收",
-                    "abandon" => "已终止",
+                    "abandon" => "已停止",
                     "revise" => "已要求修改",
                     _ => "未验收",
                 };
@@ -1479,7 +1481,7 @@ impl Board {
                 if r["native"] != true {
                     "自定义 Router，未注入原生分派指令。"
                 } else if val(r, "scope") == "agent" {
-                    "按本人原话判断工作步骤。一般工作含文档写作用 dispatch。明确要求修改代码并验证用 implement，不能仅凭引文或历史推断许可。缺少必要决定用 clarify。"
+                    "按本人原话判断工作步骤。一般工作含文档写作用 dispatch。明确要求修改代码并验证用 implement，不能仅凭引文或历史推断许可。缺少必要决定时用 clarify，reason 直接写给本人的问题。"
                 } else {
                     "原生 OMP 单次分派，禁用工具。"
                 }
