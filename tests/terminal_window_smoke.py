@@ -1,5 +1,6 @@
 """Drive only the native viewer launched in the isolated test job. No global window input."""
 from pathlib import Path
+from contextlib import ExitStack
 import ctypes as C
 from ctypes import wintypes as W
 import json
@@ -95,6 +96,19 @@ def drive_console(pid, second):
                 pair = (Key * 2)(*[Key(1, down, 1, vk, 0, c, mods) for down in (1, 0)])
                 desktop.check(write(hi, pair, 2, C.byref(n)))
 
+            if sys.argv[3].startswith("step"):
+                nstep=sys.argv[3][4:]
+                text=json.loads(Path("step"+nstep+".json").read_text("utf8"))["text"]
+                time.sleep(1.05)
+                if text:
+                    for c in text:
+                        type_key(c,ord(c.upper()))
+                        time.sleep(.015)
+                    time.sleep(.25)
+                    type_key(chr(13),13)
+                else:
+                    type_key(chr(29),0xDD,8)
+                return
             wait(lambda: "report format" in screen(), "waiting for the original OMP screen", 8)
             if not second:
                 rect = W.SMALL_RECT(0, 0, min(info.rect.Right, 96), min(info.rect.Bottom, 23))
@@ -125,6 +139,7 @@ def host(folder, package, standalone, gui):
         "--signals=" + str(folder),
     ]
     args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
+    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow"))
     if standalone:
         args += ["--omp=" + str(standalone)]
     env = {
@@ -145,7 +160,7 @@ def host(folder, package, standalone, gui):
     (folder / "result").write_text(str(r.returncode))
 
 
-def drive_board(folder, package, name, desk, ready, signal):
+def drive_board(folder, package, name, desk, ready, signal, parent):
     from PIL import Image
 
     ui = package / "app/omp-workbench-board.exe"
@@ -188,17 +203,27 @@ def drive_board(folder, package, name, desk, ready, signal):
             time.sleep(1.6)
             capture("saved")
             press(1216, 736)
-            capture("answer")
-            for c in "owner-reply-unique":
-                desktop.check(POST(hwnd, 0x102, ord(c), 1))
-            desktop.check(POST(hwnd, 0x200, 0, 0))
-            time.sleep(0.5)
-            press(1232, button("reply", 1232))
+            signal("viewer.json")
+            def owned_viewer():
+                import psutil
+                for proc in parent.children(recursive=True):
+                    try:
+                        if proc.name().lower()=="omp-workbench-gateway.exe" and "terminal-view" in proc.cmdline():
+                            return proc.pid
+                    except (psutil.NoSuchProcess,psutil.AccessDenied):
+                        continue
+            viewer=wait(owned_viewer,"restored terminal")
+            (folder/"step7.json").write_text(json.dumps({"text":"resumetest"}))
+            subprocess.run([sys.executable,"-B",HERE,"--console",str(viewer),"step7"],cwd=folder,
+                           creationflags=subprocess.CREATE_NO_WINDOW,timeout=15,check=True)
             signal("answered.json")
             time.sleep(1.5)
             capture("resumed")
+            (folder/"step8.json").write_text(json.dumps({"text":""}))
+            subprocess.run([sys.executable,"-B",HERE,"--console",str(viewer),"step8"],cwd=folder,
+                           creationflags=subprocess.CREATE_NO_WINDOW,timeout=15,check=True)
             (folder / "checked").touch()
-            print("PASS GPUI save, release slot, reply, resume and ask")
+            print("PASS GPUI save, release slot, open original session and review via TUI")
         finally:
             close(job, hwnd)
 
@@ -208,6 +233,7 @@ def exercise(folder, package, standalone, gui):
 
     desktop.api(desktop.U, "SetProcessDpiAwarenessContext", W.BOOL, desktop.H)(-4)
     command = [sys.executable, "-B", HERE, "--inner", package, standalone or "-", str(int(gui))]
+    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow"))
     with desktop.desktop() as (name, desk), desktop.launch(name, command, folder, False) as (_, pid, _):
 
         def signal(key):
@@ -222,7 +248,7 @@ def exercise(folder, package, standalone, gui):
         if gui:
             signal("ready.json")
             ready = json.loads((folder / "ready.json").read_text())
-            drive_board(folder, package, name, desk, ready, signal)
+            drive_board(folder, package, name, desk, ready, signal, psutil.Process(pid))
         else:
             parent = psutil.Process(pid)
 
@@ -242,7 +268,51 @@ def exercise(folder, package, standalone, gui):
                 return result
 
             first = None
-            for step in (1, 2):
+            if "--follow" in sys.argv:
+                with ExitStack() as stack:
+                    if "--card-flow" in sys.argv:
+                        signal("open.json")
+                        ready=json.loads((folder/"open.json").read_text())
+                        env=board_env(ready["address"],ready["control"])
+                        env["LOCALAPPDATA"]=str(folder)
+                        with patch.dict(os.environ,env,clear=True):
+                            job,ui_pid,_=stack.enter_context(desktop.launch(name,[package/"app/omp-workbench-board.exe"],folder,False))
+                        hwnd=wait(lambda:desktop.first_window(desk,ui_pid),"board")
+                        dpi=desktop.fit(hwnd,"gpui")["dpi"]
+                        def click_action(label,x):
+                            signal(label+".json")
+                            time.sleep(1.85)
+                            path=CAPTURES/("conversation-"+label+".png")
+                            assert desktop.screenshot(hwnd,path,sparse=True)=="saved"
+                            def ready_button():
+                                desktop.check(POST(hwnd,0x200,0,0))
+                                time.sleep(.2)
+                                if desktop.screenshot(hwnd,path,sparse=True)=="saved":
+                                    ys=[y for y in filled_rows(path,x,dpi,TEAL) if y>150]
+                                    if ys:return ys[-1]
+                            y=wait(ready_button,label,8)
+                            click(hwnd,x,y,dpi)
+                            (folder/(label+".clicked")).touch()
+                        click_action("open",410)
+                    for n in ([0] if "--park-open" in sys.argv else []) + [1,2,3,4,5]:
+                        if "--card-flow" in sys.argv and n==3:
+                            click_action("complete",410)
+                            click_action("reopen1",1306)
+                        if "--card-flow" in sys.argv and n==4:
+                            click_action("reopen2",1306)
+                        signal("step"+str(n)+".json")
+                        viewer=wait(lambda: processes().get("viewer"),"viewer missing")
+                        child=[sys.executable,"-B",HERE,"--console",str(viewer.pid),"step"+str(n)]
+                        result=subprocess.run(child,cwd=folder,creationflags=subprocess.CREATE_NO_WINDOW,timeout=16)
+                        if result.returncode:
+                            raise RuntimeError((folder/"console-error").read_text("utf8"))
+                        (folder/("typed"+str(n))).touch()
+                        if "--card-flow" in sys.argv and n in (1,2,4):
+                            time.sleep(1.4)
+                            desktop.screenshot(hwnd,CAPTURES/("conversation-active-"+str(n)+".png"),sparse=True)
+                    if "--card-flow" in sys.argv:
+                        close(job,hwnd)
+            for step in (() if "--follow" in sys.argv else (1, 2)):
                 signal("first.json" if step == 1 else "second.json")
                 live = processes()
                 viewer, worker = live["viewer"], live["worker"]
@@ -262,7 +332,8 @@ def exercise(folder, package, standalone, gui):
                 wait(lambda: not viewer.is_running(), "viewer detach", 6)
                 assert worker.is_running()
                 (folder / ("detached" if step == 1 else "checked")).touch()
-            print("PASS Chinese input, resize, Ctrl+], same process, reattached draft")
+            if "--follow" not in sys.argv:
+                print("PASS Chinese input, resize, Ctrl+], same process, reattached draft")
         wait(lambda: (folder / "result").exists(), "fixture completion")
         assert (folder / "result").read_text() == "0"
 
@@ -285,6 +356,8 @@ if __name__ == "__main__":
             os._exit(1)
         os._exit(0)
     else:
+        if "--card-flow" in sys.argv and "--park-open" in sys.argv:
+            raise SystemExit("Run --follow --card-flow and --follow --park-open separately.")
         package = Path(sys.argv[1]).resolve(strict=True)
         standalone = next(
             (Path(a[6:]).resolve(strict=True) for a in sys.argv[2:] if a.startswith("--omp=")), None

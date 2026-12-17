@@ -25,7 +25,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def bundle(entries, tag, schema=18):
+def bundle(entries, tag, schema=19):
     out = BytesIO()
     data = dict(entries)
     data["QUICKSTART.md"] = ("Update fixture " + tag).encode()
@@ -69,11 +69,15 @@ def run(driver, app, folder, scenario):
     }
     files["omp-workbench.exe"] = driver.read_bytes()
     files["THIRD-PARTY-NOTICES.txt"] = b"fixture"
-    before = bundle(files, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", 17 if scenario == "schema" else 18)
+    previous=files
+    if scenario=="schema" and os.environ.get("WORKBENCH_TEST_V18"):
+        previous=dict(files)
+        previous["app/omp-workbench-gateway.exe"]=Path(os.environ["WORKBENCH_TEST_V18"]).read_bytes()
+    before = bundle(previous, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", 18 if scenario == "schema" else 19)
     with ZipFile(BytesIO(before)) as z:
         z.extractall(live)
     (live / "unrelated.txt").write_text("preserve me")
-    official = bundle(files, new_version, 999 if scenario == "migration" else 18)
+    official = bundle(files, new_version, 999 if scenario == "migration" else 19)
     data = folder / "OMP-Agent-Workbench"
     (data / "updates").mkdir(parents=True)
     sha = digest(official)
@@ -191,7 +195,9 @@ def run(driver, app, folder, scenario):
             p, handle = wait(tray, "old tray")
             old_board = wait(board, "old board")
             assert p == pid
-            time.sleep(2.6)
+            # Size the actual GPUI client before the first background render.
+            geometry=desktop.fit(old_board[1],"gpui") if scenario in ("success","draft") else None
+            time.sleep(1.2 if geometry else 2.6)
             ticket = request(
                 prefix,
                 "/v2/owner/inbox",
@@ -334,7 +340,6 @@ def run(driver, app, folder, scenario):
                 return
 
             if scenario in ("success", "draft"):
-                geometry = desktop.fit(old_board[1], "gpui")
                 dpi = geometry["dpi"]
                 time.sleep(0.9)
 
@@ -344,13 +349,21 @@ def run(driver, app, folder, scenario):
 
                 CAPTURES.mkdir(parents=True, exist_ok=True)
                 if scenario == "success":
-                    press_board(200, 28)
+                    press_board(222, 29)
+                    # A hidden desktop can defer compositing until the next move.
+                    def painted_settings():
+                        desktop.check(post(old_board[1],0x200,0,0))
+                        time.sleep(.35)
+                        try:
+                            return detail_edges(old_board[1],dpi)
+                        except AssertionError:
+                            press_board(200,28)
+                            return None
+                    _,bottom=wait(painted_settings,"settings painted")
                     assert (
                         desktop.screenshot(old_board[1], CAPTURES / "update-settings.png", sparse=True)
                         == "saved"
                     )
-
-                    _,bottom=detail_edges(old_board[1],dpi)
 
                     def preferences():
                         return json.loads((data / "updates.json").read_text("utf8"))
@@ -512,6 +525,17 @@ def run(driver, app, folder, scenario):
                 snapshots = list((data / "backups").glob("*/workbench.sqlite"))
                 assert len(snapshots) == 1 and snapshots[0].stat().st_size > 0
                 assert snapshots[0].with_name("launch.json").read_bytes() == original_config
+            if scenario=="schema":
+                import sqlite3
+                def schema(path):
+                    conn=sqlite3.connect(path)
+                    try:
+                        return conn.execute("SELECT max(version) FROM refinery_schema_history").fetchone()[0]
+                    finally:
+                        conn.close()
+                assert schema(db)==19
+                if os.environ.get("WORKBENCH_TEST_V18"):
+                    assert schema(snapshots[0])==18
             snapshot = request(prefix, "/v2/snapshot", control).body
             assert [(t["id"], t["paused"]) for t in snapshot["tickets"]] == [(tid, True)]
             desktop.check(post(handle, 0x10, 0, 0))

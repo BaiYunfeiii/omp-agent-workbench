@@ -38,6 +38,7 @@ const WORKBENCH_ENV: &[&str] = &[
     "OMP_WORKBENCH_CHILD_ID",
     "OMP_WORKBENCH_CLAIM",
     "OMP_WORKBENCH_EXPECTED_CWD",
+    "OMP_WORKBENCH_WAIT_INPUT",
     "OMP_WORKBENCH_EXPECTED_SESSION",
     "OMP_WORKBENCH_EXPECTED_STAMP",
     "OMP_WORKBENCH_PTY",
@@ -195,7 +196,7 @@ impl Launch {
     ) -> rusqlite::Result<()> {
         let (src, limit, approval) = self.worker_settings(scope, project);
         db.execute(
-            "INSERT INTO worker_info(run,source,limited,approval,config_key) VALUES(?1,?2,?3,?4,?5)",
+            "INSERT INTO worker_info(run,source,limited,approval,config_key,journal_digest) VALUES(?1,?2,?3,?4,?5,'')",
             rusqlite::params![token, src, limit, approval, self.config_key],
         )?;
         Ok(())
@@ -656,6 +657,25 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
     }
 }
 
+#[cfg(windows)]
+pub fn launch_view(app: Arc<App>, l: &Launch, db: &crate::store::Store, run: Run, url: &str) {
+    let mut trace = Attempt::begin(&run, true);
+    let child = l
+        .check_cwd(run.project.as_ref())
+        .and_then(|()| spawn_worker(l, &run, url, &mut trace));
+    if child.is_ok() {
+        trace.started();
+        db.worker_started(&run.token);
+    }
+    tokio::spawn(execute(
+        app,
+        l.development_args(run.project.as_ref()).is_some(),
+        run,
+        child,
+        trace,
+    ));
+}
+
 async fn execute(
     app: Arc<App>,
     can_implement: bool,
@@ -694,7 +714,11 @@ async fn execute(
         }
     }
     let candidate = if run.role == Role::Worker && matches!(result, Completion::Exited) {
-        app.db().checkpoint(&run.token).ok().flatten()
+        let db = app.db();
+        db.checkpoint(&run.token)
+            .ok()
+            .flatten()
+            .or_else(|| db.journal(&run).ok().flatten())
     } else {
         None
     };
@@ -792,6 +816,9 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str, trace: &mut Attempt) -> i
             }
         }
         if let (Some(id), Some(stamp)) = (&target.resume_id, &target.stamp) {
+            if let Some(file) = &target.view_file {
+                settings.push(("OMP_WORKBENCH_WAIT_INPUT", file));
+            }
             if let Some((marker, file)) = &target.checkpoint {
                 settings.push(("OMP_WORKBENCH_PARK_ID", marker));
                 settings.push(("OMP_WORKBENCH_PARK_FILE", file));

@@ -95,7 +95,7 @@
 
 ### B094 在终端继续对话，完成后还能回到原会话
 
-**需求已明确，v0.1.9 已走查，交互方案待确认。** [UX 发现与复现](poc/016-attention-feedback/README.md) · [试用终端与卡片联动](poc/016-attention-feedback/feedback.html)。答复、评审和返工都在 Agent TUI 里说。会话接纳本人的消息后，原卡自动回到「进行中」。只有本人点「完成」才算通过。已完成的任务可再打开原会话，只查看不重开，发送新要求后再继续。保护未发送草稿、历史验收和其他未处理事项。
+**v0.1.10 本机已验。** [原终端、同卡重开和旧库升级](releases/terminal-conversations.md) · [UX 发现与复现](poc/016-attention-feedback/README.md) · [试用终端与卡片联动](poc/016-attention-feedback/feedback.html)。答复、评审和返工都在 Agent TUI 里说。会话接纳本人的消息后，原卡自动回到「进行中」。只有本人点「完成」才算通过。已完成的任务可再打开原会话，只查看不重开，发送新要求后再继续。有未发终端草稿时不自动退出，保留历史验收和其他未处理事项。
 
 ## 相关验证项
 

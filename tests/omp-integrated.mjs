@@ -115,6 +115,19 @@ await withTerminals(import.meta.path, root => {
     const last = messages.at(-1);
     const content = JSON.stringify(last?.content ?? "");
     const names = tools.map(t => t.function.name);
+    if(lifecycle && guiProof && last.role==="user" && content.includes("resumetest") && names.includes("workbench_report")){
+      modelEvidence.push({guiReply:true,history:context.includes("board-new-unique")});
+      return completion({content:"Reply received in original conversation"},"stop");
+    }
+    if(lifecycle && process.argv.includes("--follow") && last.role==="user"){
+      const follow=["firstanswer","myreview","morework"].find(t=>content.includes(t));
+      if(follow && names.includes("workbench_report")){
+        if(follow==="morework")assert.ok(context.includes("Result myreview"));
+        modelEvidence.push({follow});
+        await Bun.sleep(1700);
+        return completion({content:"Result "+follow},"stop");
+      }
+    }
     if (lifecycle && last.role === "user" && content.includes("You are continuing a saved workbench discussion")) {
       modelEvidence.push({ reply:true, history:context.includes("board-new-unique"),
         fresh:content.includes("owner-reply-unique") && !content.split("Scoped ticket context")[0].includes("board-new-unique") });
@@ -352,6 +365,116 @@ await withTerminals(import.meta.path, root => {
         assert.equal((await post("terminal",{...req,instanceId:"stale"})).status,409);
         assert.equal((await receive("/v2/board/save-session",req,source)).status,403);
         await Bun.sleep(1200);
+        if (process.argv.includes("--follow")) {
+          const viaBoard=process.argv.includes("--card-flow");
+          const card=async (name)=>{
+            eventFile(name+".json",{address,control});
+            await until(()=>existsSync(join(fixtureSignal,name+".clicked")),read,270);
+          };
+          let wake=0;
+          const assertStep=async (fn,label)=>until(async()=>{const t=await read();return fn(t)&&t},async()=>({label,t:await read()}),115);
+          const reopen=async (before)=>{
+            assert.equal(before.reopen,original.id,"missing original session "+JSON.stringify(before));
+            const action={...req,revision:before.revision,instanceId:before.sessions[0].instance};
+            assert.equal((await receive("/v2/board/reopen",action,source)).status,403);
+            if(viaBoard)await card("reopen"+(++wake));
+            else {
+              const receipt=await post("reopen",action);
+              assert.equal(receipt.status,200,JSON.stringify({receipt,t:await read()}));
+            }
+            const active=await assertStep(t=>t.sessions[0].terminal?.viewing,"reopen");
+            assert.equal((await post("reopen",action)).status,409);
+            assert.equal(active.state,before.state);
+            assert.equal(active.delivery?.decision,before.delivery?.decision);
+            assert.equal(active.sessions.length,1);
+            assert.equal(active.sessions[0].id,original.id);
+            assert.notEqual(active.sessions[0].instance,action.instanceId);
+            return active;
+          };
+          const step=async (n,text)=>{
+            eventFile("step"+n+".json",{text});
+            await until(()=>existsSync(join(fixtureSignal,"typed"+n)),read,260);
+          };
+          const closed=async()=>assertStep(t=>!t.card.running,"exit");
+          const sent=async (n,text)=>{
+            await step(n,text);
+            const active=await assertStep(t=>t.state==="working"&&!t.sessions[0].questions.length&&!t.saved,"user turn");
+            assert.equal(active.sessions[0].id,original.id);
+            const t=await assertStep(t=>t.state==="delivered"&&t.delivery.summary==="Result "+text&&t.sessions[0].tools?.activity==="idle","fresh result");
+            assert.equal(t.delivery.decision,null);
+            assert.equal(t.sessions.length,1);
+            assert.equal(t.card.running,1);
+            assert.equal(t.sessions[0].terminal.viewing,true);
+            console.log("PASS original conversation answered",text);
+            return t;
+          };
+          if(process.argv.includes("--park-open")) {
+            const saved=await post("save-session",req);
+            assert.equal(saved.status,200);
+            const initial=await assertStep(t=>t.state==="parked","park");
+            await reopen(initial);
+            await step(0,"");
+            const again=await closed();
+            assert.equal(again.state,"parked",JSON.stringify(again));
+            assert.equal(again.saved.id,initial.saved.id);
+            assert.ok(again.resourceClaims.length>0&&!again.card.canReconcile);
+            await reopen(again);
+            console.log("PASS saved, read only, released and re-opened");
+          }else{
+            const q=original.questions[0];
+            if(viaBoard){
+              await card("open");
+              await assertStep(t=>t.sessions[0].terminal?.viewing,"terminal");
+            }else{
+              const opened=await receive("/v2/questions/"+q.id+"/open",{sessionId:original.id,version:q.version});
+              assert.equal(opened.body.status,"attached", JSON.stringify(opened));
+            }
+          }
+          await sent(1,"firstanswer");
+          const second=await sent(2,"myreview");
+          const owner={ticketId:first,revision:second.revision,instance:second.sessions[0].instance,
+            delivery:second.delivery.id,action:"acceptExit",eventId:"accepted-v2"};
+          if(viaBoard)await card("complete");
+          else {
+            const response=await post("review",owner);
+            assert.equal(response.status,200,JSON.stringify({response,t:await read()}));
+          }
+          await closed();
+          await assertStep(t=>t.delivery?.decision==="accept","owner accepted");
+          const done=await read();
+          const folder=process.env.PI_CODING_AGENT_DIR;
+          assert.ok(folder.startsWith(root));
+          const paths=Array.from(new Bun.Glob("sessions/**/*"+original.id+".jsonl").scanSync({cwd:folder,absolute:true}));
+          assert.equal(paths.length,1);
+          const bytes=Buffer.from(await Bun.file(paths[0]).arrayBuffer());
+          try {
+            writeFileSync(paths[0],Buffer.concat([bytes,Buffer.from("\n")]));
+            assert.equal((await post("reopen",{...req,revision:done.revision,instanceId:done.sessions[0].instance})).status,409);
+            assert.equal((await snapshot()).executionLimit.occupied,0);
+            assert.equal((await read()).delivery.decision,"accept");
+          } finally {writeFileSync(paths[0],bytes);}
+          await reopen(done);
+          await step(3,"");
+          const same=await closed();
+          assert.equal(same.delivery.id,done.delivery.id);
+          assert.equal(same.delivery.decision,"accept");
+          assert.equal(modelEvidence.filter(m=>m.follow).length,2);
+          console.log("PASS completed, read only, same delivery, no new model call");
+          await reopen(same);
+          await sent(4,"morework");
+          await step(5,"");
+          const last=await closed();
+          assert.notEqual(last.delivery.id,done.delivery.id);
+          assert.equal(last.delivery.decision,null);
+          const audit=(await receive("/v2/tickets/"+first+"/inspection")).body;
+          assert.deepEqual(audit.history.map(d=>d.decision),[null,"accept","revise"]);
+          assert.equal(modelEvidence.filter(m=>m.router).length,1);
+          assert.equal(modelEvidence.filter(m=>m.worker).length,1);
+          assert.deepEqual(modelEvidence.filter(m=>m.follow).map(m=>m.follow),["firstanswer","myreview","morework"]);
+          assert.equal((await snapshot()).tickets.length,1);
+          console.log("PASS re-open completed, keep acceptance, original context, one task and no duplicate");
+          return;
+        }
         if(viewerTest){
           const opened=await post("terminal",req);
           assert.equal(opened.status,200,JSON.stringify(opened));
@@ -402,8 +525,25 @@ await withTerminals(import.meta.path, root => {
         assert.equal((await snapshot()).executionLimit.occupied,0);
         assert.ok(parked.resourceClaims.some(c=>!c.uncertain));
         console.log("PASS saved discussion and released slot");
-        if (guiProof) eventFile("parked.json");
-        else {
+        if (guiProof) {
+          eventFile("parked.json");
+          const opened=await until(async()=>{const t=await read();return t.sessions[0].terminal?.viewing&&t;},read,260);
+          assert.equal(opened.state,"parked");
+          assert.equal(opened.sessions[0].id,original.id);
+          assert.equal(opened.sessions[0].questions.length,1);
+          eventFile("viewer.json");
+          const received=await until(async()=>{const t=await read();return t.state==="delivered"&&t},read,260);
+          assert.equal(received.sessions[0].id,original.id);
+          assert.equal(received.sessions[0].questions.length,0);
+          assert.equal(received.saved,undefined);
+          assert.equal(received.delivery.decision,null);
+          assert.equal(modelEvidence.filter(e=>e.guiReply && e.history).length,1);
+          eventFile("answered.json");
+          await until(()=>existsSync(join(fixtureSignal,"checked")),read,300);
+          await until(async()=>!(await read()).card.running,read,120);
+          first=undefined;
+          return;
+        } else {
           const port=address.split(":").at(-1);
           gateway.kill();await gateway.exited;
           gateway=startGateway(port);
@@ -414,7 +554,7 @@ await withTerminals(import.meta.path, root => {
         const answer={ticketId:first,checkpoint:after.saved.id,revision:after.revision,
           eventId:"reply-1",answer:"owner-reply-unique"};
         assert.equal((await post("reply",{...answer,revision:1})).status,409);
-        if(!guiProof){
+        {
           const folder = process.env.PI_CODING_AGENT_DIR;
           assert.ok(folder.startsWith(root));
           const journal=Array.from(new Bun.Glob("sessions/**/*"+original.id+".jsonl").scanSync({cwd:folder, absolute:true}));
@@ -442,10 +582,6 @@ await withTerminals(import.meta.path, root => {
         assert.equal(modelEvidence.filter(m=>m.router).length,1);
         assert.equal((await post("save-session",{...req,revision:live.revision,instanceId:resumed.terminal.instance})).status,409);
         assert.equal((await post("terminal",req)).status,409);
-        if(guiProof) {
-          eventFile("answered.json");
-          await until(()=>existsSync(join(fixtureSignal,"checked")),read,300);
-        }
         console.log("PASS same session and history, answer once, stale requests and pending ask rejected");
         return;
       }

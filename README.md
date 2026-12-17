@@ -4,13 +4,19 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+## v0.1.10 本地构建
+
+在原终端直接回答问题、提修改意见或补充要求。收到新成果后，在卡片点「完成」。从「已结束」点「打开会话」可回看原记录，发送新消息才重开原卡。详见[操作和限制](docs/releases/terminal-conversations.md)。
+
+**升级前先备份启动配置和数据库。** 首次运行将升级为 V19，v0.1.9 及更早版本无法打开。请用同一包里的程序和 OMP 扩展。见[新版启动指南](docs/releases/board-tasks.md)。
+
 ## Windows x64 · v0.1.9
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.9/omp-agent-workbench-v0.1.9-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.9/omp-agent-workbench-v0.1.9-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.9)
 
 **托盘更新只需右键一次。** 点「检查更新…」，在同一个[更新小窗](docs/releases/updates.md)里下载并确认重启。遇到 GitHub 请求限制时会显示倒计时，到期后可以重试。
 
-**从 v0.1.7 或 v0.1.8 升级**，可在看板「设置 → 工作台更新」中检查和下载。从 v0.1.6 或更早版本升级，请先手动换包。升级前处理已保存的会话，备份启动配置和数据库。手动备份前等任务结束，退出托盘及单独运行的 Gateway。默认数据库在 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`。v0.1.6 至本版都使用 V18，更早的程序无法打开升级后的库。
+**从 v0.1.7 或 v0.1.8 升级**，可在看板「设置 → 工作台更新」中检查和下载。从 v0.1.6 或更早版本升级，请先手动换包。升级前处理已保存的会话，备份启动配置和数据库。手动备份前等任务结束，退出托盘及单独运行的 Gateway。默认数据库在 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`。v0.1.6 至 v0.1.9 都使用 V18，更早的程序无法打开升级后的库。
 
 **看板主任务只用 `boardWorker`。** 新建时看到缺少主 Worker，直接点「修复主 Worker」。确认后托盘保留原文件、启用新配置并记住选择。此时可核对草稿再提交。已经保存的任务仍需在原卡点「开始任务」。[配置切换与限制](docs/releases/board-tasks.md#修复与记住配置)
 

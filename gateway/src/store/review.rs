@@ -221,7 +221,7 @@ impl Store {
         )
     }
     pub fn sample(&mut self, sample: &Sample, token: &str) -> Result<Value> {
-        self.validate_worker(&sample.ticket_id, token)?;
+        self.bound_worker(&sample.ticket_id, token)?;
         if !matches!(
             sample.activity.as_str(),
             "idle" | "busy" | "draft" | "pending" | "tool" | "job" | "approval"
@@ -260,13 +260,26 @@ impl Store {
             [token],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let should_exit = submitted
-            && state == "delivered"
-            && matches!(request.as_deref(), Some("leave" | "defer"))
-            && !self.draining;
+        let opening: Option<bool> = tx
+            .query_row(
+                "SELECT attached FROM conversation_opens WHERE run=?1",
+                [token],
+                |r| r.get(0),
+            )
+            .optional()?;
+        #[cfg(windows)]
+        let visible = crate::terminal::find(token).is_some_and(|h| h.viewing());
+        #[cfg(not(windows))]
+        let visible = false;
+        let eligible = submitted && (state == "delivered" || opening.is_some());
+        let should_exit = eligible
+            && !self.draining
+            && (request.as_deref() == Some("leave")
+                || (request.as_deref() == Some("defer") && !visible && opening != Some(false)));
         tx.commit()?;
-        Ok(json!({"exit":should_exit,"submitted":submitted && state=="delivered"}))
+        Ok(json!({"exit":should_exit,"submitted":eligible}))
     }
+
     pub fn review(
         &mut self,
         req: &Request,

@@ -85,6 +85,7 @@ pub fn directory(value: &str) -> Result<(PathBuf, String)> {
 
 #[derive(Clone)]
 pub struct BoardRun {
+    pub view_file: Option<String>,
     pub cwd: PathBuf,
     pub location_key: String,
     pub resume_id: Option<String>,
@@ -158,6 +159,11 @@ impl Store {
             .ok_or(Failure::Unauthorized)?;
         let session = binding.session_id.clone();
         let ticket = self.bind_inner(binding, Some(&token), Some(claim))?;
+        if conversation::waiting(&self.db, &token)? {
+            return Ok(
+                serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,"waitForInput":true,"verificationRequired":verification}),
+            );
+        }
         let answer: Option<String> = self
             .db
             .query_row(
@@ -227,7 +233,7 @@ impl Store {
 
 pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<BoardRun>> {
     let result=db.query_row("SELECT cwd,location_key,config_key,resume_id,stamp FROM board_targets WHERE ticket_id=?1",
-        [ticket],|r| Ok((BoardRun{cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None,checkpoint:None},r.get::<_,Option<String>>(2)?))).optional()?;
+        [ticket],|r| Ok((BoardRun{view_file:None,cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None,checkpoint:None},r.get::<_,Option<String>>(2)?))).optional()?;
     let Some((mut run, config)) = result else {
         return Ok(None);
     };

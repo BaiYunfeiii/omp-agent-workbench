@@ -4,7 +4,6 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sheet {
     Save(u64),
-    Reply(u64),
     Trash(u64, bool),
     Check(u64),
     DiscardTags(bool),
@@ -17,8 +16,6 @@ pub(super) struct Library {
     pub cursors: Vec<i64>,
     pub search: Entity<TagInput>,
     pub proof: Entity<TagInput>,
-    pub answer: Entity<TagInput>,
-    pub answer_id: Option<String>,
     pub sheet: Option<Sheet>,
     pub from_card: bool,
     pub undo: Option<Action>,
@@ -30,8 +27,6 @@ pub(super) struct Library {
 impl Library {
     pub fn new(cx: &mut Context<Board>) -> Self {
         let proof = cx.new(|cx| TagInput::editor(cx, "填写检查结果", 3));
-        let answer = cx.new(|cx| TagInput::editor(cx, "填写回复，继续原来的任务…", 4));
-        cx.observe(&answer, |_, _, cx| cx.notify()).detach();
         cx.observe(&proof, |_, _, cx| cx.notify()).detach();
         Self {
             view: "board",
@@ -39,8 +34,6 @@ impl Library {
             cursors: vec![],
             search: cx.new(|cx| TagInput::editor(cx, "搜索标题、任务编号或标签", 1)),
             proof,
-            answer,
-            answer_id: None,
             sheet: None,
             from_card: false,
             undo: None,
@@ -466,7 +459,6 @@ impl Board {
         let mut actions = row().gap(px(8.)).flex_wrap().justify_end();
         let title = match sheet {
             Sheet::Save(_) => "保存进度并退出？",
-            Sheet::Reply(_) => "回复并继续",
             Sheet::Check(_) => "释放占用前，请先检查",
             Sheet::Trash(_, true) => "取消任务并移入回收站？",
             Sheet::Trash(_, false) => "移入回收站？",
@@ -538,49 +530,6 @@ impl Board {
                             14.,
                             AMBER,
                         ))
-                    }
-                }
-                Sheet::Reply(v) if v == rev && t.state == "parked" => {
-                    if let Some(saved) = t.saved.as_ref().filter(|p| p.status == "saved") {
-                        if let Some(q) = t.questions().next() {
-                            panel =
-                                panel.child(text(q.summary.clone(), 14., INK).whitespace_normal());
-                        }
-                        if let Some(path) = &t.working_directory {
-                            panel = panel.child(text(path.clone(), 12., MUTED).whitespace_normal());
-                        }
-                        let action = Action::Reply {
-                            ticket: t.id.clone(),
-                            revision: v,
-                            checkpoint: saved.id.clone(),
-                            answer: self
-                                .library
-                                .answer
-                                .read(cx)
-                                .value()
-                                .unwrap_or_default()
-                                .to_owned(),
-                        };
-                        let valid = enabled && action.available_for(t);
-                        panel = panel.child(self.library.answer.clone()).child(
-                            text(
-                                "请确认项目没有意外变更。发送后会重新排队，在原会话继续。",
-                                13.,
-                                MUTED,
-                            )
-                            .whitespace_normal(),
-                        );
-                        actions = actions.child(
-                            button("send-answer", "发送并继续", Some(TEAL), valid).on_click(
-                                cx.listener(move |b, e: &ClickEvent, _, cx| {
-                                    if valid && e.click_count() == 1 {
-                                        b.library.sheet = None;
-                                        b.run(action.clone(), cx);
-                                        cx.notify()
-                                    }
-                                }),
-                            ),
-                        );
                     }
                 }
                 Sheet::DiscardTags(detail) => {

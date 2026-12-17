@@ -17,7 +17,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 
-use crate::store::{board, handoff, review, visibility};
+use crate::store::{board, conversation, handoff, review, visibility};
 use crate::{
     deployment_events::{DeploymentEvent, DeploymentReceipt},
     launch::Launch,
@@ -39,12 +39,19 @@ pub struct App {
     control: String,
     source: String,
     pub launch: Option<Launch>,
+    url: String,
     opens: Mutex<HashMap<OpenKey, OpenAttempt>>,
     question_action: tokio::sync::Mutex<()>,
 }
 
 impl App {
-    pub fn new(store: Store, control: String, source: String, launch: Option<Launch>) -> Self {
+    pub fn new(
+        store: Store,
+        control: String,
+        source: String,
+        launch: Option<Launch>,
+        url: String,
+    ) -> Self {
         Self {
             store: Mutex::new(store),
             control,
@@ -52,6 +59,7 @@ impl App {
             launch,
             opens: Mutex::default(),
             question_action: tokio::sync::Mutex::default(),
+            url,
         }
     }
 
@@ -146,6 +154,9 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/tickets/{id}/inspection", get(inspect_task))
         .route("/v2/session/capabilities", post(sample_tools))
         .route("/v2/board/terminal", post(terminal))
+        .route("/v2/board/reopen", post(reopen))
+        .route("/v2/session/turn-target", post(turn_target))
+        .route("/v2/session/turn", post(turn))
         .route("/v2/board/save-session", post(save_session))
         .route("/v2/board/reply", post(reply_saved))
         .route("/v2/tickets/{id}/visibility", post(move_card))
@@ -312,6 +323,131 @@ async fn board_submit(
     )
         .into_response())
 }
+async fn turn_target(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<SessionRef>,
+) -> Result<Json<serde_json::Value>> {
+    let worker = app.worker(&headers)?;
+    Ok(Json(app.db().turn_target(&req, worker)?))
+}
+async fn turn(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<conversation::Turn>,
+) -> Result<StatusCode> {
+    let worker = app.worker(&headers)?;
+    if !key(&req.node) || !key(&req.ticket_id) || !key(&req.session_id) || !key(&req.instance_id) {
+        return Err(Failure::Invalid);
+    }
+    let expected = if let Some(token) = worker {
+        let challenge = app.db().confirm_turn(&req, token)?;
+        let reply = tokio::time::timeout(
+            Duration::from_millis(1050),
+            crate::loopback::contact(challenge.clone()),
+        )
+        .await
+        .map_err(|_| Failure::Conflict)?
+        .map_err(|_| Failure::Conflict)?;
+        if reply["confirmed"] != true {
+            return Err(Failure::Forbidden);
+        }
+        Some(challenge)
+    } else {
+        None
+    };
+    let _guard = app.question_action.lock().await;
+    let mut db = app.db();
+    if let (Some(token), Some(challenge)) = (worker, expected)
+        && db.confirm_turn(&req, token)? != challenge
+    {
+        return Err(Failure::Conflict);
+    }
+    db.interactive_turn(req, worker)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Reopen {
+    ticket_id: String,
+    session_id: String,
+    instance_id: String,
+    revision: i64,
+    confirmed_digest: Option<String>,
+}
+async fn reopen(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Reopen>,
+) -> Result<Json<serde_json::Value>> {
+    app.control(&headers)?;
+    #[cfg(not(windows))]
+    return Err(Failure::Conflict);
+    #[cfg(windows)]
+    tokio::spawn(async move {
+        let req = handoff::SessionAction {
+            ticket_id: input.ticket_id,
+            session_id: input.session_id,
+            instance_id: input.instance_id,
+            revision: input.revision,
+        };
+        let manual = app.db().manual_focus(&req)?;
+        if let Some(endpoint) = manual {
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                crate::loopback::contact(endpoint.clone()),
+            )
+            .await
+            .map_err(|_| Failure::Conflict)?
+            .map_err(|_| Failure::Conflict)?;
+            if app.db().manual_focus(&req)?.as_ref() != Some(&endpoint) {
+                return Err(Failure::Conflict);
+            }
+            return Ok(Json(
+                json!({"manual":true,"opened":result["status"]=="attached"}),
+            ));
+        }
+        let l = app.launch.as_ref().ok_or(Failure::Conflict)?;
+        let source = app.db().original(l, &req)?;
+        let (source, digest) =
+            tokio::task::spawn_blocking(move || source.verify().map(|digest| (source, digest)))
+                .await
+                .map_err(|_| Failure::Conflict)??;
+        if source.digest.is_none() && input.confirmed_digest.as_ref() != Some(&digest) {
+            return Ok(Json(json!({"confirmDigest":digest,"file":source.file})));
+        }
+        let token = {
+            let mut db = app.db();
+            let run = db.reserve_view(l, &req, &source, &digest)?;
+            let token = run.token.clone();
+            crate::launch::launch_view(app.clone(), l, &db, run, &app.url);
+            token
+        };
+        let result = async {
+            for _ in 0..120 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if app.db().viewer_ready(&token)? {
+                    let host = crate::terminal::find(&token).ok_or(Failure::Conflict)?;
+                    let opened = tokio::task::spawn_blocking(move || host.show(&req.session_id))
+                        .await
+                        .map_err(|_| Failure::Conflict)??;
+                    return Ok(Json(json!({"opened":opened})));
+                }
+                if !app.db().opening(&token)? {
+                    break;
+                }
+            }
+            Err(Failure::Conflict)
+        }
+        .await;
+        app.db().viewed(&token, result.is_ok())?;
+        result
+    })
+    .await
+    .map_err(|_| Failure::Conflict)?
+}
+
 async fn terminal(
     State(app): State<Shared>,
     headers: HeaderMap,

@@ -7,6 +7,7 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Workflow {
     pub tab: &'static str,
+    pub restore: Option<(String, Action)>,
     pub form: Option<(&'static str, u64)>,
     drafts: HashMap<String, Entity<TagInput>>,
     nonce: Option<Uuid>,
@@ -40,6 +41,7 @@ impl Workflow {
     }
     pub fn clear(&mut self) {
         self.tab = "task";
+        self.restore = None;
         self.form = None;
         self.technical = false;
         self.include = false;
@@ -59,10 +61,15 @@ impl Workflow {
         }
         s.content.get(s.start.min(s.end)..s.end.max(s.start))
     }
-    pub fn done(&mut self, id: &str) {
+    pub fn done(&mut self, id: &str, operation: &str) {
         self.form = None;
-        self.drafts
-            .retain(|k, _| !k.starts_with(&format!("{id}/revise/")));
+        if matches!(
+            operation,
+            "revise" | "reviseExit" | "accept" | "acceptExit" | "abandon"
+        ) {
+            self.drafts
+                .retain(|k, _| !k.starts_with(&format!("{id}/revise/")));
+        }
         self.tab = "task";
         self.info = None;
     }
@@ -272,6 +279,7 @@ impl Board {
         let card = self.selected.is_none();
         if card {
             self.select(a.ticket().map(String::from), cx);
+            self.library.feedback = None;
             self.flow.quick = true
         }
         self.run(a, cx);
@@ -290,6 +298,20 @@ impl Board {
     ) -> Stateful<Div> {
         let enabled =
             self.sync == SyncState::Current && self.pending.is_none() && action.available_for(t);
+        let label = if self.pending.as_ref() == Some(&action) {
+            match action {
+                Action::Reopen { .. } | Action::Terminal { .. } | Action::Open { .. } => {
+                    "正在打开…"
+                }
+                Action::Review {
+                    operation: "accept" | "acceptExit",
+                    ..
+                } => "正在完成…",
+                _ => label,
+            }
+        } else {
+            label
+        };
         button(
             SharedString::from(format!("{}-{op}", t.id)),
             label,
@@ -347,24 +369,6 @@ impl Board {
                 cx.notify();
                 return;
             }
-            if mode == "reply" {
-                let saved = b
-                    .tickets()
-                    .iter()
-                    .find(|t| t.id == id)
-                    .and_then(|t| t.saved.as_ref())
-                    .map(|s| s.id.clone());
-                if b.library.answer_id != saved {
-                    b.library.answer_id = saved;
-                    b.library
-                        .answer
-                        .update(cx, |a, cx| a.replace_all(String::new(), cx));
-                }
-                b.library.sheet = Some(Sheet::Reply(rev));
-                b.library.answer.read(cx).focus(w);
-                cx.notify();
-                return;
-            }
             if mode == "clarify" {
                 b.open_composer(false, w, cx);
                 return;
@@ -381,6 +385,7 @@ impl Board {
     }
     pub(super) fn show_tab(&mut self, mode: &'static str, cx: &mut Context<Self>) {
         self.flow.tab = mode;
+        self.flow.restore = None;
         self.flow.round = 0;
         self.flow.form = None;
         self.flow.technical = false;
@@ -421,21 +426,31 @@ impl Board {
         if c.unknown > 0 {
             return bar.child(self.task_button(t, "task", "核对进程", true, cx));
         }
-        if t.pending_review() {
-            if let Some(s) = target(t).and_then(|s| s.tools.as_ref()) {
-                bar = if s.activity.as_deref() == Some("idle")
-                    && matches!(s.request.as_deref(), None | Some("defer"))
-                {
-                    bar.child(self.command(t, "leave", "结束会话", false, cx))
-                } else if s.request.as_deref() == Some("defer") {
-                    bar.child(self.command(t, "cancelExit", "取消自动退出", false, cx))
-                } else if s.request.is_none() && s.activity.is_some() {
-                    bar.child(self.command(t, "defer", "空闲后退出", false, cx))
-                } else {
-                    bar
-                };
+        if t.pending_review() || t.accepted() {
+            if let Some(open) = t.conversation() {
+                bar = bar.child(self.act_button(
+                    t,
+                    "conversation",
+                    "打开会话",
+                    open,
+                    !t.pending_review(),
+                    cx,
+                ));
+                if let Some(op) = t.completion() {
+                    bar = bar.child(self.command(t, op, "完成", true, cx));
+                }
+                return bar;
             }
-            return bar.child(self.task_button(t, "task", "查看成果", true, cx));
+            if t.accepted() && c.blocked.is_none() {
+                return bar.child(self.move_button(t, "archive", "归档", cx));
+            }
+        }
+        if t.pending_review() {
+            bar = bar.child(self.task_button(t, "task", "查看成果", false, cx));
+            if let Some(op) = t.completion() {
+                bar = bar.child(self.command(t, op, "完成", true, cx))
+            }
+            return bar;
         }
         if c.blocked.is_none() {
             return bar.child(self.move_button(t, "archive", "归档", cx));
@@ -447,7 +462,13 @@ impl Board {
             bar = bar.child(self.task_button(t, "cancel", "取消任务", false, cx))
         }
         if t.saved.as_ref().is_some_and(|s| s.status == "saved") {
-            return bar.child(self.task_button(t, "reply", "回复并继续", true, cx));
+            return if let Some(a) = t.conversation() {
+                bar.child(self.act_button(t, "conversation", "打开会话", a, true, cx))
+            } else if c.running == 0 {
+                bar.child(self.task_button(t, "task", "查看恢复条件", true, cx))
+            } else {
+                bar
+            };
         }
         if t.saved.is_some() {
             return bar;
@@ -468,10 +489,10 @@ impl Board {
             return bar.child(self.act_button(
                 t,
                 "answer",
-                if q.kind == "approval" {
-                    "去审批"
-                } else {
-                    "去回答"
+                match q.kind.as_str() {
+                    "approval" => "去审批",
+                    "ask" => "去填表",
+                    _ => "打开会话",
                 },
                 a,
                 true,
@@ -509,7 +530,7 @@ impl Board {
             return bar.child(self.act_button(
                 t,
                 "terminal",
-                "接入终端",
+                "打开会话",
                 library::terminal_action(t, s, false),
                 false,
                 cx,
@@ -749,8 +770,10 @@ impl Board {
             "旧版交付记录"
         } else if t.pending_review() {
             "本次成果"
+        } else if t.accepted() {
+            "已验收的成果"
         } else {
-            "已提交的成果"
+            "上一次成果"
         };
         let mut top = row()
             .gap(px(10.))
@@ -779,6 +802,20 @@ impl Board {
                     .whitespace_normal(),
             );
         }
+        if t.accepted() {
+            body = body.child(
+                text(
+                    if t.conversation().is_some() {
+                        "查看历史不会重开任务，发出新消息后继续处理。"
+                    } else {
+                        "未确认可恢复的原会话，请核对会话文件和启动配置。"
+                    },
+                    13.,
+                    MUTED,
+                )
+                .whitespace_normal(),
+            );
+        }
         if t.pending_review() {
             let running = t.card.as_ref().is_some_and(|c| c.running > 0);
             let label = if t.card.as_ref().is_some_and(|c| c.unknown > 0) {
@@ -789,7 +826,7 @@ impl Board {
                 match (sample.request.as_deref(), sample.activity.as_deref()) {
                     (Some("interrupt"), _) => "正在中断本次会话，结果会保留。",
                     (Some("leave"), _) => "正在等待会话安全退出。",
-                    (_, Some("idle")) => "会话已空闲 · 退出会保留成果，可稍后验收。",
+                    (_, Some("idle")) => "在原会话继续讨论，或点「完成」验收。",
                     (_, Some("draft")) => "终端还有草稿，请接入终端处理。",
                     (_, Some("approval")) => "还有审批或原生交互，请接入终端。",
                     (_, Some("job" | "tool")) => "仍有后台工作或工具运行。",
@@ -801,7 +838,11 @@ impl Board {
             } else if t.scope.as_deref() == Some("manual") {
                 "手动打开的终端由你管理，不占工作台名额。"
             } else {
-                "会话已退出，不占名额。"
+                if t.reopen.is_some() {
+                    "打开原会话可继续讨论。"
+                } else {
+                    "会话已退出，未确认可恢复的原会话。"
+                }
             };
             body = body
                 .child(text(label, 13., if running { AMBER } else { MUTED }).whitespace_normal());
@@ -835,6 +876,46 @@ impl Board {
         body
     }
     pub(super) fn work_bar(&self, t: &Ticket, cx: &Context<Self>) -> Div {
+        if let Some((path, a)) = &self.flow.restore {
+            let action = a.clone();
+            let ready = action.available_for(t)
+                && self.pending.is_none()
+                && self.sync == SyncState::Current;
+            return column()
+                .gap(px(8.))
+                .flex_shrink_0()
+                .child(
+                    text(
+                        "旧版没有保存文件校验信息。确认这是原会话后再打开。",
+                        14.,
+                        AMBER,
+                    )
+                    .whitespace_normal(),
+                )
+                .child(text(path.clone(), 13., MUTED).whitespace_normal())
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .justify_end()
+                        .child(button("back", "取消", None, true).on_click(cx.listener(
+                            |b, _, _, cx| {
+                                b.flow.restore = None;
+                                b.notice = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            button("confirm-history", "确认并打开", Some(TEAL), ready).on_click(
+                                cx.listener(move |b, e: &ClickEvent, _, cx| {
+                                    if ready && e.click_count() == 1 {
+                                        b.flow.restore = None;
+                                        b.run(action.clone(), cx);
+                                    }
+                                }),
+                            ),
+                        ),
+                );
+        }
         if let Some((op, rev)) = self.flow.form {
             return self.form_view(t, op, rev, cx);
         }
@@ -871,6 +952,15 @@ impl Board {
             if self.flow.tab != "task" {
                 return bar.child(self.task_button(t, "task", "查看成果", true, cx));
             }
+            if let Some(a) = t.conversation() {
+                bar = bar.child(self.act_button(t, "conversation", "打开会话", a, false, cx));
+                if let Some(op) = t.completion() {
+                    bar = bar.child(self.command(t, op, "完成", true, cx))
+                } else if let Some(reason) = t.delivery.as_ref().and_then(|d| d.blocked.as_ref()) {
+                    bar = bar.child(text(reason.clone(), 13., AMBER))
+                }
+                return bar;
+            }
             let active = c.running > 0;
             let idle = target(t).and_then(|s| s.tools.as_ref()).is_some_and(|s| {
                 s.activity.as_deref() == Some("idle")
@@ -889,12 +979,17 @@ impl Board {
                     return bar.child(text("请先核对验证和子任务", 13., AMBER));
                 }
                 bar = bar.child(if active {
-                    self.command(t, "acceptExit", "验收并退出", true, cx)
+                    self.command(t, "acceptExit", "完成", true, cx)
                 } else {
-                    self.command(t, "accept", "验收通过", true, cx)
+                    self.command(t, "accept", "完成", true, cx)
                 })
             }
             return bar;
+        }
+        if t.accepted()
+            && let Some(a) = t.conversation()
+        {
+            bar = bar.child(self.act_button(t, "conversation", "打开会话", a, true, cx));
         }
         if c.blocked.is_none() {
             return bar
@@ -1348,6 +1443,19 @@ mod tests {
         t.delivery.as_mut().unwrap().decision = Some("accept".into());
         assert_eq!(t.lane(), 2);
         assert_eq!(t.headline(true), "已验收");
+    }
+    #[test]
+    fn viewing_keeps_acceptance_until_a_new_turn() {
+        let mut t = card();
+        t.card.as_mut().unwrap().running = 0;
+        assert_eq!(t.completion(), Some("accept"));
+        t.delivery.as_mut().unwrap().decision = Some("accept".into());
+        t.card.as_mut().unwrap().running = 1;
+        assert_eq!(t.lane(), 2);
+        assert_eq!(t.completion(), None);
+        t.state = "working".into();
+        assert!(!t.accepted());
+        assert_eq!(t.lane(), 1);
     }
     #[test]
     fn expectation_is_per_round_and_opt_in() {

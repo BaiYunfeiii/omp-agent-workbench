@@ -75,7 +75,7 @@ def exercise(app):
                     tools = capture("tools")
                     assert route.tobytes() != tools.tobytes()
                     press(705, 71)
-                    press(1205, 737)
+                    press(1243, 737)
                     for ch in "请补充分类依据":
                         desktop.check(POST(hwnd, 0x102, ord(ch), 1))
                     capture("feedback")
@@ -88,7 +88,7 @@ def exercise(app):
                     test.ok(test.post("review", test.command(first, "cancelExit", instance=s["instance"])))
                     time.sleep(2)
                     (test.directory / "release").touch()
-                    press(1292, 734)
+                    press(1315, 734)
                     test.wait_for(
                         "owner acceptance and exit",
                         lambda: test.ticket(first)["delivery"]["decision"] == "accept",

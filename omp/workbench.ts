@@ -40,12 +40,14 @@ async function checkBoardSession(pi: ExtensionAPI, ctx: ExtensionContext) {
     const last = branch.findLast(e => e.type === "message" || (e.type === "custom" && e.customType === "session_exit"));
     const exit = last?.type === "custom" ? last.data as { kind?: string; pendingToolCalls?: unknown[] } : undefined;
     const saved = process.env.OMP_WORKBENCH_PARK_ID;
+    const waiting = process.env.OMP_WORKBENCH_WAIT_INPUT;
+    if (waiting && waiting !== file) throw new Error("会话文件与原记录不符");
     if (saved && (file !== process.env.OMP_WORKBENCH_PARK_FILE ||
         !branch.some(e => e.type === "custom" && e.customType === "omp-workbench-saved" &&
           (e.data as { id?:string })?.id === saved))) {
       throw new Error("找不到保存时的会话分支");
     }
-    if (!stamp || (saved ? fileDigest(file) : statSync(file).mtime.toISOString()) !== stamp ||
+    if (!stamp || (saved || waiting ? fileDigest(file) : statSync(file).mtime.toISOString()) !== stamp ||
         exit?.kind !== "normal" || exit.pendingToolCalls?.length) {
       throw new Error("原会话已变化或未正常退出，请先核对");
     }
@@ -118,6 +120,7 @@ type NativeObservation = {
 };
 type Binding = Identity & {
   context: ExtensionContext;
+  anchor?: string;
   questions: Map<string, Question>;
   native: Map<string, NativeObservation>;
   nativeAbort: AbortController;
@@ -159,6 +162,164 @@ export default function workbench(pi: ExtensionAPI) {
   let polling = false;
   let exitPoll: ReturnType<typeof setInterval> | undefined;
 
+  // A keystroke or an input hook alone is not a delivered message. Correlate
+  // interactive input with a new, persisted user entry on the same branch.
+  type Intent = {
+    binding: Binding; text: string; delivery?: number; question?: Question;
+    before?: string; time: number;
+  };
+  let intents: Intent[] = [];
+  let acknowledging: {input:Intent; node:string} | undefined;
+  let focused: Question | undefined;
+  let generation = 0;
+  let waitingForInput = false;
+  let currentTurn: Binding | undefined;
+  let syncingTurn: Promise<void> = Promise.resolve();
+  let transitioning = 0;
+  let attachingUntil = 0;
+  const plainText = (m: any): string => typeof m?.content === "string" ? m.content :
+    (m?.content ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("");
+
+  // The same session id may contain sibling /tree branches. A claim or
+  // delivery can only be continued on the branch that actually contains it.
+  function onBoundBranch(b: Binding) {
+    return getBinding(b.context) === b && (!b.anchor || b.context.sessionManager.getBranch().some(e => e.id === b.anchor));
+  }
+  pi.on("session_before_tree", (e,ctx) => {
+    const b = getBinding(ctx);
+    if (!b?.anchor) return;
+    const common = e.preparation.commonAncestorId;
+    if (!transitioning && common && ctx.sessionManager.getBranch(common).some(node => node.id === b.anchor)) return;
+    ctx.ui.notify("这里已关联任务。请在当前分支继续，或另开会话查看历史。","warning");
+    return {cancel:true};
+  });
+
+  pi.on("input", async (e,ctx) => {
+    const b=getBinding(ctx);
+    if(!b || e.source!=="interactive" || !e.text.trim() || /^[\/!]/.test(e.text.trimStart()) || saving || closing || handedOff || b.native.size) return;
+    if (!onBoundBranch(b)) {
+      ctx.ui.notify("已离开任务所在分支。请回到原会话再发送。","warning");
+      ctx.ui.setEditorText(e.text);
+      return {handled:true};
+    }
+    // An idle composer with no queue cannot still owe a prior submission.
+    // A cancelled or transformed message must not match a later identical answer.
+    if (ctx.isIdle() && !ctx.hasPendingMessages()) intents=[];
+    const before=ctx.sessionManager.getLeafEntry()?.id;
+    const pinned=focused;
+    generation++;
+    transitioning++;
+    try {
+      await syncingTurn;
+      const info=await (await post("turn-target",sessionRef(b),true)).json() as {delivery?:number;questions:AssignedQuestion[]};
+      if(!onBoundBranch(b) || closing || saving) return {handled:true};
+      const qs=info.questions;
+      const item=pinned ? qs.find(q=>q.id===pinned.questionId && q.version===pinned.version && q.nodeId===pinned.nodeId)
+        : qs.length===1 ? qs[0] : undefined;
+      if (pinned && !item) {
+        focused=undefined;
+        ctx.ui.notify("原问题已变化，请重新选择问题。","warning");
+        ctx.ui.setEditorText(e.text);
+        return {handled:true};
+      }
+      const question=item && !qs.some(q=>q.kind==="ask" || q.kind==="approval") ? await hydrate(b,item) : undefined;
+      if((waitingForInput && !info.delivery && !question) || (item && !question)) {
+        ctx.ui.notify("会话问题已变化，请重新打开对应问题。","warning");
+        ctx.ui.setEditorText(e.text);
+        return {handled:true};
+      }
+      intents=intents.filter(i=>i.binding===b && Date.now()-i.time<3600000).slice(-31);
+      if (intents.some(i=>i.text===e.text.trim())) {
+        ctx.ui.notify("还有一条相同的输入未确认，请核对原会话。","warning");
+        ctx.ui.setEditorText(e.text);
+        return {handled:true};
+      }
+      intents.push({binding:b,text:e.text.trim(),delivery:info.delivery,question,before,time:Date.now()});
+      focused=undefined;
+    } catch(error) {
+      if(waitingForInput || submitted===b || pinned || b.questions.size || claim) {
+        notifyError(ctx,error);
+        ctx.ui.setEditorText(e.text);
+        return {handled:true};
+      }
+    } finally { transitioning--; }
+  });
+
+  async function receiveTurn(i:Intent,message:any,ctx:ExtensionContext) {
+    const b=i.binding;
+    try {
+      for(let n=0;n<25;n++) {
+        if(!onBoundBranch(b) || (i.question && !hasNode(ctx,i.question))) break;
+        const branch=ctx.sessionManager.getBranch();
+        const start=i.before?branch.findIndex(e=>e.id===i.before):-1;
+        if(i.before && start<0) break;
+        const entry=branch.slice(start+1).find(e=>e.type==="message" && e.message.role==="user"
+          && e.message.attribution==="user" && e.message.timestamp===message.timestamp && plainText(e.message).trim()===i.text);
+        if(entry) {
+          acknowledging={input:i,node:entry.id};
+          try {
+            await post("turn",{...sessionRef(b),node:entry.id,delivery:i.delivery,question:i.question?.questionId,
+              version:i.question?.version,anchor:i.question?.nodeId},true);
+          } finally {acknowledging=undefined;}
+          if(i.question)b.questions.delete(i.question.questionId);
+          if(getBinding(ctx)===b){
+            submitted=undefined; waitingForInput=false;
+            clearInterval(exitPoll);
+            currentTurn=b;
+          }
+          return;
+        }
+        await Bun.sleep(30);
+      }
+      throw new Error("没有核对到新的本人消息，请检查会话。");
+    } catch(error) {
+      notifyError(ctx,error);
+    } finally {transitioning--;}
+  }
+
+  pi.on("message_end",(e,ctx)=>{
+    const b=getBinding(ctx),m=e.message;
+    if(!b || m.role!=="user" || m.attribution!=="user" || (m as any).synthetic) return;
+    const index=intents.findIndex(i=>i.binding===b && i.text===plainText(m).trim() && Date.now()-i.time<3600000);
+    if(index<0)return;
+    const [input]=intents.splice(index,1);
+    transitioning++;
+    generation++;
+    syncingTurn=syncingTurn.then(()=>receiveTurn(input,m,ctx));
+  });
+  pi.on("tool_call",async (_event,ctx)=>{
+    const b=getBinding(ctx);
+    if(!b)return;
+    await syncingTurn;
+    if(!onBoundBranch(b) || waitingForInput || submitted || saving || closing) {
+      return {block:true,reason:"工作台尚未确认这个会话可以继续。"};
+    }
+  });
+
+  async function settleReply(event:any,ctx:ExtensionContext){
+    const b=getBinding(ctx);
+    if(!b || !claim || childId || implementation || event.willContinue || event.awaitingAsyncWork)return;
+    const epoch=generation;
+    await syncingTurn;
+    if(!onBoundBranch(b) || currentTurn!==b || submitted || handedOff || waitingForInput)return;
+    if (ctx.getPendingPlanReview()) return;
+    const last=event.messages.at(-1);
+    if(last?.role!=="assistant" || last.stopReason!=="stop")return;
+    const text=plainText(last).trim();
+    if(!text)return;
+    await Bun.sleep(320);
+    if(getBinding(ctx)!==b || generation!==epoch || currentTurn!==b || submitted || handedOff || saving || transitioning ||
+       ctx.hasPendingMessages() || b.native.size || runningTools.size)return;
+    try{
+      const pending=await assigned(b);
+      if(pending.length || epoch!==generation || !onBoundBranch(b) || submitted)return;
+      const jobs=ctx.getAsyncJobSnapshot();
+      if(jobs?.running.length || jobs?.delivery.queued || jobs?.delivery.delivering || jobs?.delivery.pendingJobIds.length)return;
+      await report(b,"deliver",{summary:Array.from(text).slice(0,2000).join("")});
+      currentTurn=undefined;
+      if(generation===epoch && getBinding(ctx)===b) watchExit(b);
+    }catch(error){if(getBinding(ctx)===b && !submitted)notifyError(ctx,error);}
+  }
   function activity(binding: Binding) {
     const ctx = binding.context;
     if (binding.native.size > 0 || ctx.getPendingPlanReview()) return "approval";
@@ -167,11 +328,13 @@ export default function workbench(pi: ExtensionAPI) {
     if (jobs?.running.length || jobs?.delivery.delivering || jobs?.delivery.queued ||
         jobs?.delivery.pendingJobIds.length) return "job";
     if (ctx.ui.getEditorText()) return "draft";
-    if (ctx.hasPendingMessages() || expectedAnswer || saving) return "pending";
+    if (ctx.hasPendingMessages() || expectedAnswer || saving || transitioning || Date.now()<attachingUntil) return "pending";
     return ctx.isIdle() ? "idle" : "busy";
   }
 
   function watchExit(binding: Binding) {
+    if (!onBoundBranch(binding)) return;
+    binding.anchor = binding.context.sessionManager.getLeafEntry()?.id ?? binding.anchor;
     submitted = binding;
     clearInterval(exitPoll);
     exitPoll = setInterval(() => void reportTools(binding), 1200);
@@ -183,9 +346,11 @@ export default function workbench(pi: ExtensionAPI) {
     try {
       const active = new Set(pi.getActiveTools());
       const tools = ["read", "glob", "grep", "bash"].filter(name => active.has(name));
+      const epoch=generation;
       const state = activity(binding);
       const response = await post("capabilities", { ...sessionRef(binding), tools, activity: state });
       const result = await response.json();
+      if(epoch!==generation || transitioning) return;
       // Recover a committed delivery even when the original reply was lost.
       if (result.submitted === true && !childId && submitted !== binding &&
           getBinding(binding.context) === binding) watchExit(binding);
@@ -323,7 +488,23 @@ export default function workbench(pi: ExtensionAPI) {
             supplied.instanceId !== binding.instanceId) {
           return Response.json({ status: "unavailable", reason: "当前原生会话的身份已变化" });
         }
-        if (supplied.operation === "terminal") return Response.json({ verified: hosted && !saving });
+        if (supplied.operation === "confirm-turn") {
+        const live=acknowledging, i=live?.input;
+        const valid=!!live && !!i && onBoundBranch(binding) && i.binding===binding && live.node===supplied.node &&
+          (i.delivery??null)===supplied.delivery && (i.question?.questionId??null)===supplied.question &&
+          (i.question?.version??null)===supplied.version && (i.question?.nodeId??null)===supplied.anchor &&
+          (!i.question || hasNode(binding.context,i.question)) &&
+          binding.context.sessionManager.getBranch().some(e=>e.id===live.node && e.type==="message" &&
+            e.message.role==="user" && e.message.attribution==="user" && plainText(e.message).trim()===i.text);
+        return Response.json({confirmed:valid});
+      }
+      if (supplied.operation === "focus" && !managed) {
+        return Response.json(activateConsole(()=>getBinding(binding.context)===binding));
+      }
+      if (supplied.operation === "terminal") {
+        if(!closing && !saving && hosted){generation++;attachingUntil=Date.now()+2200;}
+        return Response.json({ verified: hosted && !saving && !closing });
+      }
         if (supplied.operation === "save" && supplied.checkpoint) {
           return saveDiscussion(binding, supplied.checkpoint);
         }
@@ -338,7 +519,8 @@ export default function workbench(pi: ExtensionAPI) {
             (supplied.nodeId != null && supplied.nodeId !== question.nodeId) || !hasNode(binding.context, question)) {
           return Response.json({ status: "unavailable", reason: "当前分支已没有这个问题版本" });
         }
-        if (hosted && !saving) return Response.json({ status: "attached" });
+        if(question.kind==="discussion" || question.kind==="coordination")focused=question;
+      if (hosted && !saving) return Response.json({ status: "attached" });
         const target = question;
         return Response.json(activateConsole(() =>
           getBinding(binding.context) === binding && binding.questions.get(target.questionId) === target &&
@@ -372,7 +554,9 @@ export default function workbench(pi: ExtensionAPI) {
     if (current) throw new Error("本会话已关联，请从工单详情查看");
     getOrigin();
     const identified = identity(ctx);
-    const body = { ...identified, ...target, activation: startMailbox() };
+    const waitForInput=!!claim && !!process.env.OMP_WORKBENCH_WAIT_INPUT;
+    const anchor = claim ? ctx.sessionManager.getLeafEntry()?.id : undefined;
+    const body = { ...identified, ...target, activation: startMailbox(),waitForInput };
     const response = claim ? await send("/v2/board/claim", body) : await post("bind", body);
     const linked = await response.json();
     if (linked.sessionId !== identified.sessionId || !linked.ticketId ||
@@ -381,12 +565,15 @@ export default function workbench(pi: ExtensionAPI) {
       throw new Error("工作台返回的会话身份不一致");
     }
     if (claim) {
-      if (typeof linked.token !== "string" || !linked.token || typeof linked.request !== "string" ||
+      if (typeof linked.token !== "string" || !linked.token ||
+          (waitForInput ? (linked.waitForInput!==true || linked.request!==undefined) : typeof linked.request!=="string") ||
           identity(ctx).sessionFile !== identified.sessionFile || ctx.cwd !== identified.cwd) {
         throw new Error("尚未核实工作台委托");
       }
       token = linked.token;
       implementation = linked.verificationRequired === true;
+      waitingForInput=waitForInput;
+      if (!waitForInput) {
       const role = linked.reply
         ? "You are continuing a saved workbench discussion. Check the files before continuing. The owner has replied. "
         : "You are the Worker for a local workbench ticket. ";
@@ -394,9 +581,10 @@ export default function workbench(pi: ExtensionAPI) {
         (implementation ? "Independent verification is required. Use workbench_verify before delivery. " : "") +
         "Use workbench_report for progress, questions and delivery.\n" + linked.request;
       if (linked.reply) expectedAnswer = boardPrompt;
+      }
     }
     const binding: Binding = {
-      ...identified, ticketId: linked.ticketId, context: ctx, questions: new Map(), native: new Map(),
+      ...identified, anchor, ticketId: linked.ticketId, context: ctx, questions: new Map(), native: new Map(),
       nativeAbort: new AbortController(), syncing: false, syncRequested: false, waitingForHeartbeat: false,
     };
     current = binding;
@@ -417,6 +605,7 @@ export default function workbench(pi: ExtensionAPI) {
     const binding = current;
     if (!binding) return;
     current = undefined;
+    generation++; intents=[]; currentTurn=undefined;focused=undefined;acknowledging=undefined;
     clearInterval(heartbeat);
     clearInterval(exitPoll);
     submitted = undefined;
@@ -621,6 +810,8 @@ export default function workbench(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: `已登记问题 ${question.questionId}（版本 ${question.version}）` }] };
       }
       await report(binding, kind, { summary });
+      if (kind === "waiting" || kind === "deliver") currentTurn=undefined;
+      if (kind === "deliver" && !managed && onBoundBranch(binding)) binding.anchor=ctx.sessionManager.getLeafEntry()?.id;
       if (kind === "deliver" && managed && !childId && getBinding(ctx) === binding) {
         watchExit(binding);
         return { content: [{ type: "text", text: "成果已提交，等待本人验收。请结束本轮，不再执行其他操作。" }] };
@@ -793,6 +984,7 @@ export default function workbench(pi: ExtensionAPI) {
           pi.appendEntry("omp-workbench-answer", { questionId: id, version: question.version, summary });
           await report(binding, "resolve", { ...question, summary });
           binding.questions.delete(id);
+      if (focused?.questionId===id) focused=undefined;
           ctx.ui.notify(`已同步本人答复 ${id}`, "info");
           if (getBinding(ctx) === binding) pi.sendUserMessage(summary);
           return;
@@ -810,12 +1002,17 @@ export default function workbench(pi: ExtensionAPI) {
       const fromBoard = Boolean(process.env.OMP_WORKBENCH_EXPECTED_CWD);
       if (fromBoard) await checkBoardSession(pi, ctx);
       const binding = await bind(ctx, { ticketId: ticket });
+      if(waitingForInput){
+        ctx.ui.notify("已回到原会话。发送消息后继续处理。","info");
+        return;
+      }
       const prompt = boardPrompt ?? process.env.OMP_WORKBENCH_PROMPT;
       if (prompt && getBinding(ctx) === binding) {
         const evidence = await post("context", sessionRef(binding)).then(response => response.json()).catch(() => undefined);
         if (getBinding(ctx) === binding) {
           if (fromBoard && (!evidence || ctx.hasPendingMessages())) throw new Error("工作台上下文不完整，未派发任务");
           const message = evidence ? `${prompt}\nScoped ticket context:\n${JSON.stringify(evidence)}` : prompt;
+          if (claim && !implementation && !childId && !expectedAnswer) currentTurn=binding;
           void pi.sendUserMessage(message, { attribution: "agent" }).catch(error => notifyError(ctx, error));
         }
       }
@@ -829,6 +1026,7 @@ export default function workbench(pi: ExtensionAPI) {
   pi.on("session_tree", (event, ctx) => {
     const binding = getBinding(ctx);
     if (!binding || event.oldLeafId === event.newLeafId) return;
+    intents=[];focused=undefined;currentTurn=undefined;generation++;acknowledging=undefined;
     clearNative(binding);
     binding.nativeAbort = new AbortController();
   });
@@ -845,6 +1043,7 @@ export default function workbench(pi: ExtensionAPI) {
     } catch (error) { notifyError(ctx, error); }
   });
   pi.on("agent_end", (_event, ctx) => {
+    void settleReply(_event,ctx);
     if (handedOff && getBinding(ctx) === handedOff) ctx.shutdown();
     if (submitted && getBinding(ctx) === submitted) {
       const item = submitted;

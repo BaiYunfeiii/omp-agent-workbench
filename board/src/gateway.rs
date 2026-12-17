@@ -95,6 +95,7 @@ pub struct ToolSample {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    pub reopen: Option<String>,
     pub delivery: Option<Delivery>,
     #[serde(rename = "errorSummary")]
     pub error_summary: Option<String>,
@@ -283,6 +284,72 @@ impl VerificationStatus {
 }
 
 impl Ticket {
+    pub fn accepted(&self) -> bool {
+        self.state == "delivered"
+            && self
+                .delivery
+                .as_ref()
+                .is_some_and(|d| d.decision.as_deref() == Some("accept"))
+    }
+    pub fn conversation(&self) -> Option<Action> {
+        if !self.on_board() || self.state == "stopped" {
+            return None;
+        }
+        if let Some(ref id) = self.reopen {
+            let s = self
+                .sessions
+                .iter()
+                .find(|s| &s.id == id && (!s.active || !s.managed))?;
+            return Some(Action::Reopen {
+                ticket: self.id.clone(),
+                session: s.id.clone(),
+                instance: s.instance.clone(),
+                revision: self.revision,
+                confirmed_digest: None,
+            });
+        }
+        let mut attached = self.sessions.iter().filter(|s| {
+            s.terminal.is_some()
+                && s.active
+                && s.tools
+                    .as_ref()
+                    .is_some_and(|w| w.role == "worker" && w.running)
+        });
+        let session = attached.next()?;
+        if attached.next().is_some() {
+            return None;
+        }
+        Some(Action::Terminal {
+            ticket: self.id.clone(),
+            session: session.id.clone(),
+            instance: session.instance.clone(),
+            revision: self.revision,
+            save: false,
+        })
+    }
+    pub fn completion(&self) -> Option<&'static str> {
+        let c = self.card.as_ref()?;
+        if !self.pending_review()
+            || !self.is_delivered()
+            || c.can_reconcile
+            || c.unknown > 0
+            || self.questions().next().is_some()
+            || self
+                .delivery
+                .as_ref()
+                .is_none_or(|d| d.needs_check || d.blocked.is_some())
+        {
+            return None;
+        }
+        if c.running == 0 {
+            Some("accept")
+        } else {
+            let sample = self.reviewing_session()?.tools.as_ref()?;
+            (sample.activity.as_deref() == Some("idle")
+                && !matches!(sample.request.as_deref(), Some("interrupt" | "leave")))
+            .then_some("acceptExit")
+        }
+    }
     pub fn questions(&self) -> impl Iterator<Item = &Question> {
         self.sessions.iter().flat_map(|session| &session.questions)
     }
@@ -347,6 +414,8 @@ impl Ticket {
             }
         } else if self.state == "clarify" || self.questions().next().is_some() {
             0
+        } else if self.accepted() {
+            2
         } else if self.is_delivered() {
             if self.card.as_ref().is_some_and(|c| c.running > 0) {
                 1
@@ -530,6 +599,7 @@ impl Ticket {
         if let Some(saved) = &self.saved {
             return match saved.status.as_str() {
                 "saving" => "正在保存会话",
+                "saved" if running => "等你在原会话回复",
                 "saved" => "等你回复 · 已释放名额",
                 "delivering" => "正在确认回复是否送达",
                 _ => "正在恢复会话",
@@ -710,18 +780,19 @@ pub enum Action {
         operation: &'static str,
         body: serde_json::Value,
     },
+    Reopen {
+        confirmed_digest: Option<String>,
+        ticket: String,
+        session: String,
+        instance: String,
+        revision: u64,
+    },
     Terminal {
         ticket: String,
         session: String,
         instance: String,
         revision: u64,
         save: bool,
-    },
-    Reply {
-        ticket: String,
-        checkpoint: String,
-        revision: u64,
-        answer: String,
     },
     Open {
         ticket: String,
@@ -764,8 +835,8 @@ impl Action {
     pub fn ticket(&self) -> Option<&str> {
         match self {
             Self::Review { ticket, .. }
+            | Self::Reopen { ticket, .. }
             | Self::Terminal { ticket, .. }
-            | Self::Reply { ticket, .. }
             | Self::Open { ticket, .. }
             | Self::Stop { ticket, .. }
             | Self::Move { ticket, .. }
@@ -813,6 +884,19 @@ impl Action {
                         ticket.pending_review()
                     })
             }
+            Self::Reopen {
+                session,
+                instance,
+                revision,
+                ..
+            } => {
+                *revision == ticket.revision
+                    && ticket.on_board()
+                    && ticket.reopen.as_ref() == Some(session)
+                    && ticket.sessions.iter().any(|s| {
+                        s.id == *session && s.instance == *instance && (!s.active || !s.managed)
+                    })
+            }
             Self::Terminal {
                 session,
                 instance,
@@ -829,21 +913,6 @@ impl Action {
                                 .as_ref()
                                 .is_some_and(|t| t.instance == *instance && (!save || t.can_save))
                     })
-            }
-            Self::Reply {
-                checkpoint,
-                revision,
-                answer,
-                ..
-            } => {
-                ticket.state == "parked"
-                    && ticket.revision == *revision
-                    && ticket
-                        .saved
-                        .as_ref()
-                        .is_some_and(|p| p.id == *checkpoint && p.status == "saved")
-                    && !answer.trim().is_empty()
-                    && answer.len() <= 30000
             }
             Self::Open {
                 session,
@@ -943,8 +1012,9 @@ enum OpenStatus {
 pub enum ActionResult {
     Unconfirmed,
     Terminal(bool),
+    Restored,
+    ConfirmHistory(String, String),
     Saving,
-    Replied,
     Moved {
         location: String,
         revision: u64,
@@ -1226,6 +1296,31 @@ impl Client {
                 }
                 Ok(ActionResult::SettingsApplied)
             }
+            Action::Reopen {
+                confirmed_digest,
+                ticket,
+                session,
+                instance,
+                revision,
+            } => {
+                let reply:serde_json::Value=self.post_board("reopen",serde_json::json!({"ticketId":ticket,"sessionId":session,"instanceId":instance,"revision":revision,"confirmedDigest":confirmed_digest}))?;
+                if let (Some(digest), Some(path)) =
+                    (reply["confirmDigest"].as_str(), reply["file"].as_str())
+                {
+                    return Ok(ActionResult::ConfirmHistory(digest.into(), path.into()));
+                }
+                if reply["manual"] == true && reply["opened"] == false {
+                    return Ok(ActionResult::Unavailable {
+                        session: session.clone(),
+                        reason: Some("请手动切回原终端".into()),
+                    });
+                }
+                if reply["opened"].is_boolean() {
+                    Ok(ActionResult::Restored)
+                } else {
+                    Err(Problem::Protocol)
+                }
+            }
             Action::Terminal {
                 ticket,
                 session,
@@ -1243,21 +1338,6 @@ impl Client {
                 } else {
                     Err(Problem::Protocol)
                 }
-            }
-            Action::Reply {
-                ticket,
-                checkpoint,
-                revision,
-                answer,
-            } => {
-                let _: serde_json::Value = self.post_board(
-                    "reply",
-                    serde_json::json!({
-                        "ticketId":ticket,"checkpoint":checkpoint,"revision":revision,
-                        "eventId":format!("reply-{checkpoint}"),"answer":answer
-                    }),
-                )?;
-                Ok(ActionResult::Replied)
             }
             Action::Open {
                 session,
@@ -1440,6 +1520,7 @@ mod tests {
             ],
         };
         let ticket = Ticket {
+            reopen: None,
             saved: None,
             card: None,
             delivery: None,
@@ -1549,6 +1630,7 @@ mod tests {
     #[test]
     fn owner_controls_use_their_own_current_versions() {
         let ticket = Ticket {
+            reopen: None,
             saved: None,
             card: None,
             delivery: None,
@@ -1618,6 +1700,7 @@ mod tests {
     #[test]
     fn verification_evidence_cannot_present_a_stale_delivery() {
         let mut ticket = Ticket {
+            reopen: None,
             saved: None,
             card: None,
             delivery: None,
@@ -1709,6 +1792,7 @@ mod tests {
     #[test]
     fn child_wait_and_resource_ownership_do_not_become_owner_actions() {
         let mut ticket = Ticket {
+            reopen: None,
             saved: None,
             card: None,
             delivery: None,

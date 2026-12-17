@@ -829,9 +829,11 @@ impl Board {
                     ) {
                         board.tag_draft = None;
                     }
-                    if matches!(action, Action::Review { .. }) && result.is_ok() {
+                    if let Action::Review { operation, .. } = &action
+                        && result.is_ok()
+                    {
                         if let Some(t) = action.ticket() {
-                            board.flow.done(t);
+                            board.flow.done(t, operation);
                             if matches!(
                                 action,
                                 Action::Review {
@@ -843,8 +845,13 @@ impl Board {
                             }
                         }
                     }
-                    let follows_snapshot =
-                        matches!(&result, Ok(ActionResult::Replied | ActionResult::Saving));
+                    let follows_snapshot = matches!(
+                        &result,
+                        Ok(ActionResult::Restored
+                            | ActionResult::Attached
+                            | ActionResult::Terminal(true)
+                            | ActionResult::Saving)
+                    );
                     board.notice = Some(match result {
                         Ok(ActionResult::Moved { .. }) => unreachable!(),
                         Ok(ActionResult::Terminal(true)) => {
@@ -853,18 +860,42 @@ impl Board {
                         Ok(ActionResult::Terminal(false)) => {
                             ("终端已打开，请切换到原窗口。".into(), false)
                         }
-                        Ok(ActionResult::Saving) => ("正在保存，请等待会话退出。".into(), false),
-                        Ok(ActionResult::Replied) => {
-                            board.library.answer_id = None;
-                            ("回复已收到，正在恢复会话。".into(), false)
+                        Ok(ActionResult::ConfirmHistory(digest, path)) => {
+                            if let Action::Reopen {
+                                ticket,
+                                session,
+                                instance,
+                                revision,
+                                ..
+                            } = &action
+                            {
+                                board.flow.quick = false;
+                                board.flow.restore = Some((
+                                    path,
+                                    Action::Reopen {
+                                        ticket: ticket.clone(),
+                                        session: session.clone(),
+                                        instance: instance.clone(),
+                                        revision: *revision,
+                                        confirmed_digest: Some(digest),
+                                    },
+                                ));
+                            }
+                            ("请核对旧会话文件。".into(), false)
                         }
+                        Ok(ActionResult::Restored) => {
+                            board.flow.restore = None;
+                            ("已打开原会话。发送新消息后继续。".into(), false)
+                        }
+                        Err(Problem::Stale) if matches!(action, Action::Reopen { .. }) => (
+                            "无法恢复原会话，请检查名额、目录占用、启动配置和会话文件。".into(),
+                            true,
+                        ),
+                        Ok(ActionResult::Saving) => ("正在保存，请等待会话退出。".into(), false),
                         Err(Problem::Stale)
                             if matches!(action, Action::Terminal { save: true, .. }) =>
                         {
                             ("会话还不能退出，请检查草稿、工具和审批。".into(), true)
-                        }
-                        Err(Problem::Stale) if matches!(action, Action::Reply { .. }) => {
-                            ("任务、会话或配置已变，请检查后重试。".into(), true)
                         }
                         Ok(ActionResult::Attached) => ("请在 OMP 窗口回复".into(), false),
                         Ok(ActionResult::Unavailable { session, reason }) => {
@@ -1357,10 +1388,12 @@ impl Board {
             "已失效"
         } else if !session.active {
             "会话已断开"
-        } else if question.kind == "approval" {
-            "去审批"
         } else {
-            "去回答"
+            match question.kind.as_str() {
+                "approval" => "去审批",
+                "ask" => "去填表",
+                _ => "打开会话",
+            }
         };
         let summary = match question.summary.strip_prefix("原生 OMP 工具审批 · ") {
             Some(tool) if question.kind == "approval" => format!("允许使用 {tool} 吗？"),
@@ -1397,7 +1430,7 @@ impl Board {
             .saved
             .as_ref()
             .filter(|item| item.session_id == session.id);
-        let activity = if saved.is_some_and(|item| item.status == "saved") {
+        let activity = if !session.active && saved.is_some_and(|item| item.status == "saved") {
             "已保存"
         } else {
             match (session.managed, session.active) {
@@ -1434,7 +1467,7 @@ impl Board {
                     .child(text(activity, 12., MUTED).flex_shrink_0())
                     .when_some(
                         session.terminal.as_ref().filter(|_| {
-                            saved.is_none_or(|p| p.status == "delivering")
+                            saved.is_none_or(|p| p.status == "delivering" || p.status == "saved")
                                 && ticket.state != "stopped"
                         }),
                         |r, term| {
@@ -1897,25 +1930,26 @@ impl Board {
             )
             .when_some(
                 ticket.saved.as_ref().filter(|p| p.status == "saved"),
-                |bar, saved| {
-                    let id = saved.id.clone();
-                    bar.child(
-                        button("reply-saved", "回复并继续", Some(TEAL), actionable).on_click(
-                            cx.listener(move |b, _, window, cx| {
-                                if actionable {
-                                    if b.library.answer_id.as_deref() != Some(&id) {
-                                        b.library.answer.update(cx, |input, cx| {
-                                            input.replace_all(String::new(), cx)
-                                        });
-                                        b.library.answer_id = Some(id.clone());
+                |bar, _| {
+                    if let Some(a) = ticket.conversation() {
+                        return bar.child(
+                            button("continue-session", "打开会话", Some(TEAL), actionable)
+                                .on_click(cx.listener(move |b, e: &ClickEvent, _, cx| {
+                                    if actionable && e.click_count() == 1 {
+                                        b.run(a.clone(), cx);
                                     }
-                                    b.library.answer.read(cx).focus(window);
-                                    b.library.sheet = Some(Sheet::Reply(revision));
-                                    cx.notify()
-                                }
-                            }),
-                        ),
-                    )
+                                })),
+                        );
+                    }
+                    bar.child(text(
+                        if ticket.card.as_ref().is_some_and(|c| c.running > 0) {
+                            "正在打开原会话…"
+                        } else {
+                            "请核对原配置、会话和目录占用。"
+                        },
+                        13.,
+                        AMBER,
+                    ))
                 },
             )
             .when_some(
@@ -2181,7 +2215,10 @@ impl Render for Board {
                     return;
                 }
                 if key.keystroke.key == "escape" {
-                    if board.flow.form.take().is_some() {
+                    if board.flow.restore.take().is_some() {
+                        board.notice = None;
+                        cx.notify()
+                    } else if board.flow.form.take().is_some() {
                         board.focus.focus(window);
                         cx.notify()
                     } else if board.library.sheet.is_some() {

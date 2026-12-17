@@ -204,6 +204,13 @@ impl Store {
                 Err(Failure::Conflict)
             };
         }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1 AND state<>'done')",
+            [&a.ticket_id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Failure::Conflict);
+        }
         let target = board::target(&tx, &a.ticket_id, launch)?.ok_or(Failure::Conflict)?;
         if !launch.hosted_worker(Scope::Agent, None) || target.resume_id.is_some() {
             return Err(Failure::Conflict);
@@ -236,7 +243,16 @@ impl Store {
 /// Stream the digest off the database thread and retain only the journal tail.
 pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut journal = File::open(&file).ok()?;
+    let path = Path::new(&file);
+    if !path.is_absolute()
+        || path
+            .extension()
+            .is_none_or(|s| !s.eq_ignore_ascii_case("jsonl"))
+        || !path.symlink_metadata().ok()?.file_type().is_file()
+    {
+        return None;
+    }
+    let mut journal = File::open(path).ok()?;
     let meta = journal.metadata().ok()?;
     if !meta.is_file() || meta.len() > 512 * 1024 * 1024 {
         return None;
@@ -275,7 +291,13 @@ pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
                 {
                     return None;
                 }
+                if marker == "@delivery" {
+                    return Some((marker, format!("{:x}", hash.finalize())));
+                }
                 exit = true;
+            }
+            Some("omp-workbench-claim") if exit && marker == "@view" => {
+                return Some((marker, format!("{:x}", hash.finalize())));
             }
             Some("omp-workbench-saved") if exit && entry["data"]["id"] == marker => {
                 return Some((marker, format!("{:x}", hash.finalize())));

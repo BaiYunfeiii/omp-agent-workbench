@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod board;
+pub mod conversation;
 pub mod handoff;
 pub mod review;
 pub mod visibility;
@@ -143,6 +144,7 @@ pub struct Receipt {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
+    pub wait_for_input: Option<bool>,
     pub ticket_id: Option<String>,
     pub title: Option<String>,
     pub text: Option<String>,
@@ -208,6 +210,8 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reopen: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     delivery: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -488,6 +492,8 @@ impl Store {
              UPDATE sessions SET seen=0 WHERE seen>0;",
         )?;
         resources::mark_interrupted(&tx)?;
+        tx.execute("UPDATE session_parks SET status='failed' WHERE status='saved' AND id IN(SELECT park FROM conversation_opens)",[])?;
+        tx.execute("DELETE FROM conversation_opens", [])?;
         tx.execute(
             "UPDATE session_parks SET status='failed' WHERE status IN ('saving','opening','delivering')",
             [],
@@ -1155,6 +1161,13 @@ impl Store {
     }
 
     fn validate_worker(&self, ticket: &str, token: &str) -> Result<()> {
+        self.bound_worker(ticket, token)?;
+        if conversation::waiting(&self.db, token)? {
+            return Err(Failure::Forbidden);
+        }
+        Ok(())
+    }
+    fn bound_worker(&self, ticket: &str, token: &str) -> Result<()> {
         let valid: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket_id=?1
                 AND token=?2 AND role IN ('worker','child') AND state='active'
@@ -1211,17 +1224,30 @@ impl Store {
         if claim.is_none() && handoff::saved(&tx, &ticket)?.is_some() {
             return Err(Failure::Conflict);
         }
-        if state == "stopped" || (state == "delivered" && worker.is_some()) {
+        let viewing = if let Some(token) = worker {
+            claim.is_some() && conversation::waiting(&tx, token)?
+        } else {
+            false
+        };
+        if state == "stopped" || (state == "delivered" && worker.is_some() && !viewing) {
             return Err(Failure::Conflict);
         }
         let converting = if let Some(claim) = claim {
-            board::consume_claim(
-                &tx,
-                claim,
-                worker.ok_or(Failure::Unauthorized)?,
-                &ticket,
-                &binding,
-            )?
+            if viewing {
+                conversation::claim(&tx, worker.ok_or(Failure::Unauthorized)?, &binding)?;
+                true
+            } else {
+                if binding.wait_for_input == Some(true) {
+                    return Err(Failure::Conflict);
+                }
+                board::consume_claim(
+                    &tx,
+                    claim,
+                    worker.ok_or(Failure::Unauthorized)?,
+                    &ticket,
+                    &binding,
+                )?
+            }
         } else {
             if tx.query_row("SELECT EXISTS(SELECT 1 FROM board_targets b JOIN tickets t ON b.ticket_id=t.id
                   WHERE b.resume_id=?1 AND (t.state<>'stopped' OR EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')))",[&binding.session_id],|r|r.get::<_,bool>(0))?{
@@ -1246,6 +1272,7 @@ impl Store {
             .optional()?;
         if let Some((instance, cwd, file, run, seen)) = previous {
             let parked = match (&run, worker, converting) {
+                (Some(_), Some(_), true) if viewing => true,
                 (Some(old), Some(new), true) if old != new => {
                     handoff::consume(&tx, &ticket, old, new, &binding)?
                 }
@@ -1285,7 +1312,12 @@ impl Store {
                 [worker],
                 |row| row.get(0),
             )?;
-            if child {
+            if viewing {
+                tx.execute(
+                    "UPDATE worker_info SET instance=?1,submitted=1,request='defer' WHERE run=?2",
+                    params![binding.instance_id, worker],
+                )?;
+            } else if child {
                 tx.execute(
                     "UPDATE tickets SET revision=revision+1 WHERE id=?1",
                     [&ticket],
@@ -1344,7 +1376,11 @@ impl Store {
 
     pub fn report(&mut self, report: &Report, worker: Option<&str>) -> Result<()> {
         if let Some(token) = worker {
-            self.validate_worker(&report.ticket_id, token)?;
+            if matches!(report.operation.as_str(), "heartbeat" | "inactive") {
+                self.bound_worker(&report.ticket_id, token)?;
+            } else {
+                self.validate_worker(&report.ticket_id, token)?;
+            }
         }
         let tx = self.db.transaction()?;
         let (run, state, seen): (Option<String>, String, i64) = tx
@@ -1504,6 +1540,7 @@ impl Store {
                     "UPDATE tickets SET state='delivered', execution=?2, waiting=NULL WHERE id=?1",
                     params![report.ticket_id, summary],
                 )?;
+                tx.execute("UPDATE deliveries SET session_id=?2 WHERE id=(SELECT max(id) FROM deliveries WHERE ticket=?1)",params![report.ticket_id,report.session_id])?;
                 if let Some(run) = worker {
                     tx.execute(
                         "UPDATE worker_info SET request='defer',submitted=1,instance=?2 WHERE run=?1 AND (instance=?2 OR instance IS NULL)",
@@ -1733,6 +1770,11 @@ impl Store {
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
             cards.push(TicketView {
+                reopen: if matches!(state.as_str(), "delivered" | "parked") {
+                    conversation::candidate(&self.db, &ticket, launch)?
+                } else {
+                    None
+                },
                 delivery: review::submission(&self.db, &ticket)?,
                 error_summary: row.get(16)?,
                 current_error: row.get::<_, Option<bool>>(17)?.filter(|current| *current),
@@ -1857,18 +1899,7 @@ impl Store {
             let mut effects = launch.resources(role, scope, project);
             if let Some(target) = &board {
                 if role == Role::Worker && launch.has_board_worker() {
-                    if project.is_some() {
-                        effects = launch.resources(role, Scope::Implement, project);
-                    }
-                    let root = target
-                        .cwd
-                        .ancestors()
-                        .find(|p| p.join(".git").exists())
-                        .unwrap_or(&target.cwd);
-                    let worktree = Resource::worktree(root).map_err(|_| Failure::Conflict)?;
-                    if !effects.contains(&worktree) {
-                        effects.push(worktree);
-                    }
+                    effects = conversation::effects(launch, target, project)?;
                 }
             }
             let transferable = if role == Role::Worker {
@@ -2118,6 +2149,24 @@ impl Store {
         }
         tx.execute("UPDATE sessions SET seen=-1 WHERE run=?1", [&run.token])?;
         if run.role == Role::Worker && run.board.is_some() {
+            let clean = matches!(result, Completion::Exited) && !attempt.was_stopped();
+            tx.execute(
+                "UPDATE worker_info SET journal_digest=?2 WHERE run=?1",
+                params![
+                    run.token,
+                    if clean {
+                        proof
+                            .as_ref()
+                            .map(|(_, digest)| digest.as_str())
+                            .unwrap_or("")
+                    } else {
+                        ""
+                    }
+                ],
+            )?;
+            if conversation::finish(tx, run, clean, proof.as_ref())? {
+                return Ok(());
+            }
             let saving: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_parks WHERE run=?1 AND status='saving')",
                 [&run.token],

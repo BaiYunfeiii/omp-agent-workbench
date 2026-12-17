@@ -2,6 +2,8 @@
 
 2026-12-15 · Windows x64 · v0.1.6 · 数据库 V18 · B085–B089
 
+> 下文记录当时版本。v0.1.10 改为在原终端回复、在卡片点「完成」，并升级到 V19。请先看[新版操作与升级说明](terminal-conversations.md)。
+
 **升级前先备份。** 等受管执行结束，退出托盘和单独启动的后台程序。备份启动文件和 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite` 或自己的数据库。首次启动会升级到 V18。回到 v0.1.5 必须使用升级前的备份。请完整解压并使用本包内的程序与 `app/omp/workbench.ts`。自定义配置按[配置步骤](board-tasks.md#配置-omp)核对，已保存的会话请先在原配置下完成接续。
 
 ## 卡片上的下一步

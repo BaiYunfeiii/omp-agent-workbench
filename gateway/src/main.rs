@@ -175,6 +175,7 @@ async fn serve(
         control,
         source,
         launch,
+        format!("http://{address}"),
     ));
     if guarded_boot {
         use std::io::Write;

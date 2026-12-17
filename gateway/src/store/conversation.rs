@@ -1,0 +1,519 @@
+//! Owner-opened conversations keep the existing ticket and delivery unchanged
+//! until the extension confirms an interactive message on the bound branch.
+use super::*;
+use handoff::SessionAction;
+use serde_json::{Value, json};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Turn {
+    pub ticket_id: String,
+    pub session_id: String,
+    pub instance_id: String,
+    pub node: String,
+    pub delivery: Option<i64>,
+    pub question: Option<String>,
+    pub version: Option<i64>,
+    pub anchor: Option<String>,
+}
+
+pub fn waiting(db: &Connection, token: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_opens WHERE run=?1)",
+        [token],
+        |r| r.get(0),
+    )
+}
+
+// Only one exact, previously attached board Worker can be restored. A manual
+// window, external intake, archived ticket or verifier never inherits its grant.
+pub fn candidate(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<Option<String>> {
+    if let Some(s) = db
+        .query_row(
+            "SELECT s.id FROM sessions s JOIN tickets t ON t.id=s.ticket_id
+          JOIN deliveries d ON d.ticket=t.id AND s.id=d.session_id
+          WHERE t.id=?1 AND t.scope='manual' AND t.visibility='board' AND t.state='delivered'
+            AND s.run IS NULL AND s.seen>=?2 AND s.activation IS NOT NULL
+            AND d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id)
+            AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=t.id)",
+            params![ticket, now() - LEASE_SECONDS],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(s));
+    }
+    let Some(l) = launch.filter(|l| l.board_enabled() && l.host_omp()) else {
+        return Ok(None);
+    };
+    Ok(db.query_row("SELECT s.id FROM sessions s
+        JOIN tickets t ON t.id=s.ticket_id JOIN board_targets b ON b.ticket_id=t.id
+        JOIN runs r ON s.run=r.token JOIN worker_info w ON w.run=r.token
+        WHERE t.id=?1 AND t.visibility='board' AND t.paused=0 AND b.config_key=?2
+        AND w.config_key=b.config_key AND w.source='boardWorker' AND r.role='worker' AND r.state='done'
+        AND w.journal_digest IS NOT '' AND s.seen<0 AND s.file IS NOT NULL AND s.cwd=b.cwd AND b.resume_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
+        AND NOT EXISTS(SELECT 1 FROM sessions WHERE ticket_id=t.id AND seen>=?3)
+        AND ((t.state='delivered' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.ticket=t.id AND d.needs_check=0
+            AND d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id) AND d.session_id=s.id
+            AND (d.disposition IS NULL OR d.disposition='accept') AND d.decision_revision=t.decision_revision))
+        OR (t.state='parked' AND EXISTS(SELECT 1 FROM session_parks p WHERE p.ticket_id=t.id AND p.run=r.token
+            AND p.status='saved' AND p.session_id=s.id AND p.instance=s.instance AND p.file=s.file
+            AND p.decision_revision=t.decision_revision AND p.digest IS NOT NULL)))",
+        params![ticket,l.config_key,now()-LEASE_SECONDS],|r|r.get(0)).optional()?)
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Original {
+    pub file: String,
+    pub prior: String,
+    pub park: Option<String>,
+    pub digest: Option<String>,
+    delivery: Option<i64>,
+}
+impl Original {
+    pub fn verify(&self) -> Result<String> {
+        let marker = self.park.clone().unwrap_or_else(|| "@delivery".into());
+        let (_, digest) = handoff::proof((marker, self.file.clone())).ok_or(Failure::Conflict)?;
+        if self.digest.as_ref().is_some_and(|s| s != &digest) {
+            return Err(Failure::Conflict);
+        }
+        Ok(digest)
+    }
+}
+
+fn original(db: &Connection, l: &Launch, a: &SessionAction) -> Result<Original> {
+    if !l.hosted_worker(Scope::Agent, None)
+        || candidate(db, &a.ticket_id, Some(l))?.as_deref() != Some(a.session_id.as_str())
+    {
+        return Err(Failure::Conflict);
+    }
+    db.query_row("SELECT s.file,s.run,p.id,coalesce(p.digest,w.journal_digest),
+        CASE WHEN t.state='delivered' THEN (SELECT max(id) FROM deliveries WHERE ticket=t.id) END
+        FROM sessions s JOIN tickets t ON t.id=s.ticket_id JOIN worker_info w ON w.run=s.run
+        LEFT JOIN session_parks p ON p.run=s.run AND p.status='saved'
+        WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND t.revision=?4
+        AND NOT EXISTS(SELECT 1 FROM sessions o WHERE o.id=s.id AND o.ticket_id<>t.id)
+        AND NOT EXISTS(SELECT 1 FROM board_targets WHERE resume_id=s.id)
+        AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs rr ON rr.token=c.run_token WHERE rr.ticket_id=t.id
+            AND (p.id IS NULL OR c.run_token<>p.run OR c.state<>'held'))
+        AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.ticket_id=t.id AND q.pending AND
+            (p.id IS NULL OR q.id<>p.question OR q.session_id<>s.id OR q.version<>p.version OR q.node IS NOT p.node))
+        AND (p.id IS NULL OR EXISTS(SELECT 1 FROM questions WHERE id=p.question AND pending))",
+        params![a.ticket_id,a.session_id,a.instance_id,a.revision],
+        |r|Ok(Original{file:r.get(0)?,prior:r.get(1)?,park:r.get(2)?,digest:r.get(3)?,delivery:r.get(4)?})).optional()?.ok_or(Failure::Conflict)
+}
+
+pub fn effects(
+    l: &Launch,
+    board: &board::BoardRun,
+    project: Option<&Project>,
+) -> Result<Vec<Resource>> {
+    let mut effects = l.resources(
+        Role::Worker,
+        if project.is_some() {
+            Scope::Implement
+        } else {
+            Scope::Agent
+        },
+        project,
+    );
+    let root = board
+        .cwd
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .unwrap_or(&board.cwd);
+    let worktree = Resource::worktree(root).map_err(|_| Failure::Conflict)?;
+    if !effects.contains(&worktree) {
+        effects.push(worktree);
+    }
+    Ok(effects)
+}
+
+impl Store {
+    pub fn manual_focus(&self, a: &SessionAction) -> Result<Option<Value>> {
+        if candidate(&self.db, &a.ticket_id, None)?.as_ref() != Some(&a.session_id) {
+            return Ok(None);
+        }
+        Ok(Some(self.db.query_row("SELECT s.activation,s.cwd,s.file FROM sessions s JOIN tickets t ON t.id=s.ticket_id WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND t.revision=?4",
+           params![a.ticket_id,a.session_id,a.instance_id,a.revision],|r|Ok(json!({"operation":"focus","ticketId":a.ticket_id,"sessionId":a.session_id,"instanceId":a.instance_id,
+              "activation":r.get::<_,String>(0)?,"cwd":r.get::<_,String>(1)?,"sessionFile":r.get::<_,Option<String>>(2)?}))).optional()?.ok_or(Failure::Conflict)?))
+    }
+    pub fn original(&self, l: &Launch, a: &SessionAction) -> Result<Original> {
+        original(&self.db, l, a)
+    }
+    pub fn reserve_view(
+        &mut self,
+        l: &Launch,
+        a: &SessionAction,
+        proof: &Original,
+        digest: &str,
+    ) -> Result<Run> {
+        if self.draining {
+            return Err(Failure::Conflict);
+        }
+        let tx = self.db.transaction()?;
+        let ticket = &a.ticket_id;
+        let limit = limits::view(&tx)?;
+        if limit.occupied >= limit.limit
+            || original(&tx, l, a)? != *proof
+            || child_work::has_unsettled_children(&tx, ticket)?
+        {
+            return Err(Failure::Conflict);
+        }
+        let (pid, pin, decision_revision): (Option<String>, Option<String>, u64) = tx.query_row(
+            "SELECT profile_id,profile_pin,decision_revision FROM tickets WHERE id=?1",
+            [ticket],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let project = l.pinned_profile(pid.as_deref(), pin.as_deref())?.cloned();
+        let mut target = board::target(&tx, ticket, l)?.ok_or(Failure::Conflict)?;
+        if l.board_profile(&target.cwd)?.as_ref().map(|p| &p.id) != pid.as_ref() {
+            return Err(Failure::Conflict);
+        }
+        let effects = effects(l, &target, project.as_ref())?;
+        let transferable = if proof.park.is_some() {
+            vec![proof.prior.clone()]
+        } else {
+            vec![]
+        };
+        if resources::blocked_except(&tx, &effects, &transferable)? {
+            return Err(Failure::Conflict);
+        }
+        let token = id();
+        let job = id();
+        tx.execute("INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,'worker','active',?3)",params![token,ticket,job])?;
+        resources::transfer_yielded(&tx, &transferable, &token, &effects)?;
+        if !resources::try_claim(&tx, &token, &effects)? {
+            return Err(Failure::Conflict);
+        }
+        l.remember_worker(&tx, &token, Scope::Agent, project.as_ref())?;
+        let claim = id();
+        tx.execute(
+            "INSERT INTO board_claims(token,claim) VALUES(?1,?2)",
+            params![token, claim],
+        )?;
+        tx.execute("INSERT INTO conversation_opens(run,prior,session_id,delivery,park) VALUES(?1,?2,?3,?4,?5)",
+            params![token,proof.prior,a.session_id,proof.delivery,proof.park])?;
+        tx.execute(
+            "UPDATE tickets SET revision=revision+1 WHERE id=?1",
+            [ticket],
+        )?;
+        target.claim = Some(claim);
+        target.resume_id = Some(a.session_id.clone());
+        target.stamp = Some(format!("sha256:{digest}"));
+        target.checkpoint = proof.park.as_ref().map(|p| (p.clone(), proof.file.clone()));
+        target.view_file = Some(proof.file.clone());
+        let run = Run {
+            board: Some(target),
+            token,
+            ticket_id: ticket.clone(),
+            role: Role::Worker,
+            text: String::new(),
+            scope: Scope::Agent,
+            references: vec![],
+            console_job: Some(job),
+            project,
+            effects,
+            verification: None,
+            previous_verification: None,
+            continuation: None,
+            child_id: None,
+            children: vec![],
+            evidence: DecisionContext {
+                decision_revision,
+                decisions: effective_decisions(&tx, ticket)?,
+            },
+        };
+        tx.commit()?;
+        Ok(run)
+    }
+    pub fn opening(&self, token: &str) -> Result<bool> {
+        Ok(waiting(&self.db, token)?)
+    }
+    pub fn viewer_ready(&self, token: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_opens o JOIN runs r ON r.token=o.run
+           JOIN sessions s ON s.run=r.token WHERE r.state='active' AND r.token=?1 AND s.seen>=?2)",
+            params![token, now() - LEASE_SECONDS],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn viewed(&self, token: &str, success: bool) -> Result<()> {
+        if !success {
+            // The viewer handshake timed out. An unclaimed process cannot
+            // safely accept input. Only interrupt that owned attempt.
+            self.db.execute("UPDATE worker_info SET request=CASE WHEN EXISTS(SELECT 1 FROM board_claims WHERE token=?1)
+                THEN 'interrupt' ELSE 'leave' END WHERE run=?1 AND EXISTS(SELECT 1 FROM conversation_opens WHERE run=?1)",[token])?;
+            return Ok(());
+        }
+        self.db.execute(
+            "UPDATE conversation_opens SET attached=1 WHERE run=?1",
+            [token],
+        )?;
+        Ok(())
+    }
+    pub fn journal(&self, run: &Run) -> Result<Option<(String, String)>> {
+        if run.board.is_none() {
+            return Ok(None);
+        }
+        let view = waiting(&self.db, &run.token)?;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT file FROM sessions WHERE run=?1 AND file IS NOT NULL",
+                [&run.token],
+                |r| {
+                    Ok((
+                        if view { "@view" } else { "@delivery" }.to_string(),
+                        r.get(0)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+}
+
+// A view-only claim cannot fall through to the normal prompt-bearing claim.
+pub fn claim(db: &Connection, token: &str, a: &Binding) -> Result<()> {
+    let ok:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM conversation_opens o
+        JOIN runs r ON r.token=o.run JOIN tickets t ON t.id=r.ticket_id
+        JOIN sessions s ON s.run=o.prior AND s.id=o.session_id AND s.ticket_id=t.id
+        JOIN runs previous ON previous.token=o.prior AND previous.state='done'
+        JOIN board_targets b ON b.ticket_id=t.id
+        WHERE o.run=?1 AND r.state='active' AND r.role='worker' AND t.visibility='board' AND NOT t.paused
+        AND s.id=?2 AND s.cwd=?3 AND s.file=?4 AND s.seen<0 AND s.cwd=b.cwd
+        AND NOT EXISTS(SELECT 1 FROM worker_info WHERE run=o.run AND request='interrupt')
+        AND ((t.state='delivered' AND o.delivery=(SELECT max(id) FROM deliveries WHERE ticket=t.id))
+        OR (t.state='parked' AND EXISTS(SELECT 1 FROM session_parks p WHERE p.id=o.park AND p.status='saved'
+            AND p.run=o.prior AND p.instance=s.instance AND p.session_id=s.id))))",
+        params![token,a.session_id,a.cwd,a.session_file],|r|r.get(0))?;
+    let location:String=db.query_row("SELECT location_key FROM board_targets WHERE ticket_id=(SELECT ticket_id FROM runs WHERE token=?1)",[token],|r|r.get(0))?;
+    if !ok || a.wait_for_input != Some(true) || board::directory(&a.cwd)?.1 != location {
+        return Err(Failure::Conflict);
+    }
+    db.execute("DELETE FROM board_claims WHERE token=?1", [token])?;
+    Ok(())
+}
+
+pub fn finish(
+    db: &Connection,
+    run: &Run,
+    clean: bool,
+    proof: Option<&(String, String)>,
+) -> Result<bool> {
+    let Some((prior, park)) = db
+        .query_row(
+            "SELECT prior,park FROM conversation_opens WHERE run=?1",
+            [&run.token],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let unbound = db.execute("DELETE FROM board_claims WHERE token=?1", [&run.token])? != 0;
+    if unbound {
+        // No prompt and no claim. Only a confirmed process exit frees reservations.
+        if db.query_row(
+            "SELECT state='done' FROM runs WHERE token=?1",
+            [&run.token],
+            |r| r.get::<_, bool>(0),
+        )? {
+            if park.is_some() && !db.query_row("SELECT EXISTS(SELECT 1 FROM session_parks p JOIN tickets t ON t.id=p.ticket_id
+                      WHERE p.id=?1 AND p.run=?2 AND p.status='saved' AND t.id=?3 AND t.state='parked')",
+                      params![park,prior,run.ticket_id],|r|r.get::<_,bool>(0))? {
+                resources::mark_uncertain(db,&run.token)?;
+            } else if park.is_some() {
+                db.execute(
+                    "UPDATE run_effect_claims SET run_token=?1 WHERE run_token=?2 AND state='held'",
+                    params![prior, run.token],
+                )?;
+            } else {
+                resources::release_confirmed(db, &run.token, &run.effects)?;
+            }
+        } else {
+            resources::mark_uncertain(db, &run.token)?;
+        }
+    } else if clean
+        && let Some((marker, digest)) = proof
+        && marker == "@view"
+    {
+        if let Some(p) = park {
+            if db.execute("UPDATE session_parks SET run=?1,instance=(SELECT instance FROM sessions WHERE run=?1),digest=?2
+                WHERE id=?3 AND status='saved' AND run=?4",params![run.token,digest,p,prior])?==0{
+                resources::mark_uncertain(db,&run.token)?;
+            }
+        } else {
+            resources::release_confirmed(db, &run.token, &run.effects)?;
+        }
+    } else {
+        resources::mark_uncertain(db, &run.token)?;
+        db.execute(
+            "UPDATE session_parks SET status='failed' WHERE id=?1 AND status='saved'",
+            [park],
+        )?;
+        db.execute("UPDATE tickets SET state='review',waiting='原会话未正常关闭，请核对' WHERE id=?1 AND state='parked'",[&run.ticket_id])?;
+        db.execute(
+            "UPDATE deliveries SET needs_check=1 WHERE ticket=?1 AND disposition IS NULL",
+            [&run.ticket_id],
+        )?;
+    }
+    db.execute("DELETE FROM conversation_opens WHERE run=?1", [&run.token])?;
+    Ok(true)
+}
+fn target(db: &Connection, s: &SessionRef, worker: Option<&str>) -> Result<(String, Option<i64>)> {
+    let row=db.query_row("SELECT t.state,s.run,t.scope,
+            EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=t.id),
+            d.id,d.session_id,d.needs_check,d.disposition
+        FROM tickets t JOIN sessions s ON t.id=s.ticket_id
+        LEFT JOIN deliveries d ON d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id)
+        WHERE t.visibility='board' AND t.id=?1 AND s.id=?2 AND s.instance=?3 AND s.seen>=?4
+        AND (s.run IS NULL OR EXISTS(SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.token=s.run AND r.state='active'
+                 AND r.role IN ('worker','child') AND NOT EXISTS(SELECT 1 FROM board_claims WHERE token=r.token)))",
+        params![s.ticket_id,s.session_id,s.instance_id,now()-LEASE_SECONDS],
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,
+            r.get::<_,Option<i64>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<bool>>(6)?,r.get::<_,Option<String>>(7)?)))
+        .optional()?.ok_or(Failure::Conflict)?;
+    let (state, run, scope, board, id, source, needs_check, decision) = row;
+    if run.as_deref() != worker {
+        return Err(Failure::Forbidden);
+    }
+    if let Some(run) = worker
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_opens WHERE run=?1 AND attached<>1)",
+            [run],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Failure::Conflict);
+    }
+    match state.as_str() {
+        "working" | "active" => Ok((state, None)),
+        "parked" if worker.is_some() && waiting(db, worker.unwrap())? => Ok((state, None)),
+        "delivered"
+            if source.as_ref() == Some(&s.session_id)
+                && id.is_some()
+                && needs_check == Some(false)
+                && (decision.is_none() || decision.as_deref() == Some("accept")) =>
+        {
+            let allowed = if let Some(run) = worker {
+                board
+                    && db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM worker_info i JOIN runs r ON r.token=i.run
+                    WHERE i.run=?1 AND r.role='worker' AND i.source='boardWorker' AND i.submitted=1
+                    AND i.instance=?2 AND i.request IS NOT 'interrupt')",
+                        params![run, s.instance_id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+            } else {
+                !board && scope == "manual"
+            };
+            if !allowed {
+                return Err(Failure::Conflict);
+            }
+            Ok((state, id))
+        }
+        _ => Err(Failure::Conflict),
+    }
+}
+impl Store {
+    pub fn turn_target(&self, s: &SessionRef, worker: Option<&str>) -> Result<Value> {
+        let (_, delivery) = target(&self.db, s, worker)?;
+        let mut query=self.db.prepare("SELECT id,version,node,kind,summary FROM questions WHERE ticket_id=?1 AND session_id=?2 AND pending=1 ORDER BY rowid")?;
+        let qs=query.query_map(params![s.ticket_id,s.session_id],|r|Ok(json!({"id":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,
+              "nodeId":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"summary":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"delivery":delivery,"questions":qs}))
+    }
+    // A run token alone is not evidence of TUI input. Challenge the exact
+    // extension mailbox before taking the action lock, then recheck the binding.
+    pub fn confirm_turn(&self, a: &Turn, worker: &str) -> Result<Value> {
+        self.bound_worker(&a.ticket_id, worker)?;
+        self.db.query_row("SELECT activation,cwd,file FROM sessions WHERE ticket_id=?1 AND id=?2 AND instance=?3 AND run=?4 AND seen>=?5 AND activation IS NOT NULL",
+            params![a.ticket_id,a.session_id,a.instance_id,worker,now()-LEASE_SECONDS],|r|Ok(json!({
+                "operation":"confirm-turn","activation":r.get::<_,String>(0)?,
+                "cwd":r.get::<_,String>(1)?,"sessionFile":r.get::<_,Option<String>>(2)?,
+                "ticketId":a.ticket_id,"sessionId":a.session_id,"instanceId":a.instance_id,
+                "node":a.node,"delivery":a.delivery,"question":a.question,"version":a.version,"anchor":a.anchor
+            }))).optional()?.ok_or(Failure::Forbidden)
+    }
+    pub fn interactive_turn(&mut self, a: Turn, worker: Option<&str>) -> Result<()> {
+        if self.draining {
+            return Err(Failure::Conflict);
+        }
+        let tx = self.db.transaction()?;
+        let s = SessionRef {
+            ticket_id: a.ticket_id,
+            session_id: a.session_id,
+            instance_id: a.instance_id,
+        };
+        let id = &s.ticket_id;
+        let (state, delivery) = target(&tx, &s, worker)?;
+        if let Some(same) = tx
+            .query_row(
+                "SELECT instance=?4 AND delivery IS ?5 AND question IS ?6 AND version IS ?7
+             FROM conversation_turns WHERE ticket=?1 AND session_id=?2 AND node=?3",
+                params![
+                    id,
+                    s.session_id,
+                    a.node,
+                    s.instance_id,
+                    a.delivery,
+                    a.question,
+                    a.version
+                ],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+        {
+            return if same { Ok(()) } else { Err(Failure::Conflict) };
+        }
+        if delivery != a.delivery {
+            return Err(Failure::Conflict);
+        }
+        if let Some(q) = &a.question {
+            let n=tx.execute("UPDATE questions SET pending=0,outcome='answered',version=version+1
+                WHERE id=?1 AND ticket_id=?2 AND session_id=?3 AND version=?4 AND node=?5
+                AND pending=1 AND kind IN ('discussion','coordination')
+                AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?2 AND session_id=?3 AND pending AND kind IN ('approval','ask'))",
+                params![q,id,s.session_id,a.version,a.anchor])?;
+            if n != 1 {
+                return Err(Failure::Conflict);
+            }
+        } else if state == "parked" || a.anchor.is_some() || a.version.is_some() {
+            return Err(Failure::Conflict);
+        }
+        if state == "parked" {
+            let n=tx.execute("UPDATE session_parks SET status='resumed',resume_run=?1
+              WHERE id=(SELECT park FROM conversation_opens WHERE run=?1) AND ticket_id=?2 AND status='saved' AND question=?3 AND version=?4",
+              params![worker,id,a.question,a.version])?;
+            if n != 1 {
+                return Err(Failure::Conflict);
+            }
+        }
+        if let Some(d) = delivery {
+            // A previous acceptance is immutable, whether a new turn is started or not.
+            tx.execute("UPDATE deliveries SET disposition='revise',decided=unixepoch(),feedback_revision=(SELECT revision FROM tickets WHERE id=?1)
+                         WHERE ticket=?1 AND id=?2 AND disposition IS NULL",params![id,d])?;
+        }
+        tx.execute("INSERT INTO conversation_turns(ticket,session_id,instance,node,delivery,question,version)
+            VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,s.session_id,s.instance_id,a.node,delivery,a.question,a.version])?;
+        if delivery.is_some() || state == "parked" {
+            tx.execute("UPDATE tickets SET state=?2,waiting=NULL,execution='正在执行',revision=revision+1 WHERE id=?1",
+                params![id,if worker.is_some(){"working"}else{"active"}])?;
+            tx.execute("DELETE FROM conversation_opens WHERE run=?1", [worker])?;
+            tx.execute(
+                "UPDATE worker_info SET submitted=0,request=NULL,activity='busy' WHERE run=?1",
+                [worker],
+            )?;
+        } else if a.question.is_some() {
+            tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1", [id])?;
+        }
+        tx.execute(
+            "UPDATE sessions SET waiting=NULL,execution='正在执行' WHERE ticket_id=?1 AND id=?2",
+            params![id, s.session_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}

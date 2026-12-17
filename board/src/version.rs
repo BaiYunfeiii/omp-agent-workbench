@@ -59,13 +59,6 @@ impl Board {
             || self.library.sheet.is_some()
             || self.flow.form.is_some()
             || self.flow.unsent(cx)
-            || self.library.answer_id.is_some()
-                && self
-                    .library
-                    .answer
-                    .read(cx)
-                    .value()
-                    .is_none_or(|s| !s.trim().is_empty())
     }
     pub fn watch_version(&self, window: &mut Window, cx: &Context<Self>) {
         let board = cx.weak_entity();
