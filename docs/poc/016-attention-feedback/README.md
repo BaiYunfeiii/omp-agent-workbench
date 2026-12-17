@@ -8,7 +8,7 @@
 
 ## 统一路由与一单一卡
 
-2026-12-17 · B063 · [v0.1.11 本地构建与实测](../../releases/ticket-routing.md) · [试用新任务归属](one-ticket.html) · [设计决定 D57](../../architecture.md#d57-统一路由与一单一卡) · [正式验收目标](../../verification.md#统一路由验收)
+2026-12-17 · B063 · [v0.1.11 操作与实测](../../releases/ticket-routing.md) · [试用新任务归属](one-ticket.html) · [设计决定 D57](../../architecture.md#d57-统一路由与一单一卡) · [正式验收目标](../../verification.md#统一路由验收)
 
 **已确认**　所有交办入口统一经 Router，同一工单可有多个会话，看板只放一张卡。从「新建任务」提交时，如果文字相似但未指定工单或原会话，Router 只推荐最可能的一张旧卡。你点一次「加入原卡」或「新建工单」就能继续。
 

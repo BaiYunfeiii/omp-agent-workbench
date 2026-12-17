@@ -328,7 +328,7 @@ v0.1.4 至 v0.1.7 的旧配置缺少 `boardWorker` 时仍使用原 `worker`。v0
 
 ### D57 统一路由与一单一卡
 
-**2026-12-17 · B063 · v0.1.11 本地构建 · 数据库 V20。** 看板新建、接管已有会话、原生 OMP 明确交办、续办、同单派生工作和外部来件统一经过 Router。同一工单的会话都放在一张卡里。若从「新建任务」发来的内容与旧卡相似，既没有工单号也没选原会话，Router 只推荐最可能的一张，由本人点一次「加入原卡」或「新建工单」。这取代 [B095](poc/016-attention-feedback/workflow-audit.md) 中个人任务绕过 Router 的建议。[试用交互稿](poc/016-attention-feedback/one-ticket.html) · [验收用例](verification.md#统一路由验收)
+**2026-12-17 · B063 · v0.1.11 · 数据库 V20。** 看板新建、接管已有会话、原生 OMP 明确交办、续办、同单派生工作和外部来件统一经过 Router。同一工单的会话都放在一张卡里。若从「新建任务」发来的内容与旧卡相似，既没有工单号也没选原会话，Router 只推荐最可能的一张，由本人点一次「加入原卡」或「新建工单」。这取代 [B095](poc/016-attention-feedback/workflow-audit.md) 中个人任务绕过 Router 的建议。[试用交互稿](poc/016-attention-feedback/one-ticket.html) · [验收用例](verification.md#统一路由验收)
 
 **为什么调整建卡时机。** v0.1.10 的[看板](../gateway/src/store/board.rs#L417)和[新来件](../gateway/src/store.rs#L532)先写工单，[调度器](../gateway/src/store.rs#L1881)随后才启动 Router。当前 [Router 提案](../gateway/src/launch.rs#L104)只有动作和理由，无法指定候选卡。已有的[快照](../gateway/src/store.rs#L1690)和[详情](../board/src/main.rs#L1618)能聚合同一工单的多个会话。真正缺少的是在第二条独立请求建卡之前，先确定它归哪张卡。
 

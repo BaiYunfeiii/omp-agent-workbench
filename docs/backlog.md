@@ -122,7 +122,7 @@
 | B060 | 待定 | 原生分叉与交接已测 | 换会话时按需交接 | [原话证据](releases/increment-2.md#复验)保留本人明确登记的分支和消息节点，未选择的原生 fork 不影响接手者。独立 Worker 可同单接续。进一步试用会话文件清理后的定位行为。结合 B066 |
 | B061 | 待定 | 暂缓 | 一张卡主动发起多项独立委托 | 同一委托已可按需设计并行执行。仅当实际还需一张卡管理多套独立范围、审批或交付时再评估旧 P13 |
 | B062 | MVP 必需 | 本机独立监听器已验 | 接口交给可调教的 OMP Router 自动分发 | [本机联测](releases/increment-1.md#复验)用同一正文对照两种 Harness，验证独立监听器、重复投递、范围、续办和真实 OMP Router 派工。真实平台与非脚本模型试用后续推进。见 N1、N2、N9 |
-| B063 | 待定 | v0.1.11 本机已验 | 统一 Router 与一单一卡 | [D57](architecture.md#d57-统一路由与一单一卡) · [试用交互稿](poc/016-attention-feedback/one-ticket.html)。所有入口经 Router。可信归属沿用原卡，仅内容相似时推荐一张，由本人一次选择加入或新建。多会话分别待答，重投不增卡、不重复启动。[实现与验证范围](releases/ticket-routing.md) · [N9 补充用例](verification.md#统一路由验收) |
+| B063 | 待定 | [v0.1.11](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.11) 本机已验 | 统一 Router 与一单一卡 | [D57](architecture.md#d57-统一路由与一单一卡) · [试用交互稿](poc/016-attention-feedback/one-ticket.html)。所有入口经 Router。可信归属沿用原卡，仅内容相似时推荐一张，由本人一次选择加入或新建。多会话分别待答，重投不增卡、不重复启动。[实现与验证范围](releases/ticket-routing.md) · [N9 补充用例](verification.md#统一路由验收) |
 | B064 | 待定 | 标签编辑已联测 | 编号标签化和 Agent 自动添加 | 看板保存可编辑标签，按完整值筛选，重投不会覆盖本人编辑。并发编辑按独立标签版本处理。继续验证长时间使用和 Agent 按委托添加标签。见 N10 |
 | B065 | 待定 | 方向已选 | 看板用自由标签表达项目 | 新版不要求项目字段。对照跨项目找回和误选，删改标签不改变执行位置或权限。见 N5、N10 |
 

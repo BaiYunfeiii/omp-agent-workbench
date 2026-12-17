@@ -1,6 +1,6 @@
 # 一个工单下管理多个会话
 
-2026-12-17 · v0.1.11 本地构建 · Windows x64 · 数据库 V20 · B063
+2026-12-17 · v0.1.11 · Windows x64 · 数据库 V20 · B063
 
 **升级前先备份数据库和启动配置。** 完全退出托盘和独立启动的 Gateway，按[随包指南](board-tasks.md#从这里开始)换包。v0.1.10 及更早版本不能打开 V20。请保留自己的 OMP 原始会话文件，并让启动配置使用本包的 `app/omp/workbench.ts`。
 
@@ -36,4 +36,4 @@
 - [接口测试](../../tests/ticket_routing_e2e.py)覆盖单候选、跨目录隔离、并发确认、重启找回、旧选择失效、已验收再继续、排队撤回、外部同号隔离、引用与权限、V19 升级及旧回执。
 - [真实 GPUI 窗口](../../tests/ticket_routing_window.py)在隔离桌面按中文提交，关闭再打开推荐，分别点击加入、新建和原卡另开。核对实际卡片与会话数量。
 - [真实 OMP 19.2.1](../../tests/omp-integrated.mjs)配合回环模拟模型，用 `--board-delivery --ticket-routing` 验证首轮验收、同卡第二个会话、从列表接回首个会话和投递去重。另从实际终端复验答复、完成、查看、重开。测试未使用个人项目或线上模型。
-- [临时安装演练](../../tests/update_window_smoke.py)用 `WORKBENCH_TEST_V19` 指定 v0.1.10 Gateway，检查 `schema`、`success` 和 `draft`。旧库备份仍为 V19，新库为 V20。未升级日常安装，也未发布到 GitHub。
+- [临时安装演练](../../tests/update_window_smoke.py)用 `WORKBENCH_TEST_V19` 指定 v0.1.10 Gateway，检查 `schema`、`success` 和 `draft`。旧库备份仍为 V19，新库为 V20。演练仅使用临时安装和测试数据。
