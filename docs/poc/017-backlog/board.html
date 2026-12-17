@@ -59,9 +59,23 @@ main{padding:20px 0 12px}.bar{flex-wrap:wrap;margin-bottom:14px;gap:10px}
 .foot .quiet{padding-left:0}
 .foot button.dropback{font-size:13px;color:#4e6675}
 .tag{background:#edf4f2;color:#0d695d;font-size:12px;padding:2px 7px;border-radius:5px;font-weight:550}
-.block{background:#fff1de;color:#965311}.card.hold{border-color:#e6d7c3}
-.card.hold .note{color:#8b541e}.card .reason{font-size:13px;padding:0;justify-content:flex-start;min-height:21px;background:transparent;white-space:normal;text-align:left;border:0;color:#8b541e;overflow-wrap:anywhere}
-.card .reason:hover{text-decoration:underline;text-underline-offset:3px}
+.tag.attention{color:#955314;background:#fff0d9}.card.attentionCard{border-color:#e7ceb3}
+.card.attentionCard .busy{color:#8d4d0e}
+.tag.manual{background:#edf0f4;color:#55616e}.tag.auto{background:#eaf2fe;color:#385e94}
+.slots.over{color:#a35916;font-weight:600}.dotbar i.extra{background:#db8d39}
+.sheet .questionTitle{font-size:15px;font-weight:500;margin:12px 0 4px;overflow-wrap:anywhere}
+.sheet .choice{display:flex;gap:12px;align-items:center;justify-content:flex-start;width:100%;padding:13px 14px;margin-top:10px;white-space:normal;text-align:left}
+.sheet .choice>span{flex:1}.sheet .choice>svg{color:var(--green);width:19px;height:19px}
+.sheet .choice b{font-size:15px}.sheet .choice small{font-size:13px;display:block;color:var(--sub);margin-top:3px}
+.sheet .choice:hover,.sheet .choice:focus-visible{border-color:#77beaf;background:#f0faf7}
+.sheet .forecast{display:flex;align-items:center;gap:10px;justify-content:space-around;margin:12px 0;padding:16px 10px;background:#f4f7f9;border-radius:10px}
+.forecast>div{display:flex;flex-direction:column;text-align:center;color:var(--sub);font-size:13px}
+.forecast strong{font:600 24px/1.5 "Segoe UI",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+.forecast>div:last-child strong{color:#98550c}.forecast .ico{width:20px;height:20px;color:#6a7f8c}
+.sheet .callout{color:#8b5310;padding:8px 12px;border-radius:7px;background:#fff3de;margin-top:14px}
+.threadRow{display:flex;justify-content:space-between;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:14px 0}
+.threadRow small{margin-left:9px;color:var(--sub)}.threadRow p{font-size:13px;overflow-wrap:anywhere;margin:4px 0 0;color:#48616e}
+.threadRow>div{min-width:0}
 #next{max-width:min(430px,53vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 button.release{color:var(--green);border-color:#afcdc6}
@@ -87,7 +101,6 @@ dialog::backdrop{background:#162f3b55}
 .sheet .story textarea{background:#1e3943;color:white;border-color:#437078;margin-top:12px;font-size:14px}
 .sheet .story textarea::placeholder{color:#b2c9ce}.story button{background:#99e3d0;color:#133b36;border:none;margin-left:auto}
 .story .hint{margin-top:9px;font-size:12px;color:#c3d9dc;align-items:center}
-.switch{flex-wrap:wrap;margin:14px 0 0}.switch button.selected{color:var(--green);border-color:#82bdb1;background:#e9f7f2}
 details{margin-top:12px}summary{color:#4c6470;cursor:pointer;font-size:13px}
 ol{padding:4px 5px 0 18px;color:var(--sub);font-size:13px}li{margin:5px 0;overflow-wrap:anywhere}
 .dragMode{cursor:grabbing!important;user-select:none}
@@ -133,10 +146,9 @@ ol{padding:4px 5px 0 18px;color:var(--sub);font-size:13px}li{margin:5px 0;overfl
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const mobile = matchMedia("(max-width:640px)");
 const lanes = ["Backlog","进行中","待我处理","已结束"];
 const slots = 2;
-const key = "omp-017-board-r1";
+const key = "omp-017-board-r2";
 const projects=["商城","财务","工作台","文档"];
 const icons={
   queue:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1"/>',
@@ -144,7 +156,8 @@ const icons={
   ask:'<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2zM12 8v3M12 14h.1"/>',
   done:'<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
   chat:'<path d="M8 17H5l-2 3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3ZM8 9h8m-8 4h5"/>',
-  hold:'<circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/>',
+  later:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',
   resume:'<path d="M3 11a9 9 0 1 1 3 8M3 5v6h6"/>',
   back:'<path d="M20 12H4m6-6-6 6 6 6"/>',
   play:'<path d="m7 5 11 7-11 7z"/>',
@@ -168,15 +181,20 @@ function btn(label,fn,cls="",glyph=""){
   node.onclick=fn;return node;
 }
 function thread(name,msg,waiting=false) {
-  return {name, waiting, messages:msg?[["Agent",msg]]:[], draft:""};
+  return {name, waiting, messages:msg?[["Agent",msg]]:[], draft:"",live:false,drain:false,extra:false};
 }
-function ticket(id,p,title,phase,note,sessions=[],block=false,reason=""){
-  return {id,p,title,phase,note,sessions,block,reason,live:phase==="run",round:1,
-    log:[phase==="done"?"你已完成本轮。":"已加入看板。"],drain:false};
+function ticket(id,p,title,phase,note,sessions=[],auto=true){
+  if(phase==="run")sessions[0].live=true;
+  return {id,p,title,phase,note,sessions,auto,deferred:false,round:1,
+    log:[phase==="done"?"你已完成本轮。":"已加入看板。"]};
 }
 function seed(){
-  return {next:490,order:[483,484,485],items:[
-    ticket(483,1,"核对上月结算差额","queue","核对结算记录和银行回单。",[],true,"等财务发来对账单"),
+  const later=ticket(481,3,"确认周报统计范围","need","周报要包含周末的数据吗？",[thread("周报","周报要包含周末的数据吗？",true)]);
+  later.deferred=true;
+  later.log.unshift("你把问题放回了 Backlog，等待回复。");
+  return {next:490,order:[481,484,483,485],items:[
+    later,
+    ticket(483,1,"核对上月结算差额","queue","等财务发来对账单。",[],false),
     ticket(484,0,"补测优惠券叠加规则","queue","覆盖满减券和折扣券同时使用的场景。"),
     ticket(485,3,"更新退货流程图","queue","补上门店退货流程和异常分支。"),
     ticket(486,2,"修复筛选条件丢失","run","正在复现切换项目后筛选项被清空的问题。",[thread("筛选器","已找到触发条件，正在检查切换逻辑。")]),
@@ -186,18 +204,21 @@ function seed(){
     ticket(489,2,"简化任务详情按钮","done","已移除两个不常用的操作。",[thread("任务详情","已移除旧入口，保留原会话记录。")])
   ]};
 }
-let state=seed(), activeTab=0;
+let state=seed(),activeTab=0,viewer=null;
 try{const old=JSON.parse(sessionStorage.getItem(key));if(old?.items && old?.order)state=old;}catch{}
 const find=id=>state.items.find(t=>t.id===Number(id));
 const questions=t=>t.sessions.filter(s=>s.waiting).length;
-const lane=t=>t.phase==="done"?3:t.block||t.phase==="queue"?0:t.phase==="run"?1:2;
+const needsMe=t=>t.phase==="need" || questions(t)>0;
+const lane=t=>t.phase==="done"?3:t.deferred?0:needsMe(t)?2:t.phase==="queue"?0:1;
 const queue=()=>state.order.map(find).filter(t=>t && lane(t)===0);
-const next=()=>queue().find(t=>!t.block && !t.live && t.phase==="queue");
-const live=()=>state.items.filter(t=>t.live);
+const draining=t=>t.sessions.filter(s=>s.drain).length;
+const live=()=>state.items.flatMap(t=>t.sessions.filter(s=>s.live).map(s=>({t,s})));
+const occupied=()=>live().length+(viewer?.reserved?1:0);
+const next=()=>queue().find(t=>t.auto && !needsMe(t) && !t.sessions.some(s=>s.live) && t.phase==="queue");
 function persist(){try{sessionStorage.setItem(key,JSON.stringify(state));}catch{}}
 function record(t,msg){t.log.unshift(msg);t.log.length=Math.min(30,t.log.length)}
 function setStatus(msg){
-  $("status").textContent=msg||"拖动左侧手柄排序。把卡放回 Backlog，后续工作会先搁置。";
+  $("status").textContent=msg||"拖动左侧手柄排序。标有「待我处理」的卡会等你回复。";
   $("status").classList.toggle("fresh",!!msg);
 }
 function place(t,index){
@@ -206,10 +227,15 @@ function place(t,index){
 }
 function dispatch(){
   const names=[];
-  while(live().length<slots && next()){
+  while(occupied()<slots && next()){
     const t=next();
-    t.phase="run";t.live=true;t.drain=false;
-    if (!t.sessions.length)t.sessions.push(thread("主会话","已收到要求，开始处理。"));
+    t.phase="run";
+    if(!t.sessions.length)t.sessions.push(thread("主会话","已收到要求，开始处理。"));
+    const s=t.sessions[t.nextSession??0];
+    s.live=true;s.drain=false;s.extra=false;
+    if(t.queuedText){s.messages.push(["你",t.queuedText]);t.queuedText="";}
+    if(t.resumeNote)t.note=t.resumeNote;
+    t.resumeNote="";
     record(t,"按 Backlog 顺序启动。");names.push(t.title);
   }
   state.order=queue().map(t=>t.id);
@@ -222,71 +248,93 @@ function sync(msg,t){
 }
 function reorder(t,index){
   place(t,index);
-  sync("已调整顺序。"+(t.block?"这张卡仍被阻塞。":"不会打断正在执行的任务。"),t);
+  sync("只调整了排队顺序。"+(needsMe(t)?"这张卡仍在等你处理。":!t.auto?"这张卡仍不会自动执行。":""),t);
 }
-function hold(t,index){
-  if(t.phase==="done")return;
-  if(lane(t)===0 && t.block){if(index!=null)reorder(t,index);return}
-  const pos=queue().indexOf(t);
-  t.block=true;t.drain=t.live;
-  place(t,index??(pos>=0?pos:null));
-  record(t,"放回 Backlog，保留会话与未答问题。");
-  sync(t.live?"当前轮正在收尾，确认退出后才释放名额。":"已阻塞，不会自动启动。",t);
-}
-function release(t,front=false){
-  if(t.phase==="done")return;
-  if(t.block && t.reason.trim())record(t,"阻塞原因 · "+t.reason.trim());
-  t.block=false;t.reason="";
-  if(t.drain && t.phase==="run"){
-    t.phase="queue";t.note="按原位置等待继续。";
+function drain(t){for(const s of t.sessions)if(s.live)s.drain=true}
+function putBack(t,index){
+  if(lane(t)===0||t.phase==="done")return;
+  if(needsMe(t)){
+    t.deferred=true;drain(t);place(t,index);
+    record(t,"移入 Backlog，保留待办，等待本人处理。");
+    sync("已放回，等你在原会话回复。",t);return;
   }
-  if(lane(t)===0 && front)place(t,0);
-  record(t,front && lane(t)===0?"你把任务排到了最前面。":"你解除了阻塞。");
-  sync(t.phase==="need"?"恢复原来的待办，尚未代你回答。":t.drain?"本轮仍在收尾，确认退出后再安排。":"已恢复排队。",t);
+  const pos=(index??queue().length)+1;
+  const wrap=dialog("轮到它时，自动执行吗？","放回 Backlog · 第 "+pos+" 位");
+  wrap.append(el("p","questionTitle",t.title),el("p","sub","当前这轮会先收尾，退出后再释放名额。"));
+  function choose(auto){
+    closeSheet();
+    t.auto=auto;t.phase="queue";t.deferred=false;
+    drain(t);place(t,index);
+    t.resumeNote=t.note;t.note="当前轮结束后保留进度。";
+    const msg=auto?"按你放的位置排队，轮到时自动执行。":"暂不执行，等你点「加入排队」。";
+    record(t,msg);sync(msg,t);
+  }
+  for(const [automatic,label,help,glyph] of [
+    [true,"按顺序自动执行","有空位且轮到这张卡时继续。","queue"],
+    [false,"暂不执行","保留位置，等我点「加入排队」。","later"]
+  ]){
+    const b=btn("",()=>choose(automatic),"choice",glyph);
+    const copy=el("span");copy.append(el("b","",label),el("small","",help));b.append(copy,icon("arrow"));
+    b.id=automatic?"return-auto":"return-manual";b.setAttribute("aria-label",label);wrap.append(b);
+  }
+  const bottom=el("div","actions");bottom.append(btn("取消",closeSheet));wrap.append(bottom);
+}
+function setAuto(t,auto,front=false){
+  if(t.phase!=="queue"||needsMe(t)||t.deferred)return;
+  t.auto=auto;
+  if(front)place(t,0);
+  const msg=auto?(front?"已优先排队，等待可用名额。":"已按原位置排队。"):"已保留位置，暂不自动执行。";
+  record(t,msg);sync(msg,t);
 }
 function complete(t){
   if(t.phase==="done")return;
-  t.phase="done";t.block=false;t.reason="";t.drain=t.live;
-  t.finishedAt=Date.now();
-  for(const s of t.sessions){s.waiting=false;}
+  t.phase="done";t.deferred=false;t.auto=false;drain(t);
+  t.finishedAt=Date.now();t.resumeNote="";t.queuedText="";
+  for(const s of t.sessions)s.waiting=false;
   record(t,"你完成了第 "+t.round+" 轮，后续不再启动。");
-  sync(t.live?"已完成。当前进程仍在收尾，退出后释放名额。":"已完成。以后可以从这张卡继续。",t);
+  sync(draining(t)?"已完成。当前进程仍在收尾，退出后释放名额。":"已完成。以后可以从这张卡继续。",t);
 }
-// A click here stands in for an asynchronous report from OMP.
+// On a late exit, only release this process. Never undo an owner's decision.
 function progress(){
-  const t=live().find(t=>t.drain)||live()[0];
-  if(!t)return;
-  t.live=false;
-  const closing=t.drain;t.drain=false;
-  if(t.phase==="run" && t.block){
-    t.phase="queue";t.note="已保存进度，可从原会话接着做。";
-  }else if(t.phase==="run"){
-    t.phase="need";
-    t.note="本轮有新回复，请查看会话。";
-    t.sessions[0].messages.push(["Agent","本轮已处理完，可以查看结果。"]);
+  const all=live(),job=all.find(j=>j.s.drain)||all.find(j=>j.s.extra)||all[0];
+  if(!job)return;
+  const {t,s}=job,closing=s.drain;
+  s.live=false;s.drain=false;s.extra=false;
+  if(closing && t.phase==="queue" && !draining(t) && !t.queuedText)t.note="进度已保留。";
+  if(!closing){
+    s.messages.push(["Agent","本轮已处理完，可以查看结果。"]);
+    if(t.phase==="run" && !t.sessions.some(m=>m.live)){
+      t.phase="need";t.note="本轮有新回复，请查看会话。";
+    }
   }
   record(t,closing?"本轮安全退出，已释放名额。":"收到本轮回复，已释放名额。");
   sync("「"+t.title+"」释放了一个名额。");
 }
-function restoreOrSend(t,s,body){
-  if(!body.trim())return;
+function sendToSession(t,s,body){
+  if(!body.trim() || viewer?.t!==t || viewer.s!==s)return;
   const prior=queue().indexOf(t);
-  const onRun=t.phase==="run" && t.live && !t.drain;
+  const later=viewer.afterDrain;
   if(t.phase==="done"){
-    t.round++; record(t,"你在原卡开启了第 "+t.round+" 轮。");
+    t.round++;record(t,"你在原卡开启了第 "+t.round+" 轮。");
   }
-  t.block=false;t.reason="";s.waiting=false;s.draft="";
-  s.messages.push(["你",body.trim()]);
+  if(!t.sessions.includes(s)){t.sessions.push(s);t.newDraft="";}
+  t.nextSession=t.sessions.indexOf(s);
+  t.auto=true;s.waiting=false;s.draft="";t.queuedText="";
+  if(!later){
+    if(viewer.reserved){s.live=true;s.extra=viewer.extra;}
+    s.messages.push(["你",body.trim()]);
+  }else{
+    t.queuedText=body.trim();
+  }
+  closeSheet();
   if(questions(t)){
     t.phase="need";t.note=t.sessions.find(m=>m.waiting).messages.at(-1)[1];
-  } else if(onRun){
-    t.drain=false;t.note="已收到你的新要求，当前会话继续。";
-  } else {
-    t.phase="queue";t.note=body.trim();place(t,prior<0?null:prior);
+  }else{
+    t.deferred=false;t.phase=later?"queue":"run";t.note=body.trim();t.resumeNote="";
+    if(later)place(t,prior<0?null:prior);
   }
-  record(t,"你向「"+s.name+"」发送了新消息。");
-  $("sheet").close();
-  sync(onRun?"已发给当前会话。":questions(t)?"已回复，还有 "+questions(t)+" 项等你处理。":"新消息已收下。"+(live().length>=slots?"等名额空出后继续。":""),t);
+  record(t,later?"已为收尾后的下一轮保留要求。":"你向「"+s.name+"」发送了新消息。");
+  sync(questions(t)?"已回复，还有 "+questions(t)+" 项等你处理。":later?"等原进程收尾后按顺序继续。":"原会话已收到消息，继续处理。",t);
 }
 function moveOne(t,delta){
   const pos=queue().indexOf(t),dest=Math.min(queue().length-1,Math.max(0,pos+delta));
@@ -297,12 +345,12 @@ function addTask(){
   const wrap=dialog("新建任务","模拟交办");
   const label=el("label","space","任务内容");label.htmlFor="title";
   const text=el("textarea");text.id="title";text.maxLength=200;text.placeholder="想让 Agent 做什么？";
-  const first=el("input");first.type="checkbox";first.id="blocked";
-  const box=el("label","space"," 先标为已阻塞");box.prepend(first);
+  const first=el("input");first.type="checkbox";first.id="auto";first.checked=true;
+  const box=el("label","space"," 轮到时自动执行");box.prepend(first);
   const submit=btn("加入 Backlog",()=>{
     const body=text.value.trim();if(!body)return;
     const t=ticket(state.next++,2,body,"queue","新任务",[],first.checked);
-    state.items.push(t);place(t);$("sheet").close();sync("已加入 Backlog。",t);
+    state.items.push(t);place(t);closeSheet();sync("已加入 Backlog。",t);
   },"primary");
   submit.disabled=true;text.oninput=()=>submit.disabled=!text.value.trim();
   wrap.append(label,text,box);const a=el("div","actions");a.append(submit);wrap.append(a);text.focus();
@@ -312,72 +360,116 @@ function dialog(title,subtitle){
   const head=el("div","line"),copy=el("div");
   const h=el("h2","",title);h.id="dialog-title";
   copy.append(el("span","sub",subtitle),h);
-  const x=btn("",()=>modal.close(),"","x");x.id="x";x.setAttribute("aria-label","关闭");
+  const x=btn("",closeSheet,"","x");x.id="x";x.setAttribute("aria-label","关闭");
   head.append(copy,x);wrap.append(head);modal.replaceChildren(wrap);
   modal.setAttribute("aria-labelledby","dialog-title");
   if(!modal.open)modal.showModal();
+  else x.focus();
+  modal.scrollTop=0;
   return wrap;
 }
-function inspect(t,focus=false,selected=null){
-  const wrap=dialog(t.title,projects[t.p]+" · #"+t.id+"　"+lanes[lane(t)]+"　·　第 "+t.round+" 轮");
-  const current=selected||t.sessions.find(s=>s.waiting)||t.sessions[0];
-  if(t.block){
-    const label=el("label","space","阻塞原因（可选，自动保存）");label.htmlFor="reason";
-    const reason=el("input");reason.id="reason";reason.type="text";reason.maxLength=90;
-    reason.placeholder="例如，等财务发来对账单";reason.value=t.reason;
-    reason.oninput=()=>{t.reason=reason.value;persist();render()};
-    wrap.append(label,reason);
+function closeSheet(){
+  const release=viewer?.reserved;
+  viewer=null;$("sheet").close();
+  if(release){render();setStatus("已关闭查看窗口，卡片位置和处理状态不变。")}
+}
+function renderSlots(){
+  const used=occupied();
+  document.querySelectorAll(".slots").forEach(n=>{
+    const dots=el("div","dotbar");
+    for(let i=0;i<Math.max(used,slots);i++)dots.append(el("i",i>=slots?"extra":i<used?"on":""));
+    n.classList.toggle("over",used>slots);
+    n.replaceChildren(dots,el("span","","执行名额 "+used+" / "+slots));
+  });
+}
+function promptLimit(t,s,used){
+  const wrap=dialog("执行名额已满","打开会话 · "+s.name);
+  wrap.append(el("p","questionTitle",t.title));
+  const numbers=el("div","forecast");
+  function usage(title,n){
+    const cell=el("div");
+    cell.append(el("span","",title),el("strong","",n+" / "+slots));
+    return cell;
   }
-  if(t.drain)wrap.append(el("p","space","本轮正在收尾，仍占用 1 个名额。"));
-  if(current || t.phase==="done"){
-    const s=current||thread("新会话","");
-  if(!current)s.draft=t.newDraft||"";
-    if(t.sessions.length>1){
-      const choices=el("div","row switch");
-      t.sessions.forEach(item=>{
-        const b=btn(item.name+(item.waiting?" · 待答":""),()=>inspect(t,true,item),s===item?"selected":"");
-        b.setAttribute("aria-pressed",String(s===item));choices.append(b);
-      });wrap.append(choices);
+  numbers.append(usage("当前占用",used),icon("arrow"),usage("打开后",used+1));
+  wrap.append(numbers,el("p","sub","仅本次临时超限。自动派工仍按 "+slots+" 个名额执行。"));
+  const actions=el("div","actions");
+  const cancel=btn("取消",closeSheet);
+  const proceed=btn("仍然打开",()=>openSession(t,s,used),"primary");proceed.id="override";
+  actions.append(cancel,proceed);wrap.append(actions);cancel.focus();
+}
+function openSession(t,s,approvedAt=null){
+  if(viewer)return;
+  s=s||t.sessions.find(r=>r.waiting)||t.sessions[t.nextSession??0]||thread("新会话","");
+  if(!t.sessions.includes(s))s.draft=t.newDraft||"";
+  if(t.phase!=="done" && (s.drain||t.queuedText)){
+    const note=dialog("原会话正在收尾",t.title);
+    note.append(el("p","space","等这个会话退出后再打开。原卡会保留你的进度。"));
+    return;
+  }
+  const afterDrain=t.phase==="done" && !!draining(t);
+  const reserved=!s.live && !afterDrain,used=occupied();
+  if(reserved && used>=slots && used!==approvedAt){
+    promptLimit(t,s,used);return;
+  }
+  viewer={t,s,reserved,extra:reserved && used>=slots,afterDrain};
+  renderSlots();
+  const wrap=dialog(t.title,projects[t.p]+" · #"+t.id+"　"+(afterDrain?"原会话收尾中":s.live?"已接回原会话":s.name));
+  const chat=el("div","story");
+  const top=el("div","line");top.append(el("span","","›_ OMP · "+s.name),
+    el("span","",(afterDrain?"模拟下一轮要求":viewer.extra?"本次临时超限":"模拟终端")+" · "+occupied()+"/"+slots));chat.append(top);
+  const log=el("div","thread");
+  if(!t.sessions.includes(s))log.append(el("p","space","这张卡没有可接回的会话，提交新要求后在原卡继续。"));
+  s.messages.forEach(([who,content])=>{
+    const line=el("div","msg");line.append(el("b","",who),el("p","",content));log.append(line);
+  });
+  const input=el("textarea");input.id="entry";input.rows=2;input.value=s.draft;
+  input.placeholder=t.phase==="done"?"接下来想做什么？":"直接回复 Agent…";
+  input.setAttribute("aria-label","发给 "+s.name);
+  const send=btn(afterDrain?"排队":"发送",()=>sendToSession(t,s,input.value));
+  send.id="send";send.disabled=!input.value.trim();
+  input.oninput=()=>{s.draft=input.value;if(!t.sessions.includes(s))t.newDraft=s.draft;send.disabled=!s.draft.trim();persist()};
+  input.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing&&!e.shiftKey){e.preventDefault();send.click()}};
+  const hint=el("div","line hint");
+  const tip=afterDrain?"先保留新要求，等本轮退出后再排队。":
+    t.phase==="done"?"发送新要求后才会继续。":
+    t.deferred?"只查看不会移卡，回复后继续处理。":"Enter 发送，Shift + Enter 换行";
+  hint.append(el("span","",tip),send);chat.append(log,input,hint);wrap.append(chat);
+  log.scrollTop=log.scrollHeight;input.focus();
+}
+function inspect(t){
+  const wrap=dialog(t.title,projects[t.p]+" · #"+t.id+"　"+lanes[lane(t)]+"　·　第 "+t.round+" 轮");
+  if(draining(t))wrap.append(el("p","space","本轮正在收尾，仍占用名额。"));
+  if(t.deferred)wrap.append(el("p","callout","待我处理 · 不会自动执行"));
+  if(t.sessions.length){
+    const ordered=t.sessions.slice().sort((a,b)=>Number(b.waiting)-Number(a.waiting));
+    for(const s of ordered){
+      const row=el("div","threadRow"),copy=el("div","");
+      copy.append(el("b","",s.name),el("small","",s.waiting?"等你回复":s.drain?"收尾中":s.live?"执行中":"会话记录"));
+      const last=s.messages.at(-1);
+      if(last)copy.append(el("p","",last[1]));
+      const button=btn(t.phase==="done"?"继续":"打开会话",()=>openSession(t,s),s.waiting?"primary":"");
+      button.disabled=s.drain&&t.phase!=="done"||!!t.queuedText;
+      row.append(copy,button);wrap.append(row);
     }
-    const chat=el("div","story");
-    const top=el("div","line");top.append(el("span","","›_ OMP · "+s.name),el("span","","模拟终端"));chat.append(top);
-    const log=el("div","thread");
-    if(!current)log.append(el("p","space","这张卡还没有会话，发出新要求后会在原卡新开一个。"));
-    s.messages.forEach(([who,content])=>{
-      const line=el("div","msg");line.append(el("b","",who),el("p","",content));log.append(line);
-    });
-    const input=el("textarea");input.id="entry";input.rows=2;input.value=s.draft;input.placeholder=t.phase==="done"?"接下来想做什么？":"直接回复 Agent…";
-    input.setAttribute("aria-label","发给 "+s.name);
-    const send=btn("发送",()=>{
-      if(!input.value.trim())return;
-      if(!current){t.sessions.push(s);t.newDraft="";}
-      restoreOrSend(t,s,input.value);
-    });
-    send.id="send";send.disabled=!input.value.trim();
-    input.oninput=()=>{s.draft=input.value;if(!current)t.newDraft=s.draft;send.disabled=!s.draft.trim();persist()};
-    input.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing&&!e.shiftKey){e.preventDefault();send.click()}};
-    const hint=el("div","line hint");
-    const tip=t.phase==="done"?"发出新要求才会继续，旧任务不会重跑。":
-      t.block?"发送会解除阻塞，并交给当前会话。":"Enter 发送，Shift + Enter 换行";
-    hint.append(el("span","",tip),send);chat.append(log,input,hint);wrap.append(chat);
-    log.scrollTop=log.scrollHeight;
-    if(focus)input.focus();
-  }else if(!t.block)wrap.append(el("p","space",t.note));
+  }else if(t.phase==="done"){
+    wrap.append(btn("在原卡继续",()=>openSession(t),"primary space"));
+  }else wrap.append(el("p","space",t.note));
   const history=el("details");history.append(el("summary","","任务记录"));
   const list=el("ol");t.log.forEach(item=>list.append(el("li","",item)));history.append(list);wrap.append(history);
   if(t.phase==="done")return;
   const actions=el("div","actions");
-  function go(fn){return ()=>{$("sheet").close();fn()}}
+  function go(fn){return ()=>{closeSheet();fn()}}
   if(lane(t)===0){
     const move=el("div","row");move.style.marginRight="auto";
     const prev=btn("上移",go(()=>moveOne(t,-1))),down=btn("下移",go(()=>moveOne(t,1)));
     prev.disabled=queue()[0]===t;down.disabled=queue().at(-1)===t;move.append(prev,down);actions.append(move);
-    actions.append(btn(t.block?"解除阻塞":"标为阻塞",go(()=>t.block?release(t):hold(t))));
-  } else actions.append(btn("放回 Backlog",go(()=>hold(t)),"quiet","back"));
+    if(!needsMe(t))actions.append(btn(t.auto?"改为手动":"加入排队",go(()=>setAuto(t,!t.auto))));
+  }else actions.append(btn("放回 Backlog",go(()=>putBack(t)),"quiet","back"));
   actions.append(btn("完成",go(()=>complete(t)),"primary"));wrap.append(actions);
 }
 function makeCard(t){
-  const card=el("article","card"+(t.block?" hold":""));
+  const card=el("article","card"+(t.deferred?" attentionCard":""));
   card.dataset.id=t.id;
   const meta=el("div","meta"),left=el("div","row");
   if(t.phase!=="done"){
@@ -393,40 +485,44 @@ function makeCard(t){
   }
   left.append(el("span","project p"+t.p,projects[t.p]),el("span","code","#"+t.id));
   meta.append(left);
-  if(t.block)meta.append(el("span","tag block","已阻塞"));
+  if(t.deferred)meta.append(el("span","tag attention","待我处理"));
+  else if(t.phase==="queue"&&!t.auto)meta.append(el("span","tag manual","暂不执行"));
   else if(t===next())meta.append(el("span","tag","下一项"));
+  else if(t.phase==="queue")meta.append(el("span","tag auto","自动排队"));
   else if(t.sessions.length){
     const count=el("span","session-count");count.append(icon("chat"),el("span","",t.sessions.length+" 个会话"));meta.append(count);
   }
   const subject=btn(t.title,()=>inspect(t),"subject");
   card.append(meta,subject);
-  if(t.block){
-    const edit=btn(t.reason.trim()||"＋ 添加阻塞原因",()=>{inspect(t);$("reason").focus()},"reason");
-    edit.title="编辑阻塞原因";card.append(edit);
-  } else if(t.phase!=="done" || !t.finishedAt){
-    card.append(el("p","note",t.note));
-  }
-  let status="";
-  if(t.drain)status="收尾中 · 占 1 个名额";
-  else if(t.block && t.phase==="need")status=questions(t)?"保留 "+questions(t)+" 个待答":"保留最近回复";
-  else if(t.phase==="run")status="正在执行";
-  else if(t.phase==="need"&&questions(t)>1)status=questions(t)+" 个问题待答";
-  if(status){
-    const activity=el("div","busy");activity.append(el("i","pip"),el("span","",status));card.append(activity);
+  if(t.phase!=="done" || !t.finishedAt)card.append(el("p","note",t.note));
+  const count=questions(t),running=t.sessions.filter(s=>s.live && !s.drain).length;
+  const info=[];
+  if(draining(t))info.push("收尾中 · 占 "+draining(t)+" 个名额");
+  if(t.phase==="need" && count>1)info.push(count+" 个问题待答");
+  else if(t.phase==="need" && running)info.push("还剩 "+count+" 个待答");
+  else if(t.deferred)info.push("不会自动执行");
+  if(running)info.push(needsMe(t)?running+" 个会话在处理回复":running>1?running+" 个会话执行中":"正在执行");
+  if(info.length){
+    const activity=el("div","busy");activity.append(el("i","pip"),el("span","",info.join(" · ")));card.append(activity);
   }
   const foot=el("div","foot"),actions=el("div","row");
   if(t.phase==="done"){
     const stamp=t.finishedAt?new Date(t.finishedAt).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false})+" 完成":"第 "+t.round+" 轮";
-    foot.append(el("small","code",stamp),btn("继续",()=>inspect(t,true),"release","resume"));
+    foot.append(el("small","code",stamp),btn("继续",()=>openSession(t),"release","resume"));
   }else{
-    if(lane(t)===0){
-      foot.append(t.block?btn("解除阻塞",()=>release(t),"release"):btn("标为阻塞",()=>hold(t),"quiet","hold"));
+    if(t.phase==="queue"){
+      foot.append(t.auto?btn("改为手动",()=>setAuto(t,false),"quiet","later"):
+        btn("加入排队",()=>setAuto(t,true),"release","queue"));
     }else{
-      const back=btn("放回",()=>hold(t),"quiet dropback","back");
-      back.title="放回 Backlog 并标为已阻塞";foot.append(back);
-      actions.append(btn(questions(t)>1?"查看问题":"打开会话",()=>inspect(t,true),questions(t)?"primary":""));
+      if(!t.deferred){
+        const back=btn("放回",()=>putBack(t),"quiet dropback","back");
+        back.title="放回 Backlog";foot.append(back);
+      }
+      const open=count>1?btn("查看问题",()=>inspect(t),"primary"):
+        btn("打开会话",()=>openSession(t),count||t.deferred?"primary":"");
+      if(t.deferred)foot.append(open);else actions.append(open);
     }
-    actions.append(btn("完成",()=>complete(t),t.phase==="need"&&!questions(t)&&!t.block?"primary":""));
+    actions.append(btn("完成",()=>complete(t),t.phase==="need"&&!count&&!t.deferred?"primary":""));
     foot.append(actions);
   }
   card.append(foot);return card;
@@ -435,18 +531,13 @@ function render(){
   const board=$("board"),tabs=document.querySelector("mobile-tabs");
   board.replaceChildren();tabs.replaceChildren();
   const running=live(),up=next();
-  const waiting=queue().filter(t=>t.block).length;
   $("total").textContent=state.items.length+" 张卡";
-  $("next").textContent=up?"下一项 · "+up.title:waiting?"已跳过阻塞项":"暂无排队任务";
+  $("next").textContent=up?"下一项 · "+up.title:queue().length?"暂无可自动执行的任务":"暂无排队任务";
   $("next").title=$("next").textContent;
   $("pulse").disabled=!running.length;
-  $("pulse").textContent=running.some(t=>t.drain)?"模拟收尾完成":"模拟一轮结束";
+  $("pulse").textContent=running.some(j=>j.s.drain)?"模拟收尾完成":"模拟一轮结束";
   $("pulse").prepend(icon("play"));
-  document.querySelectorAll(".slots").forEach(n=>{
-    const dots=el("div","dotbar");
-    for(let i=0;i<slots;i++)dots.append(el("i",i<running.length?"on":""));
-    n.replaceChildren(dots,el("span","","执行名额 "+running.length+" / "+slots));
-  });
+  renderSlots();
   lanes.forEach((name,col)=>{
     const list=col===0?queue():state.items.filter(t=>lane(t)===col);
     const box=el("section","lane l"+col+(activeTab===col?" chosen":""));
@@ -476,9 +567,9 @@ function track(x,y){
   ghost.style.left=(rect.left+x-drag.x)+"px";ghost.style.top=(rect.top+y-drag.y)+"px";
   const dest=document.elementFromPoint(x,y)?.closest(".lane");
   const col=dest?Number(dest.dataset.lane):-1;
-  const valid=col===0||(col===1&&lane(drag.t)===0);
+  const valid=col===0||(col===1&&lane(drag.t)===0&&!needsMe(drag.t));
   document.querySelectorAll(".lane").forEach(n=>n.classList.toggle("target",valid&&n===dest));
-  drag.col=valid?col:-1;
+  drag.col=valid?col:col===1 && drag.t.deferred?-2:-1;
   const mark=$("marker");mark.hidden=col!==0;
   if(col!==0)return;
   const rows=[...dest.querySelectorAll(".card")].filter(n=>n!==card);
@@ -518,14 +609,16 @@ function endDrag(cancel=false){
   document.body.classList.remove("dragMode");$("marker").hidden=true;
   document.querySelectorAll(".target").forEach(n=>n.classList.remove("target"));
   if(cancel)return;
-  if(col===0){if(lane(t)===0)reorder(t,index);else hold(t,index);}
-  else if(col===1)release(t,true);
+  if(col===0){if(lane(t)===0)reorder(t,index);else putBack(t,index);}
+  else if(col===1)setAuto(t,true,true);
+  else if(col===-2)setStatus("这张卡还在等你处理，请打开原会话回复。");
   else setStatus("拖到 Backlog 可以暂放任务。结束工作请点「完成」。");
 }
 addEventListener("pointerup",e=>{if(drag?.id===e.pointerId)endDrag()});
 addEventListener("pointercancel",()=>endDrag(true));addEventListener("blur",()=>endDrag(true));
 addEventListener("keydown",e=>{if(e.key==="Escape"&&drag)endDrag(true)});
-$("sheet").addEventListener("click",e=>{if(e.target===$("sheet"))$("sheet").close()});
+$("sheet").addEventListener("click",e=>{if(e.target===$("sheet"))closeSheet()});
+$("sheet").addEventListener("cancel",e=>{e.preventDefault();closeSheet()});
 $("add").onclick=addTask;$("pulse").onclick=progress;
 $("reset").onclick=()=>{state=seed();activeTab=0;sync("示例已重置。")};
 render();setStatus();
