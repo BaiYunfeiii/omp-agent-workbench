@@ -98,6 +98,17 @@ class DeploymentE2E(VerificationE2E):
         self.assertEqual(len(self.snapshot()), 1)
         self.assertEqual(len(self.observations("verifier")), 1)
 
+    def test_finish_retires_outstanding_verification_and_late_ci(self):
+        ticket = self.wait_for_deployment("finish")
+        self.ok(request(self.url,"/v2/board/queue",self.control,dict(
+            action="finish",ticketId=ticket,revision=self.ticket(ticket)["revision"])))
+        self.assertEqual(self.ticket(ticket)["verification"]["assessment"],
+                         {"status":"incomplete","reason":"ownerFinished"})
+        observed = self.observe(self.event(ticket, "wallet-ci-after-finish"))
+        self.assertEqual(observed.body["state"], "observed")
+        self.assertTrue(self.ticket(ticket)["queue"]["finished"])
+        self.assertFalse(self.observations("verifier"))
+
     def test_stop_records_deployment_fact_without_starting_verification(self):
         ticket = self.wait_for_deployment("stop")
         self.ok(request(self.url, f"/v2/tickets/{ticket}/stop", self.control, {}))

@@ -1,0 +1,380 @@
+use super::*;
+use serde_json::json;
+
+#[derive(Clone)]
+pub(super) struct CardDrag {
+    id: String,
+    revision: u64,
+    order: i64,
+    lane: usize,
+    pos: i64,
+    title: String,
+}
+
+impl Render for CardDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        text(self.title.clone(), 14., INK)
+            .truncate()
+            .w(px(248.))
+            .p(px(10.))
+            .bg(rgb(0xffffff))
+            .rounded(px(8.))
+            .shadow_md()
+            .border_1()
+            .border_color(rgb(TEAL))
+    }
+}
+impl CardDrag {
+    pub(super) fn after(&self, pos: i64) -> bool {
+        self.lane == 3 && pos > self.pos
+    }
+    fn change(
+        &self,
+        op: &'static str,
+        anchor: Option<&str>,
+        after: bool,
+        message: Option<&str>,
+    ) -> Action {
+        Action::Queue {
+            ticket: self.id.clone(),
+            revision: self.revision,
+            op,
+            body: json!({
+                "ticketId":self.id,"revision":self.revision,"orderRevision":self.order,"action":op,
+                "anchor":anchor,"after":after,"text":message
+            }),
+        }
+    }
+}
+
+pub(super) enum Prompt {
+    Return(CardDrag, Option<String>),
+    Capacity(Action, u64, u64),
+    Continue(CardDrag, String),
+}
+
+impl Board {
+    fn drag_info(&self, t: &Ticket) -> CardDrag {
+        CardDrag {
+            id: t.id.clone(),
+            revision: t.revision,
+            order: self.snapshot.as_ref().map_or(0, |s| s.order_revision),
+            lane: t.lane(),
+            pos: t.queue.as_ref().map_or(0, |p| p.pos),
+            title: t.title.clone(),
+        }
+    }
+    pub(super) fn handle(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
+        let info = self.drag_info(t);
+        let key = info.clone();
+        div()
+            .id(SharedString::from(format!("drag-{}", t.id)))
+            .cursor_move()
+            .tab_index(0)
+            .text_color(rgb(MUTED))
+            .text_size(px(17.))
+            .px(px(3.))
+            .rounded(px(4.))
+            .hover(|s| s.bg(rgb(0xe8f2f1)))
+            .focus(|s| s.bg(rgb(0xd9ede9)))
+            .child("⠿")
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_drag(info, |info, _, _, cx| cx.new(|_| info.clone()))
+            .on_key_down(cx.listener(move |b, k: &KeyDownEvent, _, cx| {
+                if key.lane == 3 && matches!(k.keystroke.key.as_str(), "up" | "down") {
+                    b.shift(&key, k.keystroke.key == "down", cx);
+                    cx.stop_propagation()
+                }
+            }))
+    }
+    fn shift(&mut self, item: &CardDrag, down: bool, cx: &mut Context<Self>) {
+        let position = |t: &&Ticket| t.queue.as_ref().map_or(0, |q| q.pos);
+        let nearby = self.tickets().iter().filter(|t| {
+            t.lane() == 3
+                && t.matches(&self.tags)
+                && (!self.flow.occupied
+                    || t.card.as_ref().is_some_and(|c| c.running + c.unknown > 0))
+        });
+        let target = if down {
+            nearby
+                .filter(|t| position(t) > item.pos)
+                .min_by_key(position)
+        } else {
+            nearby
+                .filter(|t| position(t) < item.pos)
+                .max_by_key(position)
+        };
+        if let Some(t) = target {
+            self.immediate(item.change("move", Some(&t.id), down, None), cx)
+        }
+    }
+    pub(super) fn drop_on(
+        &mut self,
+        item: &CardDrag,
+        anchor: Option<(&str, i64)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.queue_dialog.is_some()
+            || self.pending.is_some()
+            || anchor.is_some_and(|a| a.0 == item.id)
+        {
+            return;
+        }
+        let after = item.lane == 3 && anchor.is_some_and(|a| a.1 > item.pos);
+        let id = anchor.map(|a| a.0);
+        match item.lane {
+            0 => self.immediate(item.change("returnWaiting", id, false, None), cx),
+            1 => {
+                self.queue_dialog = Some(Prompt::Return(item.clone(), id.map(str::to_owned)));
+                cx.notify()
+            }
+            3 => self.immediate(item.change("move", id, after, None), cx),
+            _ => {}
+        }
+    }
+    pub(super) fn prioritize(&mut self, item: &CardDrag, cx: &mut Context<Self>) {
+        if item.lane != 3 {
+            return;
+        }
+        let Some(t) = self.tickets().iter().find(|t| t.id == item.id) else {
+            return;
+        };
+        if t.deferred() || t.paused == Some(true) {
+            self.library.feedback = Some(
+                if t.deferred() {
+                    "请先在原会话回复。"
+                } else {
+                    "请先开启自动执行。"
+                }
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.immediate(item.change("prioritize", None, false, None), cx);
+    }
+    pub(super) fn queue_buttons(&self, t: &Ticket, detail: bool, cx: &Context<Self>) -> Div {
+        let item = self.drag_info(t);
+        let enabled = self.sync == SyncState::Current && self.pending.is_none();
+        let Some(q) = &t.queue else {
+            return self.live_actions(t, cx);
+        };
+        let mut line = row().gap(px(5.)).items_center().justify_end().flex_wrap();
+        let action = |op, label, primary| {
+            self.act_button(
+                t,
+                op,
+                label,
+                item.change(op, None, false, None),
+                primary,
+                cx,
+            )
+        };
+        if t.ended() {
+            if q.next {
+                return line.child(action("cancelNext", "撤回排队", false));
+            }
+            if t.card
+                .as_ref()
+                .is_some_and(|c| c.can_reconcile || c.unknown > 0)
+            {
+                return line.child(self.live_actions(t, cx));
+            }
+            let can_open = t.reopen.is_some() || q.inspecting || t.accepted();
+            let mut label = "继续";
+            if let Some(open) = t.conversation()
+                && can_open
+            {
+                line = line.child(self.act_button(t, "continue", "继续", open, true, cx));
+                if !detail || q.inspecting || t.working_directory.is_none() {
+                    return line;
+                }
+                label = "另开会话";
+            }
+            let cwd = t
+                .working_directory
+                .clone()
+                .or_else(|| t.sessions.last().map(|s| s.cwd.clone()))
+                .unwrap_or_else(|| "默认工作目录".into());
+            return line.child(
+                button(
+                    SharedString::from(format!("new-{}", item.id)),
+                    label,
+                    if can_open { None } else { Some(TEAL) },
+                    enabled,
+                )
+                .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
+                    cx.stop_propagation();
+                    if enabled && e.click_count() == 1 {
+                        if b.draft_for.as_ref() != Some(&item.id) {
+                            b.next_text
+                                .update(cx, |v, cx| v.replace_all(String::new(), cx));
+                            b.draft_for = Some(item.id.clone());
+                        }
+                        b.queue_dialog = Some(Prompt::Continue(item.clone(), cwd.clone()));
+                        b.next_text.read(cx).focus(w);
+                        cx.notify()
+                    }
+                })),
+            );
+        }
+        if t.lane() == 3 {
+            if detail {
+                for (down, label) in [(false, "上移"), (true, "下移")] {
+                    let data = item.clone();
+                    line = line.child(
+                        button(label, label, None, enabled)
+                            .on_click(cx.listener(move |b, _, _, cx| b.shift(&data, down, cx))),
+                    );
+                }
+            }
+            if !t.deferred() && t.paused != Some(true) {
+                line = line.child(if q.mode == "manual" {
+                    action("auto", "加入排队", true)
+                } else {
+                    action("manual", "改为手动", false)
+                });
+            }
+        } else {
+            let drag = item.clone();
+            line = line.child(
+                button(
+                    SharedString::from(format!("back-{}", t.id)),
+                    "放回",
+                    None,
+                    enabled,
+                )
+                .on_click(cx.listener(move |b, e: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if enabled && e.click_count() == 1 {
+                        b.drop_on(&drag, None, cx)
+                    }
+                })),
+            )
+        }
+        line = line.child(div().flex_1());
+        if t.lane() != 3 || t.deferred() || t.paused == Some(true) {
+            line = line.child(self.live_actions(t, cx))
+        }
+        line.child(action("finish", "完成", t.pending_review()))
+    }
+    pub(super) fn dismiss_queue(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.queue_dialog = None;
+        self.focus.focus(w);
+        if self.flow.quick {
+            self.select(None, cx)
+        }
+        cx.notify()
+    }
+    pub(super) fn queue_prompt(&self, prompt: &Prompt, cx: &Context<Self>) -> Div {
+        let mut box_ = column()
+            .rounded(px(14.))
+            .shadow_lg()
+            .bg(rgb(0xffffff))
+            .p(px(22.))
+            .gap(px(13.))
+            .w(px(446.))
+            .max_w_full();
+        let mut actions = row().justify_end().gap(px(8.)).flex_wrap().child(
+            button("back-cancel", "取消", None, true)
+                .on_click(cx.listener(|b, _, w, cx| b.dismiss_queue(w, cx))),
+        );
+        let confirm = |key, label, action: Action, primary| {
+            let ready = self.pending.is_none()
+                && self.sync == SyncState::Current
+                && self.snapshot.as_ref().is_some_and(|s| action.available(s));
+            button(key, label, if primary { Some(TEAL) } else { None }, ready).on_click(
+                cx.listener(move |b, e: &ClickEvent, w, cx| {
+                    if ready && e.click_count() == 1 {
+                        b.queue_dialog = None;
+                        b.focus.focus(w);
+                        b.immediate(action.clone(), cx);
+                        cx.notify()
+                    }
+                }),
+            )
+        };
+        let heading = |v| text(v, 18., INK).font_weight(FontWeight::BOLD);
+        match prompt {
+            Prompt::Return(item, anchor) => {
+                box_ = box_
+                    .child(heading("轮到它时，自动执行吗？"))
+                    .child(text(item.title.clone(), 14., INK).truncate())
+                    .child(
+                        text(
+                            "本轮会先收尾。选「暂不执行」后，可随时加入排队。",
+                            13.,
+                            MUTED,
+                        )
+                        .whitespace_normal(),
+                    );
+                actions = actions
+                    .child(confirm(
+                        "later",
+                        "暂不执行",
+                        item.change("returnManual", anchor.as_deref(), false, None),
+                        false,
+                    ))
+                    .child(confirm(
+                        "auto",
+                        "按顺序自动执行",
+                        item.change("returnAuto", anchor.as_deref(), false, None),
+                        true,
+                    ))
+            }
+            Prompt::Capacity(action, used, limit) => {
+                let title = self
+                    .tickets()
+                    .iter()
+                    .find(|t| Some(t.id.as_str()) == action.ticket())
+                    .map(|t| t.title.clone())
+                    .unwrap_or_default();
+                box_ = box_
+                    .child(heading("会话数量已达上限"))
+                    .child(text(title, 14., INK).truncate())
+                    .child(text(
+                        format!("当前占用 {used}/{limit}   →   打开后 {}/{limit}", used + 1),
+                        16.,
+                        AMBER,
+                    ))
+                    .child(text("仅这一次。自动派工的上限保持不变。", 13., MUTED));
+                actions = actions.child(confirm("exceed", "仍然打开", action.clone(), true))
+            }
+            Prompt::Continue(item, cwd) => {
+                box_ = box_
+                    .child(heading("在原卡继续"))
+                    .child(text(item.title.clone(), 14., INK).truncate())
+                    .child(text("新开会话，只发送这次的要求。", 14., MUTED))
+                    .child(text(cwd.clone(), 13., MUTED).whitespace_normal())
+                    .child(self.next_text.clone());
+                let draft = self.next_text.read(cx).value().unwrap_or_default().trim();
+                let enabled = !draft.is_empty() && draft.len() <= 32000;
+                if enabled {
+                    actions = actions.child(confirm(
+                        "send-new",
+                        "加入排队",
+                        item.change("continue", None, false, Some(draft)),
+                        true,
+                    ))
+                } else {
+                    actions = actions.child(button("send-new", "加入排队", Some(TEAL), false))
+                }
+            }
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .id("backdrop")
+                    .bg(rgba(0x122e4066))
+                    .on_click(cx.listener(|b, _, w, cx| b.dismiss_queue(w, cx))),
+            )
+            .child(box_.child(actions).id("queue-dialog").occlude())
+    }
+}

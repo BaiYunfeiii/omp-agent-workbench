@@ -234,7 +234,7 @@ fn fingerprint(input: &board::Submission) -> String {
 // eligibility rules. Ordinary activity on a live card doesn't invalidate it.
 const ELIGIBLE: &str = "
     FROM tickets t JOIN board_targets b ON b.ticket_id=t.id
-    WHERE b.location_key=?1 AND b.config_key IS ?2 AND t.visibility='board'
+    WHERE b.location_key=?1 AND b.config_key IS ?2 AND t.visibility='board' AND t.finished_at IS NULL
     AND (t.paused=0 OR (b.config_key IS NULL AND t.state='queued'))
     AND t.state IN ('working','delivered','queued','routing','ready','verifying','waiting_children','waiting_deployment','verification_ready')
     AND NOT EXISTS (SELECT 1 FROM runs WHERE ticket_id=t.id AND state='unknown')
@@ -475,7 +475,7 @@ pub fn advance(db: &Connection) -> Result<()> {
         FROM ticket_routes x JOIN tickets t ON x.ticket=t.id
         JOIN deliveries d ON d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id)
         WHERE x.state='queued' AND t.visibility='board' AND t.state='delivered'
-        AND t.paused=0 AND x.decision_revision=t.decision_revision AND NOT d.needs_check
+        AND t.finished_at IS NULL AND t.queue_mode IN ('normal','auto') AND t.paused=0 AND x.decision_revision=t.decision_revision AND NOT d.needs_check
         AND x.seq=(SELECT min(seq) FROM ticket_routes WHERE ticket=t.id AND state='queued')
         AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
         AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs r ON r.token=c.run_token WHERE r.ticket_id=t.id)
@@ -510,7 +510,12 @@ pub fn advance(db: &Connection) -> Result<()> {
             "UPDATE ticket_routes SET state='current',prior_delivery=?2,started_revision=(SELECT revision+1 FROM tickets WHERE id=ticket_routes.ticket) WHERE seq=?1",
             params![seq, delivery],
         )?;
-        db.execute("UPDATE tickets SET state='queued',revision=revision+1,execution=NULL,waiting='已加入原卡，等待分派' WHERE id=?1",[ticket])?;
+        // Only apply this request's preference when it reaches the front.
+        // Joining a live ticket cannot change what its current Worker is doing.
+        db.execute("UPDATE tickets SET state='queued',revision=revision+1,execution=NULL,waiting='已加入原卡，等待分派',
+            queue_mode=CASE WHEN ?2='board' AND EXISTS(
+              SELECT 1 FROM board_submissions WHERE ticket_id=?1 AND event_id=?3 AND json_extract(body,'$.manual')=1
+            ) THEN 'manual' ELSE 'normal' END WHERE id=?1",params![ticket,actor,event])?;
     }
     Ok(())
 }
@@ -542,7 +547,7 @@ pub fn intake(
     // Cross-source updates are facts, not commands for the host's full Worker.
     let same:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM tickets t JOIN receipts r ON r.ticket_id=t.id
         WHERE t.id=?1 AND r.actor=?2 AND t.scope=?3 AND t.profile_id IS ?4 AND t.profile_pin IS ?5
-          AND t.visibility='board' AND t.paused=0 AND t.state IN ('working','delivered','ready','routing','queued','verifying','verification_ready','waiting_children','waiting_deployment')
+          AND t.visibility='board' AND t.finished_at IS NULL AND t.paused=0 AND t.state IN ('working','delivered','ready','routing','queued','verifying','verification_ready','waiting_children','waiting_deployment')
           AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state='unknown')
           AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=t.id)
           AND json_extract(r.body,'$.cwd') IS ?6 AND json_extract(r.body,'$.projectId') IS ?7

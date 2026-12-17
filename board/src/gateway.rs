@@ -7,6 +7,8 @@ const DEFAULT_ORIGIN: &str = "http://127.0.0.1:41741";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
+    #[serde(default, rename = "orderRevision")]
+    pub order_revision: i64,
     #[serde(rename = "occupiedHint")]
     pub occupied_hint: Option<i64>,
     pub views: Option<Views>,
@@ -94,7 +96,20 @@ pub struct ToolSample {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct QueuePosition {
+    pub pos: i64,
+    pub mode: String,
+    pub finished: Option<i64>,
+    pub next: bool,
+    #[serde(default)]
+    pub inspecting: bool,
+    #[serde(default, rename = "upNext")]
+    pub up_next: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    pub queue: Option<QueuePosition>,
     pub clarification: Option<String>,
     #[serde(default, rename = "queuedSessions")]
     pub queued_sessions: usize,
@@ -287,6 +302,14 @@ impl VerificationStatus {
 }
 
 impl Ticket {
+    pub fn ended(&self) -> bool {
+        self.queue.as_ref().is_some_and(|q| q.finished.is_some())
+            || self.state == "stopped"
+            || self.accepted()
+    }
+    pub fn deferred(&self) -> bool {
+        self.queue.as_ref().is_some_and(|q| q.mode == "waiting")
+    }
     pub fn accepted(&self) -> bool {
         self.state == "delivered"
             && self
@@ -295,7 +318,8 @@ impl Ticket {
                 .is_some_and(|d| d.decision.as_deref() == Some("accept"))
     }
     pub fn can_add_session(&self) -> bool {
-        self.on_board()
+        !self.ended()
+            && self.on_board()
             && self.scope.as_deref() == Some("agent")
             && self.working_directory.is_some()
             && self.paused != Some(true)
@@ -319,7 +343,9 @@ impl Ticket {
     }
 
     pub fn conversation(&self) -> Option<Action> {
-        if !self.on_board() || self.state == "stopped" {
+        if !self.on_board()
+            || (self.state == "stopped" && self.reopen.is_none() && self.queue.is_none())
+        {
             return None;
         }
         if let Some(ref id) = self.reopen {
@@ -333,6 +359,7 @@ impl Ticket {
                 instance: s.instance.clone(),
                 revision: self.revision,
                 confirmed_digest: None,
+                capacity: String::new(),
             });
         }
         let mut attached = self.sessions.iter().filter(|s| {
@@ -354,35 +381,14 @@ impl Ticket {
             save: false,
         })
     }
-    pub fn completion(&self) -> Option<&'static str> {
-        let c = self.card.as_ref()?;
-        if !self.pending_review()
-            || !self.is_delivered()
-            || c.can_reconcile
-            || c.unknown > 0
-            || self.questions().next().is_some()
-            || self
-                .delivery
-                .as_ref()
-                .is_none_or(|d| d.needs_check || d.blocked.is_some())
-        {
-            return None;
-        }
-        if c.running == 0 {
-            Some("accept")
-        } else {
-            let sample = self.reviewing_session()?.tools.as_ref()?;
-            (sample.activity.as_deref() == Some("idle")
-                && !matches!(sample.request.as_deref(), Some("interrupt" | "leave")))
-            .then_some("acceptExit")
-        }
-    }
     pub fn questions(&self) -> impl Iterator<Item = &Question> {
         self.sessions.iter().flat_map(|session| &session.questions)
     }
 
     pub fn pending_review(&self) -> bool {
-        self.state == "delivered" && self.delivery.as_ref().is_some_and(|d| d.decision.is_none())
+        !self.ended()
+            && self.state == "delivered"
+            && self.delivery.as_ref().is_some_and(|d| d.decision.is_none())
     }
     pub fn reviewing_session(&self) -> Option<&Session> {
         if !self.pending_review()
@@ -403,6 +409,14 @@ impl Ticket {
         candidates.next().is_none().then_some(item)
     }
     pub fn lane(&self) -> usize {
+        if let Some(pos) = &self.queue {
+            if self.ended() {
+                return 2;
+            }
+            if pos.mode != "normal" || matches!(self.state.as_str(), "queued" | "ready") {
+                return 3;
+            }
+        }
         if self.queued_sessions > 0
             && self.state == "delivered"
             && self.questions().next().is_none()
@@ -473,7 +487,7 @@ impl Ticket {
         self.card.as_ref().is_none_or(|c| c.location == "board")
     }
     pub fn can_stop(&self) -> bool {
-        self.on_board() && !matches!(self.state.as_str(), "delivered" | "stopped")
+        self.on_board() && !self.ended() && self.state != "delivered"
     }
 
     pub fn is_delivered(&self) -> bool {
@@ -536,6 +550,7 @@ impl Ticket {
             "missingObservation" => "缺少测试前或测试后的版本观察",
             "noCases" => "报告未包含已执行的用例",
             "invalidCaseId" => "用例标识缺失或重复",
+            "ownerFinished" => "本轮已结束，验证未完成",
             "inconclusiveCase" => "至少一个用例没有得到明确结果",
             "unassignedReporter" => "报告来自未经分派的执行会话",
             "noIndependentVerifier" => "缺少独立测试会话",
@@ -583,6 +598,59 @@ impl Ticket {
     /// The persisted waiting text can outlive the configuration that produced it.
     /// Use live state for the card and keep explanations in the detail pane.
     pub fn headline(&self, dispatch: bool) -> &str {
+        if let Some(pos) = &self.queue {
+            if pos.next {
+                return "新要求已排队";
+            }
+            if self.ended() {
+                if self
+                    .card
+                    .as_ref()
+                    .is_some_and(|c| c.unknown > 0 || c.can_reconcile)
+                {
+                    return "已结束 · 请检查占用";
+                }
+                if pos.inspecting {
+                    return "正在查看历史";
+                }
+                if self.card.as_ref().is_some_and(|c| c.running > 0) {
+                    return "已结束 · 收尾中";
+                }
+                return "已完成";
+            }
+            if self.deferred() {
+                return if self.saved.as_ref().is_some_and(|s| s.status == "saved") {
+                    "待我处理 · 已休眠"
+                } else {
+                    "待我处理 · 不自动执行"
+                };
+            }
+            if self.lane() == 3 {
+                if self.paused == Some(true) {
+                    return "暂不执行";
+                }
+                if self.card.as_ref().is_some_and(|c| c.running > 0) {
+                    return if pos.mode == "manual" {
+                        "收尾中 · 暂不执行"
+                    } else {
+                        "收尾中 · 自动排队"
+                    };
+                }
+                if pos.mode == "manual" {
+                    return "暂不执行";
+                }
+                if pos.up_next {
+                    return "下一项";
+                }
+                if self.waiting.as_deref() == Some("等待工作树或测试环境可用") {
+                    return "等待目录或测试环境可用";
+                }
+                return "自动排队";
+            }
+            if self.saved.as_ref().is_some_and(|s| s.status == "saved") {
+                return "已休眠 · 等你回复";
+            }
+        }
         if self.queued_sessions > 0
             && self.state == "delivered"
             && self
@@ -612,9 +680,9 @@ impl Ticket {
                 .as_ref()
                 .is_some_and(|d| d.submitted.is_none())
             {
-                return "旧版交付 · 未验收";
+                return "已有结果";
             }
-            return "待验收";
+            return "等你查看";
         }
         if self.state == "delivered"
             && self
@@ -622,7 +690,7 @@ impl Ticket {
                 .as_ref()
                 .is_some_and(|d| d.decision.as_deref() == Some("accept"))
         {
-            return "已验收";
+            return "已完成";
         }
         if self.current_error
             && self.state != "unknown"
@@ -851,6 +919,12 @@ pub struct Question {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    Queue {
+        ticket: String,
+        revision: u64,
+        op: &'static str,
+        body: serde_json::Value,
+    },
     Review {
         ticket: String,
         revision: u64,
@@ -859,6 +933,7 @@ pub enum Action {
     },
     Reopen {
         confirmed_digest: Option<String>,
+        capacity: String,
         ticket: String,
         session: String,
         instance: String,
@@ -876,10 +951,6 @@ pub enum Action {
         session: String,
         question: String,
         version: u64,
-    },
-    Stop {
-        ticket: String,
-        revision: u64,
     },
     Move {
         ticket: String,
@@ -910,11 +981,11 @@ pub enum Action {
 impl Action {
     pub fn ticket(&self) -> Option<&str> {
         match self {
-            Self::Review { ticket, .. }
+            Self::Queue { ticket, .. }
+            | Self::Review { ticket, .. }
             | Self::Reopen { ticket, .. }
             | Self::Terminal { ticket, .. }
             | Self::Open { ticket, .. }
-            | Self::Stop { ticket, .. }
             | Self::Move { ticket, .. }
             | Self::Reconcile { ticket, .. }
             | Self::Resume { ticket, .. }
@@ -942,6 +1013,7 @@ impl Action {
             return false;
         }
         match self {
+            Self::Queue { revision, .. } => ticket.on_board() && ticket.revision == *revision,
             Self::Review {
                 revision,
                 operation,
@@ -1009,7 +1081,6 @@ impl Action {
                             })
                     })
             }
-            Self::Stop { revision, .. } => ticket.can_stop() && ticket.revision == *revision,
             Self::Move {
                 revision, action, ..
             } => {
@@ -1090,6 +1161,7 @@ enum OpenStatus {
 
 #[derive(Debug)]
 pub enum ActionResult {
+    Capacity(String, u64, u64),
     Unconfirmed,
     Terminal(bool),
     Restored,
@@ -1104,7 +1176,6 @@ pub enum ActionResult {
         session: String,
         reason: Option<String>,
     },
-    StopAccepted,
     SettingsApplied,
 }
 
@@ -1143,6 +1214,8 @@ pub struct Client {
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(default)]
+    pub idle_minutes: u32,
     #[serde(skip)]
     pub remembered: bool,
     pub launch_file: Option<String>,
@@ -1176,6 +1249,8 @@ pub struct Listing {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Submission {
+    #[serde(default)]
+    pub manual: bool,
     pub instance: String,
     pub event_id: String,
     pub revision: i64,
@@ -1280,6 +1355,9 @@ impl Client {
         }
         Problem::from_http(r.status().as_u16())?;
         r.body_mut().read_json().map_err(|_| Problem::Protocol)
+    }
+    pub fn save_idle(&self, settings: &Settings, minutes: u32) -> Result<Settings, Problem> {
+        self.post_board("settings",serde_json::json!({"instance":settings.instance,"revision":settings.revision,"idleMinutes":minutes}))
     }
     pub fn save_directory(&self, settings: &Settings, cwd: &str) -> Result<Settings, Problem> {
         self.post_board("settings",serde_json::json!({"instance":settings.instance,"revision":settings.revision,"cwd":cwd}))
@@ -1404,8 +1482,21 @@ impl Client {
     }
     pub fn act(&self, action: &Action) -> Result<ActionResult, Problem> {
         match action {
-            Action::Review { body, .. } => {
+            Action::Queue { body, .. } => {
+                let _: serde_json::Value = self.post_board("queue", body)?;
+                Ok(ActionResult::SettingsApplied)
+            }
+            Action::Review {
+                body, operation, ..
+            } => {
+                let mut body = body.clone();
+                if *operation == "discuss" && body["capacity"].is_null() {
+                    body["capacity"] = serde_json::json!("");
+                }
                 let reply: serde_json::Value = self.post_board("review", body)?;
+                if let Some(request) = capacity(&reply) {
+                    return Ok(request);
+                }
                 if let Some(opened) = reply["opened"].as_bool() {
                     return Ok(ActionResult::Terminal(opened));
                 }
@@ -1415,13 +1506,17 @@ impl Client {
                 Ok(ActionResult::SettingsApplied)
             }
             Action::Reopen {
+                capacity: nonce,
                 confirmed_digest,
                 ticket,
                 session,
                 instance,
                 revision,
             } => {
-                let reply:serde_json::Value=self.post_board("reopen",serde_json::json!({"ticketId":ticket,"sessionId":session,"instanceId":instance,"revision":revision,"confirmedDigest":confirmed_digest}))?;
+                let reply:serde_json::Value=self.post_board("reopen",serde_json::json!({"ticketId":ticket,"sessionId":session,"instanceId":instance,"revision":revision,"confirmedDigest":confirmed_digest,"capacity":nonce}))?;
+                if let Some(request) = capacity(&reply) {
+                    return Ok(request);
+                }
                 if let (Some(digest), Some(path)) =
                     (reply["confirmDigest"].as_str(), reply["file"].as_str())
                 {
@@ -1527,18 +1622,6 @@ impl Client {
                     serde_json::json!({"revision":revision,"evidence":evidence}),
                 )
             }
-            Action::Stop { ticket, revision } => {
-                let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
-                let response = self
-                    .agent
-                    .post(format!("{}/v2/tickets/{ticket}/stop", self.origin))
-                    .header("Authorization", &self.authorization)
-                    .header("X-Ticket-Revision", revision.to_string())
-                    .send_empty()
-                    .map_err(|_| Problem::Offline)?;
-                Problem::from_http(response.status().as_u16())?;
-                Ok(ActionResult::StopAccepted)
-            }
             Action::Resume { ticket, revision } => {
                 let ticket = utf8_percent_encode(ticket, NON_ALPHANUMERIC);
                 self.set(
@@ -1637,6 +1720,7 @@ mod tests {
         let ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            queue: None,
             reopen: None,
             saved: None,
             card: None,
@@ -1697,9 +1781,11 @@ mod tests {
         assert_eq!(disconnected.questions().count(), 2);
         assert!(!open("s1", "q1", 1).available_for(&disconnected));
         assert!(
-            Action::Stop {
+            Action::Queue {
                 ticket: disconnected.id.clone(),
-                revision: disconnected.revision
+                revision: disconnected.revision,
+                op: "finish",
+                body: serde_json::json!({})
             }
             .available_for(&disconnected)
         );
@@ -1770,6 +1856,7 @@ mod tests {
         let ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            queue: None,
             reopen: None,
             saved: None,
             card: None,
@@ -1822,6 +1909,7 @@ mod tests {
             revision: 2,
         };
         let mut snapshot = Snapshot {
+            order_revision: 1,
             occupied_hint: None,
             views: None,
             protocol: 2,
@@ -1843,6 +1931,7 @@ mod tests {
         let mut ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            queue: None,
             reopen: None,
             saved: None,
             card: None,
@@ -1937,6 +2026,7 @@ mod tests {
         let mut ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            queue: None,
             reopen: None,
             saved: None,
             card: None,
@@ -1990,4 +2080,12 @@ mod tests {
         ticket.waiting = Some("等待本工单依赖的测试环境".into());
         assert_eq!(ticket.waiting_reason(), Some("等待本工单依赖的测试环境"));
     }
+}
+
+fn capacity(reply: &serde_json::Value) -> Option<ActionResult> {
+    Some(ActionResult::Capacity(
+        reply["capacity"].as_str()?.into(),
+        reply["occupied"].as_u64()?,
+        reply["limit"].as_u64()?,
+    ))
 }

@@ -135,7 +135,8 @@ pub fn candidates(
     let mut query = db.prepare(
         "SELECT c.rowid,c.id,c.ticket_id,c.objective,c.scope,c.decision_revision,c.profile_id,c.profile_pin
          FROM ticket_children c JOIN tickets t ON t.id=c.ticket_id
-         WHERE c.rowid>?1 AND c.state='queued' AND t.paused=0
+         WHERE c.rowid>?1 AND c.state='queued' AND t.paused=0 AND t.finished_at IS NULL AND t.queue_mode IN ('normal','auto')
+           AND (t.queue_mode='normal' OR NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done'))
            AND t.state NOT IN ('stopped','delivered') AND t.decision_revision=c.decision_revision
            AND (c.scope='research' OR COALESCE(t.worker_scope,t.scope)='implement')
          ORDER BY c.rowid LIMIT ?2",
@@ -161,7 +162,7 @@ pub fn reserve(db: &Connection, child: &str, run: &str) -> Result<()> {
     let changed = db.execute(
         "UPDATE ticket_children SET state='running',run_token=?2 WHERE id=?1 AND state='queued'
          AND EXISTS(SELECT 1 FROM tickets t WHERE t.id=ticket_children.ticket_id
-             AND t.paused=0 AND t.state NOT IN ('stopped','delivered')
+             AND t.paused=0 AND t.finished_at IS NULL AND t.queue_mode IN ('normal','auto') AND t.state NOT IN ('stopped','delivered')
              AND t.decision_revision=ticket_children.decision_revision
              AND (ticket_children.scope='research' OR COALESCE(t.worker_scope,t.scope)='implement'))
          AND EXISTS(SELECT 1 FROM runs r WHERE r.token=?2 AND r.ticket_id=ticket_children.ticket_id

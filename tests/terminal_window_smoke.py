@@ -141,7 +141,7 @@ def host(folder, package, standalone, gui):
         "--signals=" + str(folder),
     ]
     args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
-    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first"))
+    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round"))
     args.extend(a for a in sys.argv if a.startswith("--previous-gateway="))
     if standalone:
         args += ["--omp=" + str(standalone)]
@@ -241,7 +241,7 @@ def exercise(folder, package, standalone, gui):
         for value in sys.argv:
             if value.startswith("--previous-gateway="):
                 command.append("--previous-gateway=" + str(Path(value.split("=",1)[1]).resolve(strict=True)))
-    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first"))
+    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round"))
     with desktop.desktop() as (name, desk), desktop.launch(name, command, folder, False) as (_, pid, _):
 
         def signal(key):
@@ -251,7 +251,7 @@ def exercise(folder, package, standalone, gui):
                 if (folder / "result").exists():
                     raise RuntimeError("Fixture ended before " + key)
 
-            wait(poll, key)
+            wait(poll, key, 105 if "--auto-sleep" in sys.argv else 35)
 
         if gui:
             signal("ready.json")
@@ -301,10 +301,11 @@ def exercise(folder, package, standalone, gui):
                             y=wait(ready_button,label,8)
                             click(hwnd,x,y,dpi)
                             (folder/(label+".clicked")).touch()
-                        click_action("open",410)
-                    for n in ([0] if "--park-open" in sys.argv or "--exit-first" in sys.argv else []) + [1,2,3,4,5]:
+                        click_action("open",878)
+                    sequence = [6] if "--auto-sleep" in sys.argv and "--router-question" in sys.argv else []
+                    for n in sequence + ([0] if "--park-open" in sys.argv or "--exit-first" in sys.argv else []) + [1,2,3,4,5]:
                         if "--card-flow" in sys.argv and n==3:
-                            click_action("complete",410)
+                            click_action("complete",963)
                             click_action("reopen1",1306)
                         if "--card-flow" in sys.argv and n==4:
                             click_action("reopen2",1306)
@@ -378,5 +379,5 @@ if __name__ == "__main__":
                 exercise(folder, package, standalone, "--board" in sys.argv)
             finally:
                 if (folder / "test.log").exists():
-                    print((folder / "test.log").read_text("utf8", errors="replace")[-1900:])
+                    print((folder / "test.log").read_text("utf8", errors="replace")[-2600:])
                 time.sleep(0.55)

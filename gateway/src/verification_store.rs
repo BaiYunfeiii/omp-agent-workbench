@@ -50,7 +50,7 @@ pub fn prepare(
     require_run(conn, ticket, implementation_run, "worker")?;
     let blocked: bool = conn.query_row(
         "SELECT EXISTS(
-            SELECT 1 FROM ticket_verifications WHERE ticket_id=?1 AND
+            SELECT 1 FROM ticket_verifications WHERE ticket_id=?1 AND retired=0 AND
             (assessment IS NULL OR (integration=?2 AND
                 json_extract(assessment, '$.status')='actionableFailure'))
         )",
@@ -237,7 +237,7 @@ pub fn view(conn: &Connection, ticket: &str) -> Result<Option<VerificationView>>
     let latest: Option<Row> = conn
         .query_row(
             "SELECT basis,current_basis,verifier_run IS NOT NULL,assessment,report
-             FROM ticket_verifications WHERE ticket_id=?1 ORDER BY id DESC LIMIT 1",
+             FROM ticket_verifications WHERE ticket_id=?1 AND retired=0 ORDER BY id DESC LIMIT 1",
             [ticket],
             |row| {
                 Ok((
@@ -341,6 +341,11 @@ mod tests {
             .execute_batch(include_str!(
                 "../migrations/V5__independent_verification.sql"
             ))
+            .unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE ticket_verifications ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;",
+            )
             .unwrap();
         connection
     }

@@ -75,6 +75,7 @@ pub enum IncompleteReason {
     NoCases,
     InvalidCaseId,
     InconclusiveCase,
+    OwnerFinished,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

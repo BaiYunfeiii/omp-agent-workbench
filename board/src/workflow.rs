@@ -27,12 +27,6 @@ pub(super) struct Selection {
     end: usize,
 }
 impl Workflow {
-    #[cfg(windows)]
-    pub fn unsent(&self, cx: &App) -> bool {
-        self.drafts.iter().any(|(k, v)| {
-            k.contains("/revise/") && v.read(cx).value().is_none_or(|s| !s.trim().is_empty())
-        })
-    }
     pub fn new() -> Self {
         Self {
             tab: "task",
@@ -61,27 +55,17 @@ impl Workflow {
         }
         s.content.get(s.start.min(s.end)..s.end.max(s.start))
     }
-    pub fn done(&mut self, id: &str, operation: &str) {
+    pub fn done(&mut self) {
         self.form = None;
-        if matches!(
-            operation,
-            "revise" | "reviseExit" | "accept" | "acceptExit" | "abandon"
-        ) {
-            self.drafts
-                .retain(|k, _| !k.starts_with(&format!("{id}/revise/")));
-        }
         self.tab = "task";
         self.info = None;
     }
 }
 pub(super) fn caption(op: &str) -> &'static str {
     match op {
-        "accept" | "acceptExit" => "已验收",
-        "revise" | "reviseExit" => "修改意见已提交，原成果已保留",
         "defer" => "已安排空闲后退出",
         "leave" => "已请求结束会话，保留成果",
         "cancelExit" => "已撤回退出请求",
-        "abandon" => "已停止，成果未计为验收",
         "withdraw" => "已撤回排队的会话，当前会话不受影响。",
         "interrupt" => "正在中断本次会话，请核对改动",
         "retry" => "已在原卡重新排队",
@@ -288,7 +272,7 @@ impl Board {
             self.select(None, cx)
         }
     }
-    fn act_button(
+    pub(super) fn act_button(
         &self,
         t: &Ticket,
         op: &str,
@@ -395,7 +379,7 @@ impl Board {
         self.flow.technical = false;
         self.flow.include = false;
         self.flow.selection = None;
-        self.confirm_stop = None;
+
         self.notice = None;
         self.detail_scroll.set_offset(Point::default());
         self.flow.nonce = None;
@@ -421,8 +405,8 @@ impl Board {
         })
         .detach();
     }
-    pub(super) fn quick_actions(&self, t: &Ticket, cx: &Context<Self>) -> Div {
-        let mut bar = row().flex_wrap().gap(px(6.)).justify_end();
+    pub(super) fn live_actions(&self, t: &Ticket, cx: &Context<Self>) -> Div {
+        let bar = row().flex_wrap().gap(px(6.)).justify_end();
         let Some(c) = &t.card else { return bar };
         if c.can_reconcile {
             return bar.child(self.task_button(t, "check", "检查占用", true, cx));
@@ -430,11 +414,11 @@ impl Board {
         if c.unknown > 0 {
             return bar.child(self.task_button(t, "task", "核对进程", true, cx));
         }
-        if t.state == "delivered" && t.on_board() && t.paused == Some(true) {
+        if t.paused == Some(true) && c.resume_blocked.is_none() && self.dispatch() {
             return bar.child(self.act_button(
                 t,
-                "continue",
-                "继续任务",
+                "resume",
+                "加入排队",
                 Action::Resume {
                     ticket: t.id.clone(),
                     revision: t.revision,
@@ -443,43 +427,21 @@ impl Board {
                 cx,
             ));
         }
-        if t.queued_sessions > 0 && t.state == "delivered" {
+        if t.queued_sessions > 0 && t.state == "delivered" && !t.deferred() {
             return bar.child(self.task_button(t, "route", "分派记录", false, cx));
         }
-        if t.pending_review() || t.accepted() {
-            if let Some(open) = t.conversation() {
-                bar = bar.child(self.act_button(
+        if t.pending_review() {
+            if let Some(a) = t.conversation() {
+                return bar.child(self.act_button(
                     t,
                     "conversation",
                     "打开会话",
-                    open,
-                    !t.pending_review(),
+                    a,
+                    t.deferred(),
                     cx,
                 ));
-                if let Some(op) = t.completion() {
-                    bar = bar.child(self.command(t, op, "完成", true, cx));
-                }
-                return bar;
             }
-            if t.accepted() && c.blocked.is_none() {
-                return bar.child(self.move_button(t, "archive", "归档", cx));
-            }
-        }
-        if t.pending_review() {
-            bar = bar.child(self.task_button(t, "task", "查看成果", false, cx));
-            if let Some(op) = t.completion() {
-                bar = bar.child(self.command(t, op, "完成", true, cx))
-            }
-            return bar;
-        }
-        if c.blocked.is_none() {
-            return bar.child(self.move_button(t, "archive", "归档", cx));
-        }
-        if t.state == "stopped" {
-            return bar;
-        }
-        if c.can_cancel {
-            bar = bar.child(self.task_button(t, "cancel", "取消任务", false, cx))
+            return bar.child(self.task_button(t, "task", "查看成果", false, cx));
         }
         if t.saved.as_ref().is_some_and(|s| s.status == "saved") {
             return if let Some(a) = t.conversation() {
@@ -578,33 +540,19 @@ impl Board {
             None,
             enabled,
         )
-        .when(matches!(mode, "interrupt" | "abandon"), |b| {
-            b.text_color(rgb(0xa53024))
-        })
+        .when(mode == "interrupt", |b| b.text_color(rgb(0xa53024)))
         .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
             if !enabled || e.click_count() != 1 {
                 return;
             }
             b.flow.form = Some((mode, rev));
             b.flow.include = false;
-            if matches!(mode, "revise" | "expected") {
+            if mode == "expected" {
                 let editor = b
                     .flow
                     .drafts
                     .entry(draft.clone())
-                    .or_insert_with(|| {
-                        cx.new(|cx| {
-                            TagInput::editor(
-                                cx,
-                                if mode == "revise" {
-                                    "写下需要修改或补充的内容"
-                                } else {
-                                    "希望这次怎样分派？"
-                                },
-                                3,
-                            )
-                        })
-                    })
+                    .or_insert_with(|| cx.new(|cx| TagInput::editor(cx, "希望这次怎样分派？", 3)))
                     .clone();
                 editor.read(cx).focus(w);
             }
@@ -617,19 +565,10 @@ impl Board {
             && self.pending.is_none()
             && (expected || rev == t.revision);
         let (msg, label) = match mode {
-            "revise" if t.scope.as_deref() == Some("manual") => {
-                ("修改意见留在原卡。请在手动会话继续。", "提交修改意见")
-            }
-            "revise" => ("修改后仍需你验收。原卡保留已提交的成果。", "提交修改意见"),
             "interrupt" => (
                 "只中断本次受管会话。文件可能不完整，退出后请检查改动。",
                 "确认中断",
             ),
-            "abandon" if t.scope.as_deref() == Some("manual") => (
-                "结束跟进，成果未验收。手动打开的终端仍由你管理。",
-                "确认结束跟进",
-            ),
-            "abandon" => ("停止后保留已有成果，不计为完成。", "确认停止"),
             "retry" => (
                 "只重新分派当前任务。若配置已变，将使用上方列出的当前配置和权限。",
                 "确认重新分派",
@@ -707,11 +646,7 @@ impl Board {
             .and_then(|v| v["config"].as_str())
             .map(str::to_owned);
         let ticket = t.clone();
-        let op = if mode == "revise" && target(t).is_some() {
-            "reviseExit"
-        } else {
-            mode
-        };
+        let op = mode;
         form.child(
             actions
                 .child(
@@ -727,11 +662,7 @@ impl Board {
                     button(
                         "send-review",
                         label,
-                        Some(if matches!(mode, "interrupt" | "abandon") {
-                            0xa53024
-                        } else {
-                            TEAL
-                        }),
+                        Some(if mode == "interrupt" { 0xa53024 } else { TEAL }),
                         enabled,
                     )
                     .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
@@ -791,7 +722,7 @@ impl Board {
         } else if t.pending_review() {
             "本次成果"
         } else if t.accepted() {
-            "已验收的成果"
+            "上次成果"
         } else {
             "上一次成果"
         };
@@ -846,7 +777,7 @@ impl Board {
                 match (sample.request.as_deref(), sample.activity.as_deref()) {
                     (Some("interrupt"), _) => "正在中断本次会话，结果会保留。",
                     (Some("leave"), _) => "正在等待会话安全退出。",
-                    (_, Some("idle")) => "在原会话继续讨论，或点「完成」验收。",
+                    (_, Some("idle")) => "有修改意见可在原会话回复。",
                     (_, Some("draft")) => "终端还有草稿，请接入终端处理。",
                     (_, Some("approval")) => "还有审批或原生交互，请接入终端。",
                     (_, Some("job" | "tool")) => "仍有后台工作或工具运行。",
@@ -947,99 +878,25 @@ impl Board {
             }
             return bar.child(self.restore_action(t, cx));
         }
-        if c.can_reconcile {
-            return bar.child(self.task_button(t, "check", "检查占用", true, cx));
-        }
         if c.unknown > 0 {
-            return bar
-                .child(text("尚未确认退出，名额已保留。", 13., AMBER))
-                .child(self.command(t, "recheck", "重新检查进程", true, cx));
+            bar = bar.child(self.command(t, "recheck", "重新检查进程", true, cx))
         }
-        if t.pending_review() {
-            let manual = t.scope.as_deref() == Some("manual");
+        if t.ended() && c.blocked.is_none() {
             bar = bar
-                .child(self.form_button(
-                    t,
-                    "abandon",
-                    if manual {
-                        "结束跟进"
-                    } else {
-                        "停止任务"
-                    },
-                    cx,
-                ))
-                .child(div().flex_1());
-            if self.flow.tab != "task" {
-                return bar.child(self.task_button(t, "task", "查看成果", true, cx));
-            }
-            if t.queued_sessions > 0 {
-                return bar.child(self.task_button(t, "route", "分派记录", false, cx));
-            }
-            if let Some(a) = t.conversation() {
-                bar = bar.child(self.act_button(t, "conversation", "打开会话", a, false, cx));
-                if let Some(op) = t.completion() {
-                    bar = bar.child(self.command(t, op, "完成", true, cx))
-                } else if let Some(reason) = t.delivery.as_ref().and_then(|d| d.blocked.as_ref()) {
-                    bar = bar.child(text(reason.clone(), 13., AMBER))
-                }
-                return bar;
-            }
-            let active = c.running > 0;
-            let idle = target(t).and_then(|s| s.tools.as_ref()).is_some_and(|s| {
-                s.activity.as_deref() == Some("idle")
-                    && !matches!(s.request.as_deref(), Some("interrupt" | "leave"))
-            });
-            if (!active || idle)
-                && !t.delivery.as_ref().is_some_and(|d| d.needs_check)
-                && t.questions().next().is_none()
-            {
-                let blocked = t.delivery.as_ref().and_then(|d| d.blocked.as_deref());
-                bar = bar.child(self.form_button(t, "revise", "要求修改", cx));
-                if let Some(why) = blocked {
-                    return bar.child(text(why.to_string(), 13., AMBER));
-                }
-                if !t.is_delivered() {
-                    return bar.child(text("请先核对验证和子任务", 13., AMBER));
-                }
-                bar = bar.child(if active {
-                    self.command(t, "acceptExit", "完成", true, cx)
-                } else {
-                    self.command(t, "accept", "完成", true, cx)
-                })
-            }
-            return bar;
-        }
-        if t.accepted()
-            && let Some(a) = t.conversation()
-        {
-            bar = bar.child(self.act_button(t, "conversation", "打开会话", a, true, cx));
-        }
-        if c.blocked.is_none() {
-            return bar
                 .child(self.move_button(t, "trash", "移入回收站", cx))
-                .child(self.move_button(t, "archive", "归档", cx));
+                .child(self.move_button(t, "archive", "归档", cx))
         }
-        if self.flow.tab != "task" {
-            if self.flow.tab == "config"
-                && self
-                    .flow
-                    .info()
-                    .is_some_and(|v| v["canRetry"] == true && v["revision"] == t.revision)
-            {
-                bar = bar.child(self.form_button(t, "retry", "重新分派…", cx))
-            }
-            bar = bar.child(self.task_button(t, "task", "返回任务", false, cx));
-            if t.questions().next().is_some() {
-                return bar.child(self.quick_actions(t, cx));
-            }
-            return bar;
+        if self.flow.tab == "config"
+            && !t.ended()
+            && self
+                .flow
+                .info()
+                .is_some_and(|v| v["canRetry"] == true && v["revision"] == t.revision)
+        {
+            bar = bar.child(self.form_button(t, "retry", "重新分派…", cx));
         }
-        if t.can_stop() {
-            return self.stop_control(t, cx);
-        }
-        bar
+        bar.child(self.queue_buttons(t, true, cx))
     }
-
     pub(super) fn restore_action(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
         self.move_button(
             t,
@@ -1221,10 +1078,10 @@ impl Board {
                     "revise" | "" if d["continued"] == true && d["feedback"].is_null() => {
                         "已继续处理"
                     }
-                    "accept" => "已验收",
+                    "accept" => "已完成",
                     "abandon" => "已停止",
                     "revise" => "已要求修改",
-                    _ => "未验收",
+                    _ => "已提交",
                 };
                 body = body.child(text(
                     format!(
@@ -1515,20 +1372,20 @@ mod tests {
         assert_eq!(t.lane(), 0);
         t.card.as_mut().unwrap().running = 0;
         assert_eq!(t.lane(), 0);
-        assert_eq!(t.headline(true), "待验收");
+        assert_eq!(t.headline(true), "等你查看");
         t.delivery.as_mut().unwrap().decision = Some("accept".into());
         assert_eq!(t.lane(), 2);
-        assert_eq!(t.headline(true), "已验收");
+        assert_eq!(t.headline(true), "已完成");
     }
     #[test]
     fn viewing_keeps_acceptance_until_a_new_turn() {
         let mut t = card();
         t.card.as_mut().unwrap().running = 0;
-        assert_eq!(t.completion(), Some("accept"));
+        assert!(!t.ended());
         t.delivery.as_mut().unwrap().decision = Some("accept".into());
         t.card.as_mut().unwrap().running = 1;
         assert_eq!(t.lane(), 2);
-        assert_eq!(t.completion(), None);
+        assert!(t.ended());
         t.state = "working".into();
         assert!(!t.accepted());
         assert_eq!(t.lane(), 1);

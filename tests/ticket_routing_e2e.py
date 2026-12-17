@@ -37,6 +37,19 @@ class Routing(Review):
             and not self.ticket(ticket).get("queuedSessions"),
         )
 
+    def test_manual_submission_stays_manual_after_accepting_recommendation(self):
+        t=self.create()
+        self.wait_for("first result",lambda:self.ticket(t)["state"]=="delivered")
+        data=dict(self.packet(),manual=True)
+        self.ok(self.post("submit",self.chosen(data,self.offered(data))))
+        self.assertEqual(self.ticket(t)["queue"]["mode"],"normal")
+        (self.directory/"release").touch()
+        self.wait_for("manual followup",lambda:self.ticket(t)["queue"]["mode"]=="manual")
+        self.assertEqual(self.ticket(t)["state"],"queued")
+        self.assertEqual(len(self.observations("board-router")),1)
+        self.ok(self.post("queue",dict(action="auto",ticketId=t,revision=self.ticket(t)["revision"])))
+        self.finish(t,2)
+
     def test_two_choices_only_one_winner(self):
         t = self.create()
         self.wait_for("first delivery", lambda: self.ticket(t)["state"] == "delivered")
@@ -223,6 +236,11 @@ class Routing(Review):
         self.assertEqual(send(3)["state"], "recorded")
         self.assertEqual(self.ticket(t)["delivery"]["decision"], "accept")
         self.assertEqual(len(self.observations("research")), 2)
+        self.ok(self.post("queue",dict(ticketId=t,revision=self.ticket(t)["revision"],action="continue",text="New question")))
+        self.finish(t, 3)
+        latest=self.observations("research")[-1]
+        self.assertEqual((latest["text"],latest["references"]),("New question",[]))
+        self.assertEqual(self.ticket(t)["scope"],"research")
 
     def test_distinct_external_events_same_item_and_restarts(self):
         self.start_gateway()
@@ -310,7 +328,7 @@ class Routing(Review):
         old = self.ok(self.post("submit", data))
         self.kill_gateway()
         self.start_gateway()
-        self.assertEqual(self.migration_history()[-1][0], 20)
+        self.assertEqual(self.migration_history()[-1][0], 21)
         self.assertEqual(self.ok(self.post("submit", data)), old)
         self.assertEqual(
             self.offered(dict(self.submission(self.options()), route={}))["ticketId"], old["ticketId"]

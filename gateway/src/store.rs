@@ -11,6 +11,7 @@ use uuid::Uuid;
 pub mod board;
 pub mod conversation;
 pub mod handoff;
+pub mod queue;
 pub mod review;
 pub mod routing;
 pub mod visibility;
@@ -203,6 +204,7 @@ pub struct Target {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub order_revision: i64,
     pub views: visibility::Views,
     #[serde(skip_serializing_if = "Option::is_none")]
     occupied_hint: Option<i64>,
@@ -214,6 +216,7 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    queue: queue::Position,
     #[serde(skip_serializing_if = "Option::is_none")]
     clarification: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -439,7 +442,8 @@ pub fn upgrade_blocker(db: &Connection) -> rusqlite::Result<&'static str> {
         WHEN EXISTS(SELECT 1 FROM runs WHERE state IN ('active','unknown')) THEN 2
         WHEN EXISTS(SELECT 1 FROM run_effect_claims) OR EXISTS(SELECT 1 FROM ticket_children WHERE state IN ('running','unknown')) THEN 3
         WHEN EXISTS(SELECT 1 FROM sessions WHERE seen>=?1) THEN 4
-        WHEN EXISTS(SELECT 1 FROM tickets t WHERE visibility='board' AND paused=0 AND (state IN ('queued','ready','verification_ready')
+        WHEN EXISTS(SELECT 1 FROM tickets t WHERE visibility='board' AND paused=0 AND finished_at IS NULL
+                AND queue_mode IN ('normal','auto') AND (state IN ('queued','ready','verification_ready')
                 OR EXISTS(SELECT 1 FROM ticket_routes x WHERE x.ticket=t.id AND x.state='queued'))) THEN 5
         ELSE 0 END",[now()-LEASE_SECONDS],|r|r.get(0))?;
     Ok(match code {
@@ -453,6 +457,9 @@ pub fn upgrade_blocker(db: &Connection) -> rusqlite::Result<&'static str> {
 }
 
 pub struct Store {
+    next_hint: Option<(i64, Option<String>, std::time::Instant)>,
+    permit: Option<queue::Permit>,
+    idle: std::collections::HashMap<String, handoff::Idle>,
     db: Connection,
     _instance_lock: File,
     notifications_enabled: bool,
@@ -513,6 +520,9 @@ impl Store {
         tx.commit()?;
         let mut store = Self {
             db,
+            next_hint: None,
+            permit: None,
+            idle: Default::default(),
             _instance_lock: lock,
             notifications_enabled,
             draining: false,
@@ -743,7 +753,8 @@ impl Store {
             )
             .optional()?
             .ok_or(Failure::Missing)?;
-        if matches!(state.as_str(), "stopped" | "parked")
+        if queue::closed(&self.db, ticket)?
+            || matches!(state.as_str(), "stopped" | "parked")
             || (state == "delivered" && (paused || !current))
             || revision != actual
             || handoff::saved(&self.db, ticket)?.is_some()
@@ -752,7 +763,7 @@ impl Store {
         }
         if current != paused {
             self.db.execute(
-                "UPDATE tickets SET paused=?2, revision=revision+1 WHERE id=?1",
+                "UPDATE tickets SET paused=?2, queue_mode=CASE WHEN NOT ?2 AND queue_mode='manual' THEN 'normal' ELSE queue_mode END,revision=revision+1 WHERE id=?1",
                 params![ticket, paused],
             )?;
         }
@@ -833,7 +844,7 @@ impl Store {
         let tx = self.db.transaction()?;
         let (state, scope, current): (String, String, u64) = tx.query_row(
             "SELECT t.state,t.scope,t.decision_revision FROM tickets t JOIN sessions s ON s.ticket_id=t.id
-             WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.run IS NULL AND s.seen>=?4",
+             WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.run IS NULL AND s.seen>=?4 AND t.finished_at IS NULL",
             params![decision.ticket_id, decision.session_id, decision.instance_id, now()-LEASE_SECONDS],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?.ok_or(Failure::Conflict)?;
@@ -891,10 +902,10 @@ impl Store {
             self.validate_worker(&session.ticket_id, token)?;
         }
         let (run, decision_revision, ticket_revision, text, body): (Option<String>, u64, i64, String, Option<String>) = self.db.query_row(
-            "SELECT s.run,t.decision_revision,t.revision,coalesce(json_extract(x.request,'$.text'),t.text),coalesce(x.request,r.body) FROM tickets t JOIN sessions s ON t.id=s.ticket_id
+            "SELECT s.run,t.decision_revision,t.revision,coalesce((SELECT request_text FROM board_targets WHERE ticket_id=t.id),json_extract(x.request,'$.text'),t.text),coalesce(x.request,r.body) FROM tickets t JOIN sessions s ON t.id=s.ticket_id
              LEFT JOIN receipts r ON r.ticket_id=t.id LEFT JOIN ticket_routes x ON x.ticket=t.id AND x.state='current'
              WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.seen>=?4
-             AND t.state<>'stopped' AND (t.paused=0 OR NOT EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=t.id))",
+             AND t.finished_at IS NULL AND t.state<>'stopped' AND (t.paused=0 OR NOT EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=t.id))",
             params![session.ticket_id, session.session_id, session.instance_id, now()-LEASE_SECONDS],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional()?.ok_or(Failure::Conflict)?;
@@ -939,7 +950,7 @@ impl Store {
             .query_row(
                 "SELECT t.state,t.scope,t.revision,t.decision_revision,t.paused FROM tickets t
              JOIN sessions s ON s.ticket_id=t.id WHERE s.ticket_id=?1 AND s.id=?2
-             AND s.instance=?3 AND s.run IS NULL AND s.seen>=?4",
+             AND s.instance=?3 AND s.run IS NULL AND s.seen>=?4 AND t.finished_at IS NULL",
                 params![
                     input.ticket_id,
                     input.session_id,
@@ -998,7 +1009,7 @@ impl Store {
             params![input.ticket_id,input.event_id,input.session_id,revision,decisions,input.text],
         )?;
         tx.execute(
-            "UPDATE tickets SET state='queued', waiting='已明确续办，等 Router 复核',revision=revision+1
+            "UPDATE tickets SET state='queued',queue_mode='normal', waiting='已明确续办，等 Router 复核',revision=revision+1
              WHERE id=?1", [&input.ticket_id],
         )?;
         tx.commit()?;
@@ -1214,7 +1225,9 @@ impl Store {
 
     fn validate_worker(&self, ticket: &str, token: &str) -> Result<()> {
         self.bound_worker(ticket, token)?;
-        if conversation::waiting(&self.db, token)? || board::question_id(&self.db, token)?.is_some()
+        if queue::closed(&self.db, ticket)?
+            || conversation::waiting(&self.db, token)?
+            || board::question_id(&self.db, token)?.is_some()
         {
             return Err(Failure::Forbidden);
         }
@@ -1282,7 +1295,11 @@ impl Store {
         } else {
             false
         };
-        if state == "stopped" || (state == "delivered" && worker.is_some() && !viewing) {
+        if !viewing
+            && (state == "stopped"
+                || queue::closed(&tx, &ticket)?
+                || (state == "delivered" && worker.is_some()))
+        {
             return Err(Failure::Conflict);
         }
         let converting = if let Some(claim) = claim {
@@ -1485,7 +1502,10 @@ impl Store {
             tx.commit()?;
             return Ok(());
         }
-        if matches!(state.as_str(), "stopped" | "delivered") || seen < now() - LEASE_SECONDS {
+        if queue::closed(&tx, &report.ticket_id)?
+            || matches!(state.as_str(), "stopped" | "delivered")
+            || seen < now() - LEASE_SECONDS
+        {
             return Err(Failure::Conflict);
         }
 
@@ -1550,6 +1570,13 @@ impl Store {
             "resolve" | "native_finished" => {
                 if !resolve_observation(&tx, report)? {
                     return Ok(());
+                }
+                if report
+                    .tool_outcome
+                    .as_deref()
+                    .is_none_or(|v| matches!(v, "submitted" | "approved" | "denied"))
+                {
+                    queue::answered(&tx, &report.ticket_id)?;
                 }
                 tx.execute("UPDATE tickets SET state='delivered', waiting=NULL WHERE id=?1 AND state='review'
                       AND waiting='独立验证已通过，仍有本人待答'
@@ -1785,6 +1812,7 @@ impl Store {
             "SELECT id,version,summary,kind FROM questions WHERE ticket_id=?1 AND session_id=?2
                 AND pending=1 ORDER BY rowid",
         )?;
+        let order_revision = queue::order(&self.db)?;
         let mut cards = Vec::new();
         let mut rows = tickets.query(params![
             page.ticket_id,
@@ -1850,14 +1878,20 @@ impl Store {
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
             let queued = routing::queued(&self.db, &ticket)?;
+            let mut queue = queue::position(&self.db, &ticket)?;
+            queue.up_next = self
+                .next_hint
+                .as_ref()
+                .is_some_and(|(v, id, _)| *v == order_revision && id.as_ref() == Some(&ticket));
             cards.push(TicketView {
+                queue,
                 clarification: if state == "clarify" {
                     Some(board::clarification(&self.db, &ticket, launch)?)
                 } else {
                     None
                 },
                 queued_sessions: (queued > 0).then_some(queued),
-                reopen: if matches!(state.as_str(), "delivered" | "parked") {
+                reopen: if matches!(state.as_str(), "delivered" | "parked" | "stopped") {
                     conversation::candidate(&self.db, &ticket, launch)?
                 } else {
                     None
@@ -1895,6 +1929,7 @@ impl Store {
             });
         }
         Ok(Snapshot {
+            order_revision,
             occupied_hint: self
                 .occupied_hint
                 .filter(|v| reminders::now_ms() - *v < 30000),
@@ -1927,20 +1962,31 @@ impl Store {
         self.reconcile_console_jobs()?;
         let tx = self.db.transaction()?;
         if let Some((ticket, _)) = discussion {
-            if board::clarification(&tx,ticket,Some(launch))? != "question"
+            if queue::closed(&tx,ticket)? || board::clarification(&tx,ticket,Some(launch))? != "question"
                 || handoff::saved(&tx,ticket)?.is_some() || child_work::has_unsettled_children(&tx,ticket)?
                 || tx.query_row("SELECT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND pending
                     UNION ALL SELECT 1 FROM run_effect_claims c JOIN runs r ON c.run_token=r.token WHERE r.ticket_id=?1)",
                     [ticket],|r|r.get::<_,bool>(0))?{return Err(Failure::Conflict)}
         } else {
+            queue::advance(&tx, launch)?;
             advance_yielded(&tx)?;
             routing::advance(&tx)?;
         }
         let limit = limits::view(&tx)?;
-        if limit.occupied >= limit.limit {
+        // When saturated, show the same eligible primary that the real scheduler
+        // would pick. A preview never claims resources or changes a ticket.
+        let preview = discussion.is_none() && limit.occupied >= limit.limit;
+        let order = queue::order(&tx)?;
+        if preview
+            && self
+                .next_hint
+                .as_ref()
+                .is_some_and(|(v, _, at)| *v == order && at.elapsed() < Duration::from_secs(2))
+        {
             tx.commit()?;
             return Ok(None);
         }
+        self.next_hint = None;
         let candidates = {
             let mut query = tx.prepare(
                 "SELECT t.id,t.state,coalesce(b.request_text,json_extract(x.request,'$.text'),t.text),coalesce(x.request,r.body),
@@ -1950,11 +1996,14 @@ impl Store {
              LEFT JOIN board_targets b ON b.ticket_id=t.id
              LEFT JOIN ticket_routes x ON x.ticket=t.id AND x.state='current'
              WHERE t.visibility='board' AND (r.body IS NOT NULL OR b.ticket_id IS NOT NULL)
-                AND ((?1 IS NULL AND t.state IN ('queued','ready','verification_ready'))
+                AND t.finished_at IS NULL
+                AND ((?1 IS NULL AND t.state IN ('queued','ready','verification_ready')
+                    AND t.queue_mode IN ('normal','auto') AND (NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending)
+                       OR EXISTS(SELECT 1 FROM session_parks p WHERE p.ticket_id=t.id AND p.status='queued')))
                    OR (t.id=?1 AND t.revision=?2 AND t.state='clarify' AND b.ticket_id IS NOT NULL))
                 AND t.paused=0 AND NOT EXISTS (
                     SELECT 1 FROM runs x WHERE x.ticket_id=t.id AND x.state IN ('active','unknown'))
-             ORDER BY t.rowid",
+             ORDER BY t.queue_pos,t.rowid",
             )?;
             query
                 .query_map(
@@ -1977,12 +2026,16 @@ impl Store {
         let mut next = None;
         for (ticket, state, text, event, scope, revision, profile_id, profile_pin) in candidates {
             if tx.query_row("SELECT EXISTS(SELECT 1 FROM ticket_routes WHERE ticket=?1 AND state='current' AND actor IN ('owner','listener') AND request IS NOT NULL AND config IS NOT ?2)",params![ticket,launch.config_key],|r|r.get::<_,bool>(0))?{
+                if preview {continue}
                 tx.execute("UPDATE tickets SET state='review',waiting='启动配置已变化，请核对原授权',revision=revision+1 WHERE id=?1",[&ticket])?;
                 continue;
             }
             let board = match board::target(&tx, &ticket, launch) {
                 Ok(target) => target,
                 Err(Failure::Invalid | Failure::Conflict | Failure::Forbidden) => {
+                    if preview {
+                        continue;
+                    }
                     tx.execute("UPDATE tickets SET state='review',waiting='工作目录或启动配置已变化，请核对',revision=revision+1 WHERE id=?1",[&ticket])?;
                     continue;
                 }
@@ -1992,6 +2045,9 @@ impl Store {
             {
                 Ok(project) => project,
                 Err(_) => {
+                    if preview {
+                        continue;
+                    }
                     tx.execute(
                         "UPDATE tickets SET state='review',waiting='项目运行配置已变化，待本人核对',
                          revision=revision+1 WHERE id=?1", [&ticket],
@@ -2005,6 +2061,9 @@ impl Store {
                 _ => Role::Verifier,
             };
             if role == Role::Verifier && launch.verifier_args(project).is_none() {
+                if preview {
+                    continue;
+                }
                 tx.execute(
                     "UPDATE tickets SET state='review',waiting='缺少原项目独立验证配置，待核对',
                      revision=revision+1 WHERE id=?1",
@@ -2029,6 +2088,9 @@ impl Store {
                 Vec::new()
             };
             if resources::blocked_except(&tx, &effects, &transferable)? {
+                if preview {
+                    continue;
+                }
                 tx.execute(
                     "UPDATE tickets SET waiting='等待工作树或测试环境可用',revision=revision+1
                      WHERE id=?1 AND waiting IS NOT '等待工作树或测试环境可用'",
@@ -2049,6 +2111,15 @@ impl Store {
                 transferable,
             ));
             break;
+        }
+        if preview {
+            self.next_hint = Some((
+                order,
+                next.as_ref().map(|row| row.1.clone()),
+                std::time::Instant::now(),
+            ));
+            tx.commit()?;
+            return Ok(None);
         }
         let Some((
             mut board,
@@ -2129,6 +2200,9 @@ impl Store {
              yielding_run=CASE WHEN ?4 THEN NULL ELSE yielding_run END WHERE id=?1",
             params![ticket_id, state, waiting, role == Role::Worker],
         )?;
+        if discussion.is_none() {
+            tx.execute("UPDATE tickets SET queue_mode='normal' WHERE id=?1 AND queue_mode='auto' AND ?2<>'router'",params![ticket_id,role.name()])?;
+        }
         let references = event
             .map(|v| {
                 serde_json::from_str::<Inbox>(&v)
@@ -2228,7 +2302,7 @@ impl Store {
             return Ok(true);
         }
         Ok(self.db.query_row(
-            "SELECT state='stopped' OR EXISTS(SELECT 1 FROM worker_info WHERE run=?2 AND request='interrupt') FROM tickets WHERE id=?1",
+            "SELECT (state='stopped' AND NOT EXISTS(SELECT 1 FROM conversation_opens WHERE run=?2)) OR EXISTS(SELECT 1 FROM worker_info WHERE run=?2 AND request='interrupt') FROM tickets WHERE id=?1",
             params![run.ticket_id,run.token],
             |row| row.get(0),
         )?)
@@ -2241,6 +2315,7 @@ impl Store {
         proof: Option<(String, String)>,
         attempt: &mut Attempt,
     ) -> Result<()> {
+        self.idle.remove(&run.token);
         if self.stopped(run)? {
             attempt.stop()
         }
@@ -2287,6 +2362,23 @@ impl Store {
             return Err(Failure::Conflict);
         }
         tx.execute("UPDATE sessions SET seen=-1 WHERE run=?1", [&run.token])?;
+        // A late result must not revive an ended round, even for a Router or a verifier.
+        if queue::closed(tx,&run.ticket_id)? && !tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_opens WHERE run=?1 AND ending IS NOT NULL)",[&run.token],|r|r.get::<_,bool>(0))? {
+            tx.execute("DELETE FROM conversation_opens WHERE run=?1",[&run.token])?;
+            let clean=matches!(result,Completion::Exited) && !attempt.was_stopped();
+            tx.execute("UPDATE worker_info SET journal_digest=?2 WHERE run=?1",params![run.token,
+                if clean {proof.as_ref().map(|(_,d)|d.as_str()).unwrap_or("")}else{""}])?;
+            if run.role==Role::Child {
+                tx.execute("UPDATE ticket_children SET state=?2 WHERE run_token=?1",params![run.token,if run_state=="done"{"stopped"}else{"unknown"}])?;
+            }
+            if clean || matches!(result,Completion::NotStarted) || (run.role==Role::Router && run_state=="done"){
+                resources::release_confirmed(tx,&run.token,&run.effects)?;
+            }else{
+                resources::mark_uncertain(tx,&run.token)?;
+            }
+            queue::settle(tx,&run.ticket_id)?;
+            return Ok(())
+        }
         if run.role == Role::Worker && run.board.is_some() {
             let clean = matches!(result, Completion::Exited) && !attempt.was_stopped();
             tx.execute(
@@ -2685,7 +2777,7 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
             }
             child_work::reserve(db, &child.id, &token)?;
             db.execute(
-                "UPDATE tickets SET revision=revision+1 WHERE id=?1",
+                "UPDATE tickets SET queue_mode='normal',revision=revision+1 WHERE id=?1",
                 [&child.ticket_id],
             )?;
             let references = if origin == "{}" {
@@ -2743,7 +2835,7 @@ fn advance_yielded(db: &Connection) -> rusqlite::Result<()> {
                  SELECT 1 FROM ticket_children c WHERE c.ticket_id=t.id
                  AND c.decision_revision=t.decision_revision AND c.state IN ('unknown','stopped'))
          FROM tickets t JOIN runs r ON r.token=t.yielding_run AND r.state='done'
-         WHERE t.state='waiting_children' AND NOT EXISTS(
+         WHERE t.state='waiting_children' AND t.finished_at IS NULL AND t.queue_mode IN ('normal','auto') AND NOT EXISTS(
             SELECT 1 FROM ticket_children c WHERE c.ticket_id=t.id AND c.state IN ('queued','running','reported'))",
     )?;
     let ready = statement
@@ -2773,6 +2865,9 @@ fn primary_binding(
     session: &SessionRef,
     worker: Option<&str>,
 ) -> Result<(Option<String>, Option<String>, String)> {
+    if queue::closed(db, &session.ticket_id)? {
+        return Err(Failure::Conflict);
+    }
     let (run, primary, profile, pin, state): (Option<String>,bool,Option<String>,Option<String>,String) = db.query_row(
         "SELECT s.run, COALESCE(r.role='worker' AND r.state='active', FALSE), t.profile_id,t.profile_pin,t.state
          FROM sessions s JOIN tickets t ON t.id=s.ticket_id LEFT JOIN runs r ON r.token=s.run

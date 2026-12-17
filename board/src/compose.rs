@@ -13,6 +13,8 @@ enum Panel {
 pub(super) struct Composer {
     panel: Option<Panel>,
     settings: Option<Settings>,
+    manual: bool,
+    idle: Entity<TagInput>,
     draft_dir: Option<String>,
     folder_picked: bool,
     once: Option<String>,
@@ -39,6 +41,9 @@ pub(super) struct Composer {
 impl Composer {
     pub(super) fn new(cx: &mut Context<Board>) -> Self {
         let request = cx.new(|cx| TagInput::editor(cx, "想让 OMP 做什么？", 4));
+        let idle = cx.new(|cx| TagInput::editor(cx, "分钟", 1));
+        cx.observe(&idle, |_: &mut Board, _, cx| cx.notify())
+            .detach();
         let search = cx.new(|cx| TagInput::editor(cx, "搜索标题、目录或输入完整会话 ID", 1));
         cx.observe(&request, |_: &mut Board, _, cx| cx.notify())
             .detach();
@@ -60,6 +65,8 @@ impl Composer {
         .detach();
         Self {
             request,
+            manual: false,
+            idle,
             search,
             panel: None,
             settings: None,
@@ -350,6 +357,12 @@ impl Board {
                 match reply {
                     Ok((options, retry)) => {
                         draft.draft_dir = options.cwd.clone();
+                        draft.idle.update(cx, |v, cx| {
+                            v.replace_all(options.idle_minutes.to_string(), cx)
+                        });
+                        if !settings {
+                            draft.manual = retry.as_ref().is_some_and(|r| r.manual);
+                        }
                         draft.folder_picked = false;
                         if !settings {
                             if let Some(request) = &retry {
@@ -548,6 +561,40 @@ impl Board {
         cx.notify();
     }
 
+    fn save_idle(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        let (Some(client), Some(settings)) = (self.client.clone(), self.composer.settings.clone())
+        else {
+            return;
+        };
+        if self.composer.busy {
+            return;
+        }
+        self.composer.busy = true;
+        self.composer.error = None;
+        let generation = self.composer.generation;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |b, cx| {
+            let result = executor
+                .spawn(async move { client.save_idle(&settings, minutes) })
+                .await;
+            let _ = b.update(cx, |b, cx| {
+                let d = &mut b.composer;
+                if d.generation != generation {
+                    return;
+                }
+                d.busy = false;
+                match result {
+                    Ok(v) => {
+                        d.settings = Some(v);
+                    }
+                    Err(e) => d.error = Some(e.message().into()),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
     fn save_directory(&mut self, cx: &mut Context<Self>) {
         let draft = &mut self.composer;
         if draft.busy || self.sync != SyncState::Current || !draft.folder_picked {
@@ -715,6 +762,7 @@ impl Board {
         };
         let retry = draft.retry.is_some();
         let input = draft.retry.clone().unwrap_or_else(|| Submission {
+            manual: draft.manual && draft.target.is_none(),
             event_id: uuid::Uuid::new_v4().to_string(),
             instance: settings.instance.clone(),
             revision: settings.revision,
@@ -1176,6 +1224,49 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.save_directory(cx))),
                         )
                 });
+                if draft.panel == Some(Panel::Settings) {
+                    let minutes = draft
+                        .idle
+                        .read(cx)
+                        .value()
+                        .unwrap_or_default()
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|v| *v <= 1440);
+                    let ready = enabled && minutes.is_some_and(|m| m != pref.idle_minutes);
+                    panel = panel.child(
+                        column()
+                            .gap(px(5.))
+                            .flex_shrink_0()
+                            .child(
+                                row()
+                                    .gap(px(8.))
+                                    .child(text("待答会话空闲", 14., INK))
+                                    .child(div().w(px(81.)).child(draft.idle.clone()))
+                                    .child(text("分钟后休眠", 14., INK))
+                                    .child(button("save-idle", "应用", None, ready).on_click(
+                                        cx.listener(move |b, _, _, cx| {
+                                            if ready {
+                                                b.save_idle(minutes.unwrap(), cx)
+                                            }
+                                        }),
+                                    )),
+                            )
+                            .child(
+                                text(
+                                    if minutes.is_none() {
+                                        "请输入 0 到 1440 的整数。"
+                                    } else {
+                                        "仅在无人查看、可以安全保存时退出。填 0 关闭自动休眠。"
+                                    },
+                                    13.,
+                                    if minutes.is_none() { AMBER } else { MUTED },
+                                )
+                                .whitespace_normal(),
+                            ),
+                    )
+                }
                 #[cfg(windows)]
                 if draft.panel == Some(Panel::Settings) {
                     panel = panel
@@ -1463,7 +1554,7 @@ impl Board {
                         project,
                         short_id(&rec.ticket_id),
                         rec.sessions,
-                        if rec.completed { " · 已验收" } else { "" }
+                        if rec.completed { " · 已完成" } else { "" }
                     );
                     let valid = enabled && !draft.loading;
                     let entry = column()
@@ -1527,48 +1618,79 @@ impl Board {
                     } else {
                         "Ctrl + Enter 提交"
                     };
-                    panel = panel.child(body).child(
-                        row()
-                            .gap(px(8.))
-                            .child(
-                                text(
-                                    status,
-                                    12.,
-                                    if !pref.dispatch || pending {
-                                        AMBER
-                                    } else {
-                                        MUTED
-                                    },
-                                )
-                                .flex_1()
-                                .whitespace_normal(),
+                    panel = panel
+                        .child(body)
+                        .when(pref.dispatch && draft.target.is_none() && !pending, |p| {
+                            p.child(
+                                row()
+                                    .gap(px(10.))
+                                    .child(
+                                        button(
+                                            "manual-start",
+                                            if draft.manual {
+                                                "□ 按顺序自动执行"
+                                            } else {
+                                                "☑ 按顺序自动执行"
+                                            },
+                                            None,
+                                            enabled,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |b, _, _, cx| {
+                                                if enabled {
+                                                    b.composer.manual = !b.composer.manual;
+                                                    cx.notify()
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                    .when(draft.manual, |r| {
+                                        r.child(text("新卡先放入 Backlog", 13., MUTED))
+                                    }),
                             )
-                            .child(
-                                button(
-                                    "submit-task",
-                                    if draft.busy {
-                                        "处理中…"
-                                    } else if pending {
-                                        "检查并补发"
-                                    } else if draft.target.is_some() {
-                                        "加入原卡"
-                                    } else if !pref.dispatch {
-                                        "保存任务"
-                                    } else {
-                                        "提交任务"
-                                    },
-                                    Some(TEAL),
-                                    enabled && draft.valid(cx),
+                        })
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(
+                                    text(
+                                        status,
+                                        12.,
+                                        if !pref.dispatch || pending {
+                                            AMBER
+                                        } else {
+                                            MUTED
+                                        },
+                                    )
+                                    .flex_1()
+                                    .whitespace_normal(),
                                 )
-                                .on_click(cx.listener(
-                                    |b, e: &ClickEvent, _, cx| {
-                                        if e.click_count() == 1 {
-                                            b.submit_task(cx)
-                                        }
-                                    },
-                                )),
-                            ),
-                    );
+                                .child(
+                                    button(
+                                        "submit-task",
+                                        if draft.busy {
+                                            "处理中…"
+                                        } else if pending {
+                                            "检查并补发"
+                                        } else if draft.target.is_some() {
+                                            "加入原卡"
+                                        } else if !pref.dispatch {
+                                            "保存任务"
+                                        } else {
+                                            "提交任务"
+                                        },
+                                        Some(TEAL),
+                                        enabled && draft.valid(cx),
+                                    )
+                                    .on_click(cx.listener(
+                                        |b, e: &ClickEvent, _, cx| {
+                                            if e.click_count() == 1 {
+                                                b.submit_task(cx)
+                                            }
+                                        },
+                                    )),
+                                ),
+                        );
                 }
             }
         } else if draft.loading {

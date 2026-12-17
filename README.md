@@ -4,17 +4,17 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
-## 下一版交互设计
+## v0.1.13 本地构建
 
-[试用四列看板](docs/poc/017-backlog/board.html) · [放回、排队与临时超限](docs/poc/017-backlog/README.md)。放回进行中的卡时，可选择按顺序执行或暂不执行。放回的待处理卡仍等你回复。打开会话满额时，可选择仅本次临时超限。这是离线交互稿，以下版本仍使用三列看板。
+**四列看板已接入正式程序。** 从 Backlog 拖动排序，进行中可放回。暂时答不了的问题，拖回 Backlog 后仍等你回复。任何阶段点「完成」都能结束本轮，日后在原卡点「继续」。手动打开会话满额时可以选择「仍然打开」，只对本次有效。
 
-## v0.1.12 本地构建
-
-看板任务分派时，Router 有普通问题要问，点「打开会话」直接在 OMP 里答复。看板去掉了「补充说明」和「暂停后续步骤」两个常规入口。仍由你决定「完成」或「停止任务」，旧版已暂停的卡保留「继续任务」。[操作和限制](docs/releases/board-tasks.md#在终端回答问题)
-
-数据库沿用 V20。升级前请备份数据库和配置，并配套使用新版 `app/omp/workbench.ts`。以下公开下载仍为 v0.1.11。
+- 受管主会话仅剩一个可保存的文字问题时，断开查看器、连续空闲 10 分钟后会自动保存退出。按 `Ctrl+]` 只断开查看器。在「设置」修改分钟数并点「应用」，填 0 关闭自动休眠。回到原卡点「打开会话」即可继续。审批、草稿、异步任务和多项待答不自动休眠。
+- 本地版包含 v0.1.12 的 Router 首问接入。使用同包的程序和 `app/omp/workbench.ts`。**首次启动会把数据库升级到 V21。先退出工作台，备份数据库和启动配置。v0.1.12 和更早版本无法打开升级后的库。**
+- [操作指南](docs/releases/board-tasks.md#排队放回和完成) · [实现及验证范围](docs/verification.md#四列看板联测目标) · [设计取舍](docs/architecture.md#d59-四列看板与可继续的任务) · [早期离线交互稿](docs/poc/017-backlog/board.html)
 
 ## Windows x64 · v0.1.11
+
+以下操作对应旧版公开包。
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.11/omp-agent-workbench-v0.1.11-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.11/omp-agent-workbench-v0.1.11-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.11)
 

@@ -18,6 +18,8 @@ const boardArg = process.argv.find(argument => argument.startsWith("--board-fixt
 const boardFixture = boardArg && resolve(boardArg.slice("--board-fixture=".length));
 const restartManual = process.argv.includes("--restart-manual");
 const boardApproval = process.argv.includes("--board-approval");
+const sleepTest=process.argv.includes("--auto-sleep");
+const finishRound=process.argv.includes("--finish-round")||process.argv.includes("--card-flow");
 const lifecycle = process.argv.includes("--session-lifecycle");
 const routerQuestion = process.argv.includes("--router-question");
 const viewerTest = process.argv.includes("--viewer-test");
@@ -473,6 +475,11 @@ await withTerminals(import.meta.path, root => {
         assert.equal((await post("terminal",{...req,instanceId:"stale"})).status,409);
         assert.equal((await receive("/v2/board/save-session",req,source)).status,403);
         await Bun.sleep(1200);
+        if (sleepTest){
+          const prefs=(await post("settings")).body;
+          assert.equal(prefs.idleMinutes,10);
+          assert.equal((await post("settings",{instance:prefs.instance,revision:prefs.revision,idleMinutes:1})).status,200);
+        }
         if (process.argv.includes("--follow")) {
           const viaBoard=process.argv.includes("--card-flow");
           const card=async (name)=>{
@@ -487,8 +494,29 @@ await withTerminals(import.meta.path, root => {
             assert.equal((await receive("/v2/board/reopen",action,source)).status,403);
             if(viaBoard)await card("reopen"+(++wake));
             else {
-              const receipt=await post("reopen",action);
-              assert.equal(receipt.status,200,JSON.stringify({receipt,t:await read()}));
+              if(finishRound && before.queue.finished && wake++===0){
+                // An isolated unknown reservation counts until reconciled.
+                const {Database}=await import("bun:sqlite");
+                const db=new Database(join(root,"workbench.sqlite"));
+                try {
+                  db.exec("INSERT INTO tickets(id,title,text,tags,state) VALUES('held','hold','hold','[]','unknown'); INSERT INTO runs(token,ticket_id,role,state) VALUES('held','held','worker','unknown')");
+                  const warning=await post("reopen",{...action,capacity:""});
+                  assert.deepEqual([warning.body.occupied,warning.body.limit],[1,1]);
+                  assert.ok(warning.body.capacity && !(await read()).card.running);
+                  const receipt=await post("reopen",{...action,capacity:warning.body.capacity});
+                  assert.equal(receipt.status,200,JSON.stringify(receipt));
+                  const during=(await snapshot()).executionLimit;
+                  assert.deepEqual([during.occupied,during.limit],[2,1]);
+                  assert.equal((await post("reopen",{...action,capacity:warning.body.capacity})).status,409);
+                  console.log("PASS explicit one-use exceed, unchanged limit, no duplicate");
+                } finally {
+                  db.exec("DELETE FROM runs WHERE token='held';DELETE FROM tickets WHERE id='held'");
+                  db.close();
+                }
+              }else{
+                const receipt=await post("reopen",action);
+                assert.equal(receipt.status,200,JSON.stringify({receipt,t:await read()}));
+              }
             }
             const active=await assertStep(t=>t.sessions[0].terminal?.viewing,"reopen");
             assert.equal((await post("reopen",action)).status,409);
@@ -529,9 +557,22 @@ await withTerminals(import.meta.path, root => {
             console.log("PASS normal exit before answering preserves the exact question and session");
           }
           if(process.argv.includes("--park-open")) {
-            const saved=await post("save-session",req);
-            assert.equal(saved.status,200);
-            const initial=await assertStep(t=>t.state==="parked","park");
+            if(routerQuestion && sleepTest){
+              await step(6,"");
+              await assertStep(t=>!t.sessions[0].terminal.viewing,"detach first question");
+            }
+            const start=Date.now();
+            if(!sleepTest){
+              const saved=await post("save-session",req);
+              assert.equal(saved.status,200);
+            }
+            const initial=await until(async()=>{const t=await read();return t.state==="parked"&&t},read,sleepTest?880:115);
+            if(sleepTest){
+              assert.ok(Date.now()-start>=59000);
+              assert.equal(initial.card.running,0);
+              assert.equal(initial.sessions[0].questions[0].id,original.questions[0].id);
+              console.log("PASS automatic sleep in",Math.round((Date.now()-start)/1000),"seconds");
+            }
             await reopen(initial);
             await step(0,"");
             const again=await closed();
@@ -556,11 +597,11 @@ await withTerminals(import.meta.path, root => {
             delivery:second.delivery.id,action:"acceptExit",eventId:"accepted-v2"};
           if(viaBoard)await card("complete");
           else {
-            const response=await post("review",owner);
+            const response=finishRound ? await post("queue",{action:"finish",ticketId:first,revision:second.revision}) : await post("review",owner);
             assert.equal(response.status,200,JSON.stringify({response,t:await read()}));
           }
           await closed();
-          await assertStep(t=>t.delivery?.decision==="accept","owner accepted");
+          await assertStep(t=>finishRound?t.queue.finished:t.delivery?.decision==="accept","owner ended");
           const done=await read();
           const folder=process.env.PI_CODING_AGENT_DIR;
           assert.ok(folder.startsWith(root));
@@ -571,13 +612,13 @@ await withTerminals(import.meta.path, root => {
             writeFileSync(paths[0],Buffer.concat([bytes,Buffer.from("\n")]));
             assert.equal((await post("reopen",{...req,revision:done.revision,instanceId:done.sessions[0].instance})).status,409);
             assert.equal((await snapshot()).executionLimit.occupied,0);
-            assert.equal((await read()).delivery.decision,"accept");
+            assert.equal((await read()).delivery.decision,finishRound?null:"accept");
           } finally {writeFileSync(paths[0],bytes);}
           await reopen(done);
           await step(3,"");
           const same=await closed();
           assert.equal(same.delivery.id,done.delivery.id);
-          assert.equal(same.delivery.decision,"accept");
+          assert.equal(same.delivery.decision,finishRound?null:"accept");
           assert.equal(modelEvidence.filter(m=>m.follow).length,2);
           console.log("PASS completed, read only, same delivery, no new model call");
           await reopen(same);
@@ -587,12 +628,13 @@ await withTerminals(import.meta.path, root => {
           assert.notEqual(last.delivery.id,done.delivery.id);
           assert.equal(last.delivery.decision,null);
           const audit=(await receive("/v2/tickets/"+first+"/inspection")).body;
-          assert.deepEqual(audit.history.map(d=>d.decision),[null,"accept","revise"]);
+          assert.deepEqual(audit.history.map(d=>d.decision),[null,finishRound?null:"accept","revise"]);
+          if(finishRound)assert.equal(last.queue.finished,null);
           assert.equal(modelEvidence.filter(m=>m.router).length,1);
           assert.equal(modelEvidence.filter(m=>m.worker).length,routerQuestion?0:1);
           assert.deepEqual(modelEvidence.filter(m=>m.follow).map(m=>m.follow),["firstanswer","myreview","morework"]);
           assert.equal((await snapshot()).tickets.length,1);
-          console.log("PASS re-open completed, keep acceptance, original context, one task and no duplicate");
+          console.log("PASS continued ended card, original context, one task and no duplicate");
           return;
         }
         if(viewerTest){

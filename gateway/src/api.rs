@@ -149,6 +149,7 @@ pub fn routes(app: Shared) -> Router {
         .route("/v2/owner/inbox", post(owner_inbox))
         .route("/v2/owner/receipts/{id}", get(owner_receipt))
         .route("/v2/snapshot", get(snapshot))
+        .route("/v2/board/queue", post(queue_change))
         .route("/v2/board/history", post(history))
         .route("/v2/board/review", post(review_action))
         .route("/v2/tickets/{id}/inspection", get(inspect_task))
@@ -379,6 +380,7 @@ struct Reopen {
     instance_id: String,
     revision: i64,
     confirmed_digest: Option<String>,
+    capacity: Option<String>,
 }
 async fn reopen(
     State(app): State<Shared>,
@@ -423,6 +425,14 @@ async fn reopen(
         }
         let token = {
             let mut db = app.db();
+            if let Some(prompt) = db.manual_capacity(
+                &req.ticket_id,
+                req.revision,
+                &format!("{}:{}:{}", req.session_id, req.instance_id, digest),
+                input.capacity.as_deref(),
+            )? {
+                return Ok(Json(prompt));
+            }
             let run = db.reserve_view(l, &req, &source, &digest)?;
             let token = run.token.clone();
             crate::launch::launch_view(app.clone(), l, &db, run, &app.url);
@@ -501,7 +511,7 @@ async fn save_session(
     #[cfg(windows)]
     {
         // A lost UI connection must not cancel cleanup after we've frozen input.
-        return tokio::spawn(save_until_ack(app, req))
+        return tokio::spawn(save_until_ack(app, req, None))
             .await
             .map_err(|_| Failure::Conflict)?;
     }
@@ -513,12 +523,18 @@ async fn save_session(
 async fn save_until_ack(
     app: Shared,
     req: handoff::SessionAction,
+    auto: Option<i64>,
 ) -> Result<Json<serde_json::Value>> {
     let _action = app.question_action.lock().await;
     let endpoint = app.db().endpoint(&req)?;
     let host = crate::terminal::find(&endpoint.run).ok_or(Failure::Conflict)?;
     host.set_saving(true)?;
-    let marker = match app.db().begin_save(&req, &endpoint) {
+    let pending = {
+        let mut db = app.db();
+        auto.map_or(Ok(()), |settings| db.claim_sleep(&endpoint.run, settings))
+            .and_then(|_| db.begin_save(&req, &endpoint))
+    };
+    let marker = match pending {
         Ok(m) => m,
         Err(e) => {
             let _ = host.set_saving(false);
@@ -741,13 +757,34 @@ async fn inspect_task(
     Ok(Json(app.db().inspect_task(&id, app.launch.as_ref())?))
 }
 
+async fn queue_change(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<crate::store::queue::Change>,
+) -> Result<Json<serde_json::Value>> {
+    app.control(&headers)?;
+    app.db().change_queue(req, app.launch.as_ref())?;
+    Ok(Json(json!({"ok":true})))
+}
+
 async fn sample_tools(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(sample): Json<review::Sample>,
 ) -> Result<Json<serde_json::Value>> {
     let worker = app.worker(&headers)?.ok_or(Failure::Forbidden)?;
-    Ok(Json(app.db().sample(&sample, worker)?))
+    let mut db = app.db();
+    let result = db.sample(&sample, worker)?;
+    #[cfg(windows)]
+    if let Ok(Some((req, settings))) = db.sleep_candidate(&sample, worker) {
+        let owner = app.clone();
+        tokio::spawn(async move {
+            if let Err(Failure::Database(e)) = save_until_ack(owner, req, Some(settings)).await {
+                eprintln!("Gateway idle session save: {e}");
+            }
+        });
+    }
+    Ok(Json(result))
 }
 
 async fn review_action(
@@ -772,6 +809,14 @@ async fn review_action(
             let launch = app.launch.as_ref().ok_or(Failure::Conflict)?;
             let (token, hosted) = {
                 let mut db = app.db();
+                if let Some(prompt) = db.manual_capacity(
+                    &req.ticket_id,
+                    req.revision,
+                    "first",
+                    req.capacity.as_deref(),
+                )? {
+                    return Ok(Json(prompt));
+                }
                 let run = db.discuss(launch, &req.ticket_id, req.revision)?;
                 let token = run.token.clone();
                 let hosted = launch.hosted_worker(run.scope, run.project.as_ref());

@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub route_id: Option<i64>,
     pub ticket_id: String,
     pub event_id: String,
@@ -274,13 +276,14 @@ impl Store {
         let visible = crate::terminal::find(token).is_some_and(|h| h.viewing());
         #[cfg(not(windows))]
         let visible = false;
+        let ending = queue::closed(&tx, &sample.ticket_id)? && opening.is_none();
         let eligible = submitted && (state == "delivered" || opening.is_some());
         let should_exit = eligible
             && !self.draining
             && (request.as_deref() == Some("leave")
                 || (request.as_deref() == Some("defer") && !visible && opening != Some(false)));
         tx.commit()?;
-        Ok(json!({"exit":should_exit,"submitted":eligible}))
+        Ok(json!({"exit":should_exit || ending,"submitted":eligible,"ending":ending}))
     }
 
     pub fn review(
@@ -316,6 +319,9 @@ impl Store {
             return Err(Failure::Invalid);
         }
         visibility::visible(&tx, id)?;
+        if queue::closed(&tx, id)? {
+            return Err(Failure::Conflict);
+        }
         let (state, revision, scope, board_task): (String,i64,String,bool) = tx.query_row(
             "SELECT state,revision,scope,EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=tickets.id)
              FROM tickets WHERE id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
@@ -347,7 +353,7 @@ impl Store {
                 "UPDATE board_targets SET config_key=?2 WHERE ticket_id=?1",
                 params![id, l.config_key],
             )?;
-            tx.execute("UPDATE tickets SET state='queued',revision=revision+1,paused=0,execution=NULL,waiting='等待重新分派',profile_pin=?2 WHERE id=?1",params![id,profile.map(|p|p.pin)])?;
+            tx.execute("UPDATE tickets SET state='queued',queue_mode='normal',revision=revision+1,paused=0,execution=NULL,waiting='等待重新分派',profile_pin=?2 WHERE id=?1",params![id,profile.map(|p|p.pin)])?;
         } else {
             let (version, checked): (i64, bool) = tx
                 .query_row(

@@ -7,6 +7,7 @@ use std::{fs, path::PathBuf};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    pub idle_minutes: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -22,14 +23,17 @@ pub struct Settings {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingUpdate {
+    pub idle_minutes: Option<u32>,
     pub instance: String,
     pub revision: i64,
-    pub cwd: String,
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submission {
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub manual: bool,
     pub instance: String,
     pub event_id: String,
     pub revision: i64,
@@ -351,7 +355,7 @@ impl Store {
             let profile = launch.board_profile(Path::new(&cwd))?;
             if config.is_none() {
                 let tx = self.db.transaction()?;
-                let n=tx.execute("UPDATE tickets SET paused=0,revision=revision+1,profile_id=?3,profile_pin=?4,waiting='等 Router 分派'
+                let n=tx.execute("UPDATE tickets SET paused=0,queue_mode=CASE WHEN queue_mode='manual' THEN 'normal' ELSE queue_mode END,revision=revision+1,profile_id=?3,profile_pin=?4,waiting='等 Router 分派'
                     WHERE id=?1 AND revision=?2 AND state='queued' AND paused=1",
                     params![ticket,revision,profile.as_ref().map(|p|&p.id),profile.as_ref().map(|p|&p.pin)])?;
                 if n != 1 {
@@ -407,10 +411,11 @@ impl Store {
         let launch = launch.filter(|l| l.dispatch_enabled());
         let ready = launch.filter(|l| l.board_enabled());
         Ok(self.db.query_row(
-            "SELECT instance,revision,cwd FROM board_settings WHERE singleton=1",
+            "SELECT instance,revision,cwd,idle_minutes FROM board_settings WHERE singleton=1",
             [],
             |row| {
                 Ok(Settings {
+                    idle_minutes: row.get(3)?,
                     launch_file: launch_file.clone(),
                     worker: launch.map(|l| l.worker_settings(super::Scope::Agent, None)),
                     instance: row.get(0)?,
@@ -431,14 +436,29 @@ impl Store {
         change: SettingUpdate,
         launch: Option<&Launch>,
     ) -> Result<Settings> {
-        let (_, key) = directory(&change.cwd)?;
+        if let Some(minutes) = change.idle_minutes {
+            if minutes > 1440 || change.cwd.is_some() {
+                return Err(Failure::Invalid);
+            }
+            if self.db.execute(
+                "UPDATE board_settings SET idle_minutes=?1,revision=revision+(idle_minutes<>?1)
+              WHERE singleton=1 AND instance=?2 AND revision=?3",
+                params![minutes, change.instance, change.revision],
+            )? != 1
+            {
+                return Err(Failure::Conflict);
+            }
+            return self.settings(launch);
+        }
+        let cwd = change.cwd.ok_or(Failure::Invalid)?;
+        let (_, key) = directory(&cwd)?;
         if let Some(l) = launch.filter(|l| l.dispatch_enabled()) {
-            l.board_profile(Path::new(&change.cwd))?;
+            l.board_profile(Path::new(&cwd))?;
         }
         if self.db.execute(
             "UPDATE board_settings SET cwd=?1,location_key=?2,revision=revision+(cwd IS NOT ?1 OR location_key IS NOT ?2)
            WHERE singleton=1 AND instance=?3 AND revision=?4",
-            params![change.cwd, key, change.instance, change.revision],
+            params![cwd, key, change.instance, change.revision],
         )? != 1
         {
             return Err(Failure::Conflict);
@@ -660,6 +680,12 @@ impl Store {
             tx.execute("INSERT INTO tickets(id,title,text,tags,state,waiting,scope,paused,profile_id,profile_pin)
                 VALUES(?1,?2,?3,'[]',?4,?5,'manual',?6,?7,?8)",
                 params![ticket,title,input.text,state,waiting,paused,pid,pin])?;
+        }
+        if input.manual && !joined && input.clarify.is_none() {
+            tx.execute(
+                "UPDATE tickets SET queue_mode='manual' WHERE id=?1",
+                [&ticket],
+            )?;
         }
         let receipt = Receipt {
             receipt_id: id(),

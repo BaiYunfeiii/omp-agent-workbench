@@ -3,6 +3,7 @@
 mod compose;
 mod diagnostics;
 mod library;
+mod queue;
 #[cfg(windows)]
 #[path = "../../updates/mod.rs"]
 mod updates;
@@ -21,10 +22,11 @@ use gpui::{prelude::*, *};
 use std::{borrow::Cow, time::Duration};
 use tag_input::TagInput;
 
-const LANES: [(&str, &str, u32, u32); 3] = [
+const LANES: [(&str, &str, u32, u32); 4] = [
     ("待我处理", "attention", 0xf5f0e9, 0x925410),
     ("进行中", "progress", 0xeaf0f8, 0x2c58ab),
     ("已结束", "done", 0xe6f2ee, 0x087768),
+    ("Backlog", "clock", 0xedf1f5, 0x526875),
 ];
 const INK: u32 = 0x142f3b;
 const MUTED: u32 = 0x536973;
@@ -370,13 +372,16 @@ struct Board {
     clock_minute: i64,
     tags: Vec<String>,
     selected: Option<String>,
-    lane_scrolls: [ScrollHandle; 3],
+    lane_scrolls: [ScrollHandle; 4],
+    queue_dialog: Option<queue::Prompt>,
+    draft_for: Option<String>,
+    next_text: Entity<TagInput>,
     detail_scroll: ScrollHandle,
     focus: FocusHandle,
     poll_task: Option<Task<()>>,
     action_task: Option<Task<()>>,
     pending: Option<Action>,
-    confirm_stop: Option<u64>,
+
     library: Library,
     notice: Option<(String, bool)>,
     limit_error: Option<&'static str>,
@@ -399,7 +404,13 @@ impl Board {
             Ok(client) => (Some(client), SyncState::Starting),
             Err(problem) => (None, SyncState::Unavailable(problem)),
         };
+        let next_text = cx.new(|cx| TagInput::editor(cx, "接下来想做什么？", 3));
+        cx.observe(&next_text, |_: &mut Self, _, cx| cx.notify())
+            .detach();
         let mut board = Self {
+            next_text,
+            queue_dialog: None,
+            draft_for: None,
             #[cfg(windows)]
             version: version::Version::new(),
             flow: workflow::Workflow::new(),
@@ -419,7 +430,7 @@ impl Board {
             poll_task: None,
             action_task: None,
             pending: None,
-            confirm_stop: None,
+
             library: Library::new(cx),
             notice: None,
             limit_error: None,
@@ -543,7 +554,7 @@ impl Board {
                     self.limit_error = None;
                 }
                 self.sync = SyncState::Unavailable(problem);
-                self.confirm_stop = None;
+
                 false
             }
         };
@@ -568,7 +579,7 @@ impl Board {
             self.library.sheet = None;
             self.library.from_card = false;
             self.notice = None;
-            self.confirm_stop = None;
+
             self.tag_draft = None;
             self.detail_scroll.set_offset(Point::default());
             cx.notify();
@@ -779,7 +790,7 @@ impl Board {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.confirm_stop = None;
+
         self.notice = None;
         self.limit_error = None;
         self.pending = Some(action.clone());
@@ -799,6 +810,17 @@ impl Board {
                     } else if board.selected.is_some() {
                         board.notice = Some(("连接中断，请核对结果后再操作。".into(), true))
                     }
+                    cx.notify();
+                    return;
+                }
+                if let Ok(ActionResult::Capacity(nonce, used, limit)) = &result {
+                    let mut confirmed = action.clone();
+                    match &mut confirmed {
+                        Action::Reopen { capacity, .. } => *capacity = nonce.clone(),
+                        Action::Review { body, .. } => body["capacity"] = serde_json::json!(nonce),
+                        _ => return,
+                    }
+                    board.queue_dialog = Some(queue::Prompt::Capacity(confirmed, *used, *limit));
                     cx.notify();
                     return;
                 }
@@ -829,21 +851,8 @@ impl Board {
                     ) {
                         board.tag_draft = None;
                     }
-                    if let Action::Review { operation, .. } = &action
-                        && result.is_ok()
-                    {
-                        if let Some(t) = action.ticket() {
-                            board.flow.done(t, operation);
-                            if matches!(
-                                action,
-                                Action::Review {
-                                    operation: "accept" | "acceptExit",
-                                    ..
-                                }
-                            ) {
-                                board.flow.quick = true;
-                            }
-                        }
+                    if matches!(action, Action::Review { .. }) && result.is_ok() {
+                        board.flow.done()
                     }
                     let follows_snapshot = matches!(
                         &result,
@@ -853,7 +862,9 @@ impl Board {
                             | ActionResult::Saving)
                     );
                     board.notice = Some(match result {
-                        Ok(ActionResult::Moved { .. }) => unreachable!(),
+                        Ok(ActionResult::Moved { .. } | ActionResult::Capacity(..)) => {
+                            unreachable!()
+                        }
                         Ok(ActionResult::Terminal(true)) => {
                             ("终端已打开。关闭窗口可断开显示。".into(), false)
                         }
@@ -878,6 +889,7 @@ impl Board {
                                         instance: instance.clone(),
                                         revision: *revision,
                                         confirmed_digest: Some(digest),
+                                        capacity: String::new(),
                                     },
                                 ));
                             }
@@ -933,8 +945,23 @@ impl Board {
                             "仍无法确认退出，名额已保留。请检查原进程和工作目录。".into(),
                             true,
                         ),
-                        Ok(ActionResult::StopAccepted) => ("已请求停止".into(), false),
                         Ok(ActionResult::SettingsApplied) => match action {
+                            Action::Queue { op, .. } => {
+                                if op == "continue" {
+                                    board.draft_for = None;
+                                }
+                                if matches!(
+                                    op,
+                                    "finish"
+                                        | "returnAuto"
+                                        | "returnManual"
+                                        | "returnWaiting"
+                                        | "continue"
+                                ) {
+                                    board.flow.quick = true;
+                                }
+                                (String::new(), false)
+                            }
                             Action::Review { operation, .. } => {
                                 (workflow::caption(operation).into(), false)
                             }
@@ -949,7 +976,7 @@ impl Board {
                         ),
                         Err(problem) => (problem.message().into(), true),
                     });
-                    if follows_snapshot {
+                    if follows_snapshot || board.notice.as_ref().is_some_and(|v| v.0.is_empty()) {
                         board.notice = None;
                     }
                 }
@@ -1182,6 +1209,8 @@ impl Board {
         let configure = ticket.needs_config(self.dispatch());
         let pending = ticket.questions().count();
         let key = ticket.id.clone();
+        let anchor = (key.clone(), ticket.queue.as_ref().map_or(0, |q| q.pos));
+        let pos = anchor.1;
         let topics = if ticket.state == "clarify"
             && ticket.questions().next().is_none()
             && ticket.working_directory.is_some()
@@ -1202,7 +1231,8 @@ impl Board {
         };
         let execution_color = match ticket.state.as_str() {
             "failed" => 0xa53024,
-            _ if ticket.lane() == 0 => AMBER,
+            _ if ticket.deferred() || ticket.lane() == 0 => AMBER,
+            _ if ticket.ended() => TEAL,
             "delivered" if ticket.is_delivered() => TEAL,
             "clarify" | "delivered" | "review" => AMBER,
             "stopped" => MUTED,
@@ -1211,13 +1241,19 @@ impl Board {
         };
         column()
             .id(SharedString::from(key.clone()))
+            .when(ticket.lane()==3,|card|card.drag_over::<queue::CardDrag>(move|s,drag,_,_|{
+                if drag.after(pos){s.border_b_2().border_color(rgb(TEAL))}else{s.border_t_2().border_color(rgb(TEAL))}
+            }).on_drop(cx.listener(move|b,item:&queue::CardDrag,_,cx|{
+                cx.stop_propagation();
+                b.drop_on(item,Some((&anchor.0,anchor.1)),cx)
+            })))
             .flex_shrink_0()
             .gap(px(3.))
             .px(px(12.))
             .py(px(9.))
             .rounded(px(11.))
             .border_1()
-            .border_color(rgb(0xe0e5ea))
+            .border_color(rgb(if ticket.deferred(){0xe9ba83}else{0xe0e5ea}))
             .bg(rgb(0xffffff))
             .shadow_sm()
             .cursor_pointer()
@@ -1231,6 +1267,7 @@ impl Board {
             .child(
                 row()
                     .gap(px(6.))
+                    .when(!ticket.ended() && ticket.queue.is_some(),|r|r.child(self.handle(ticket,cx)))
                     .child(
                         self.selectable(
                             format!("title-{}", ticket.id),
@@ -1340,7 +1377,7 @@ impl Board {
                 },
             )
             .when(ticket.card.is_some(), |c| {
-                c.child(self.quick_actions(ticket, cx))
+                c.child(self.queue_buttons(ticket,false,cx))
             })
     }
 
@@ -1348,6 +1385,13 @@ impl Board {
         let (title, symbol, tint, ink) = LANES[index];
         let mut list = column()
             .id(("lane", index))
+            .when(index == 3, |v| {
+                v.drag_over::<queue::CardDrag>(|s, _, _, _| s.bg(rgb(0xdcece7)))
+                    .on_drop(cx.listener(|b, x: &queue::CardDrag, _, cx| b.drop_on(x, None, cx)))
+            })
+            .when(index == 1, |v| {
+                v.on_drop(cx.listener(|b, x: &queue::CardDrag, _, cx| b.prioritize(x, cx)))
+            })
             .gap(px(8.))
             .flex_1()
             .min_h_0()
@@ -1914,156 +1958,6 @@ impl Board {
             }))
     }
 
-    fn stop_control(&self, ticket: &Ticket, cx: &Context<Self>) -> Div {
-        let actionable = self.sync == SyncState::Current && self.pending.is_none();
-        let bar = row()
-            .gap(px(9.))
-            .pt(px(8.))
-            .flex_shrink_0()
-            .justify_end()
-            .border_t_1()
-            .border_color(rgb(0xe9eef4));
-        if let Some(revision) = self.confirm_stop
-            && actionable
-        {
-            let action = Action::Stop {
-                ticket: ticket.id.clone(),
-                revision,
-            };
-            let manual = ticket.scope.as_deref() == Some("manual");
-            let running = ticket.card.as_ref().map_or(0, |c| c.running);
-            let warning = if revision != ticket.revision {
-                "工单已变化，请取消后重新确认".into()
-            } else if manual {
-                "问题将失效。你打开的终端会继续运行。".into()
-            } else if ticket.saved.is_some() {
-                "停止后不能从此卡继续回复。已有成果和工作目录保留。".into()
-            } else if running == 0 {
-                "任务不会再启动，已有改动会保留。".into()
-            } else {
-                format!("将尝试停止 {running} 个运行中的进程。已做的改动会保留。")
-            };
-            bar.child(text(warning, 13., AMBER).whitespace_normal().flex_1())
-                .child(
-                    button("cancel-stop", "取消", None, true).on_click(cx.listener(
-                        |board, _, _, cx| {
-                            board.confirm_stop = None;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    button(
-                        "confirm-stop",
-                        if manual {
-                            "确认结束跟进"
-                        } else {
-                            "确认停止"
-                        },
-                        Some(AMBER),
-                        revision == ticket.revision,
-                    )
-                    .on_click(cx.listener(
-                        move |board, event: &ClickEvent, _, cx| {
-                            if event.click_count() == 1 && board.confirm_stop == Some(revision) {
-                                board.run(action.clone(), cx);
-                            }
-                        },
-                    )),
-                )
-        } else {
-            let label = if matches!(self.pending, Some(Action::Stop { .. })) {
-                "正在叫停"
-            } else if ticket.scope.as_deref() == Some("manual") {
-                "结束跟进"
-            } else if ticket.card.as_ref().is_some_and(|c| c.can_cancel) {
-                "取消任务"
-            } else {
-                "停止任务"
-            };
-            let revision = ticket.revision;
-            bar.when(ticket.can_discuss(), |bar| {
-                bar.child(self.discuss_button(ticket, cx))
-            })
-            .when_some(
-                ticket.saved.as_ref().filter(|p| p.status == "saved"),
-                |bar, _| {
-                    if let Some(a) = ticket.conversation() {
-                        return bar.child(
-                            button("continue-session", "打开会话", Some(TEAL), actionable)
-                                .on_click(cx.listener(move |b, e: &ClickEvent, _, cx| {
-                                    if actionable && e.click_count() == 1 {
-                                        b.run(a.clone(), cx);
-                                    }
-                                })),
-                        );
-                    }
-                    bar.child(text(
-                        if ticket.card.as_ref().is_some_and(|c| c.running > 0) {
-                            "正在打开原会话…"
-                        } else {
-                            "请核对原配置、会话和目录占用。"
-                        },
-                        13.,
-                        AMBER,
-                    ))
-                },
-            )
-            .when_some(
-                ticket
-                    .execution_gate()
-                    .filter(|paused| *paused || ticket.needs_config(self.dispatch()))
-                    .filter(|_| ticket.saved.is_none())
-                    .filter(|_| !matches!(ticket.state.as_str(), "failed" | "unknown" | "review")),
-                |bar, paused| {
-                    let action = Action::Resume {
-                        ticket: ticket.id.clone(),
-                        revision: ticket.revision,
-                    };
-                    if ticket.needs_config(self.dispatch())
-                        || paused
-                            && ticket
-                                .card
-                                .as_ref()
-                                .is_some_and(|c| c.resume_blocked.is_some())
-                    {
-                        return bar.child(
-                            button("view-config", "查看配置步骤", Some(TEAL), actionable)
-                                .on_click(cx.listener(|b, _, w, cx| b.open_guide(w, cx))),
-                        );
-                    }
-                    let caption = if ticket.card.as_ref().is_some_and(|c| c.first_start) {
-                        "开始任务"
-                    } else {
-                        "继续任务"
-                    };
-                    bar.child(
-                        button("execution-gate", caption, None, actionable).on_click(cx.listener(
-                            move |board, event: &ClickEvent, _, cx| {
-                                if actionable && event.click_count() == 1 {
-                                    board.run(action.clone(), cx);
-                                }
-                            },
-                        )),
-                    )
-                },
-            )
-            .child(
-                button("stop", label, None, actionable).on_click(cx.listener(
-                    move |board, event: &ClickEvent, _, cx| {
-                        if event.click_count() == 1
-                            && board.sync == SyncState::Current
-                            && board.pending.is_none()
-                        {
-                            board.confirm_stop = Some(revision);
-                            cx.notify();
-                        }
-                    },
-                )),
-            )
-        }
-    }
-
     fn detail(&self, id: &str, cx: &Context<Self>) -> Div {
         let ticket = self.tickets().iter().find(|ticket| ticket.id == id);
         let mut panel = column()
@@ -2189,7 +2083,7 @@ impl Board {
 
 impl Render for Board {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut lanes: [Vec<&Ticket>; 3] = std::array::from_fn(|_| Vec::new());
+        let mut lanes: [Vec<&Ticket>; 4] = std::array::from_fn(|_| Vec::new());
         for ticket in self.tickets().iter().filter(|ticket| {
             ticket.matches(&self.tags)
                 && (!self.flow.occupied
@@ -2200,6 +2094,7 @@ impl Render for Board {
         }) {
             lanes[ticket.lane()].push(ticket);
         }
+        lanes[3].sort_by_key(|t| t.queue.as_ref().map_or(0, |q| q.pos));
         let visible = lanes.iter().map(Vec::len).sum::<usize>();
         let filters = row()
             .id("filters")
@@ -2254,6 +2149,13 @@ impl Render for Board {
                     cx.stop_propagation();
                     return;
                 }
+                if board.queue_dialog.is_some() {
+                    if key.keystroke.key == "escape" {
+                        board.dismiss_queue(window, cx)
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if board.errors.is_some() {
                     if key.keystroke.key == "escape" {
                         board.errors = None;
@@ -2276,8 +2178,6 @@ impl Render for Board {
                         cx.notify()
                     } else if board.library.sheet.is_some() {
                         board.close_sheet(window, cx)
-                    } else if board.confirm_stop.take().is_some() {
-                        cx.notify()
                     } else if board.tag_draft.is_some() {
                         if board.tag_input.read(cx).value().is_some() {
                             board.request_close(false, window, cx)
@@ -2316,10 +2216,9 @@ impl Render for Board {
                             .flex_1()
                             .min_h_0()
                             .children(
-                                lanes
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, tickets)| self.lane(index, tickets, cx)),
+                                [3, 1, 0, 2]
+                                    .into_iter()
+                                    .map(|i| self.lane(i, &lanes[i], cx)),
                             )
                     }),
             )
@@ -2338,6 +2237,9 @@ impl Render for Board {
             })
             .when(self.composer.opened(), |board| {
                 board.child(self.composer_view(cx))
+            })
+            .when_some(self.queue_dialog.as_ref(), |b, d| {
+                b.child(self.queue_prompt(d, cx))
             })
     }
 }

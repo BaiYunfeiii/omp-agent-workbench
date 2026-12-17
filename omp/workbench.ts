@@ -172,7 +172,7 @@ export default function workbench(pi: ExtensionAPI) {
   // A keystroke or an input hook alone is not a delivered message. Correlate
   // interactive input with a new, persisted user entry on the same branch.
   type Intent = {
-    binding: Binding; text: string; delivery?: number; question?: Question;
+    binding: Binding; text: string; epoch?:number; delivery?: number; question?: Question;
     before?: string; time: number;
   };
   let intents: Intent[] = [];
@@ -218,7 +218,7 @@ export default function workbench(pi: ExtensionAPI) {
     transitioning++;
     try {
       await syncingTurn;
-      const info=await (await post("turn-target",sessionRef(b),true)).json() as {delivery?:number;questions:AssignedQuestion[]};
+      const info=await (await post("turn-target",sessionRef(b),true)).json() as {delivery?:number;ended?:boolean;epoch?:number;questions:AssignedQuestion[]};
       if(!onBoundBranch(b) || closing || saving) return {handled:true};
       const qs=info.questions;
       const item=pinned ? qs.find(q=>q.id===pinned.questionId && q.version===pinned.version && q.nodeId===pinned.nodeId)
@@ -230,7 +230,7 @@ export default function workbench(pi: ExtensionAPI) {
         return {handled:true};
       }
       const question=item && !qs.some(q=>q.kind==="ask" || q.kind==="approval") ? await hydrate(b,item) : undefined;
-      if((waitingForInput && !info.delivery && !question) || (item && !question)) {
+      if((waitingForInput && !info.delivery && !question && info.ended!==true) || (item && !question)) {
         ctx.ui.notify("会话问题已变化，请重新打开对应问题。","warning");
         ctx.ui.setEditorText(e.text);
         return {handled:true};
@@ -241,7 +241,7 @@ export default function workbench(pi: ExtensionAPI) {
         ctx.ui.setEditorText(e.text);
         return {handled:true};
       }
-      intents.push({binding:b,text:e.text.trim(),delivery:info.delivery,question,before,time:Date.now()});
+      intents.push({binding:b,text:e.text.trim(),delivery:info.delivery,epoch:info.epoch,question,before,time:Date.now()});
       focused=undefined;
     } catch(error) {
       if(waitingForInput || submitted===b || pinned || b.questions.size || claim) {
@@ -265,7 +265,7 @@ export default function workbench(pi: ExtensionAPI) {
         if(entry) {
           acknowledging={input:i,node:entry.id};
           try {
-            await post("turn",{...sessionRef(b),node:entry.id,delivery:i.delivery,question:i.question?.questionId,
+            await post("turn",{...sessionRef(b),node:entry.id,delivery:i.delivery,epoch:i.epoch,question:i.question?.questionId,
               version:i.question?.version,anchor:i.question?.nodeId},true);
           } finally {acknowledging=undefined;}
           if(i.question)b.questions.delete(i.question.questionId);
@@ -362,7 +362,8 @@ export default function workbench(pi: ExtensionAPI) {
       if (result.submitted === true && !childId && submitted !== binding &&
           getBinding(binding.context) === binding) watchExit(binding);
       // A stale observation can never close a different or newly busy session.
-      if (result.exit === true && state === "idle" && submitted === binding && !childId &&
+      if (result.exit === true && state === "idle" && ((submitted === binding && !childId) || result.ending === true) &&
+          !intents.length && onBoundBranch(binding) &&
           getBinding(binding.context) === binding && activity(binding) === "idle") {
         closing = binding;
         binding.context.shutdown();
@@ -437,7 +438,8 @@ export default function workbench(pi: ExtensionAPI) {
   function safeToSave(binding: Binding, question: Question) {
     const ctx = binding.context;
     const jobs = ctx.getAsyncJobSnapshot();
-    return !!claim && hosted && getBinding(ctx) === binding && !handedOff && !implementation &&
+    return !!claim && hosted && onBoundBranch(binding) && !handedOff && !implementation &&
+      !transitioning && !closing && !intents.length && !expectedAnswer && Date.now()>=attachingUntil &&
       ctx.isIdle() && !ctx.hasPendingMessages() && !ctx.getPendingPlanReview() &&
       !ctx.ui.getEditorText() && !runningTools.size && !binding.native.size &&
       !jobs?.running.length && !jobs?.delivery.delivering && !jobs?.delivery.queued &&
@@ -454,7 +456,7 @@ export default function workbench(pi: ExtensionAPI) {
       const manager = binding.context.sessionManager;
       const file = manager.getSessionFile();
       if (!file) throw new Error("请先把当前会话保存到磁盘");
-      pi.appendEntry("omp-workbench-saved", { ...marker, previousLeaf: manager.getLeafEntry()?.id });
+      pi.appendEntry("omp-workbench-saved", { ...marker, firstQuestion: waitingForInput && marker.questionId===firstQuestion, previousLeaf: manager.getLeafEntry()?.id });
       await manager.ensureOnDisk();
       for (let attempt=0; attempt<30; attempt++) {
         const leaf = manager.getLeafEntry();
@@ -498,7 +500,7 @@ export default function workbench(pi: ExtensionAPI) {
         if (supplied.operation === "confirm-turn") {
         const live=acknowledging, i=live?.input;
         const valid=!!live && !!i && onBoundBranch(binding) && i.binding===binding && live.node===supplied.node &&
-          (i.delivery??null)===supplied.delivery && (i.question?.questionId??null)===supplied.question &&
+          (i.epoch??0)===(supplied.epoch??0) && (i.delivery??null)===supplied.delivery && (i.question?.questionId??null)===supplied.question &&
           (i.question?.version??null)===supplied.version && (i.question?.nodeId??null)===supplied.anchor &&
           (!i.question || hasNode(binding.context,i.question)) &&
           binding.context.sessionManager.getBranch().some(e=>e.id===live.node && e.type==="message" &&

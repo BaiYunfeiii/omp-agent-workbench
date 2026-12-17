@@ -171,6 +171,12 @@ impl State {
     }
 }
 impl Host {
+    pub fn detached_generation(&self) -> Option<u64> {
+        let mut state = self.state.try_lock().ok()?;
+        state.reap();
+        state.viewer.is_none().then_some(state.generation)
+    }
+
     pub fn viewing(&self) -> bool {
         // A snapshot is read under the database lock. Never wait on console I/O.
         let Ok(mut state) = self.state.try_lock() else {

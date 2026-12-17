@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Turn {
+    #[serde(default)]
+    pub epoch: i64,
     pub ticket_id: String,
     pub session_id: String,
     pub instance_id: String,
@@ -28,9 +30,20 @@ pub fn waiting(db: &Connection, token: &str) -> rusqlite::Result<bool> {
 // Only one exact, previously attached board Worker can be restored. A manual
 // window, external intake, archived ticket or verifier never inherits its grant.
 pub fn candidate(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<Option<String>> {
-    if routing::queued(db, ticket)? > 0 && handoff::saved(db, ticket)?.is_none() {
+    if routing::queued(db, ticket)? > 0
+        && handoff::saved(db, ticket)?.is_none()
+        && queue::position(db, ticket)?.mode != "waiting"
+    {
         return Ok(None);
     }
+    if queue::closed(db,ticket)? && let Some(s)=db.query_row(
+        "SELECT s.id FROM sessions s JOIN tickets t ON s.ticket_id=t.id WHERE t.id=?1
+         AND t.state='stopped' AND t.scope='manual' AND t.visibility='board'
+         AND s.run IS NULL AND s.seen>=?2 AND s.activation IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=t.id)
+         AND NOT EXISTS(SELECT 1 FROM next_requests WHERE ticket=t.id)
+         AND NOT EXISTS(SELECT 1 FROM sessions ss WHERE ss.ticket_id=t.id AND ss.id<>s.id AND ss.seen>=?2)",
+         params![ticket,now()-LEASE_SECONDS],|r|r.get(0)).optional()?{return Ok(Some(s))}
     if let Some(s) = db
         .query_row(
             "SELECT s.id FROM sessions s JOIN tickets t ON t.id=s.ticket_id
@@ -38,6 +51,7 @@ pub fn candidate(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Resu
           WHERE t.id=?1 AND t.scope='manual' AND t.visibility='board' AND t.state='delivered'
             AND s.run IS NULL AND s.seen>=?2 AND s.activation IS NOT NULL
             AND d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id)
+            AND NOT EXISTS(SELECT 1 FROM next_requests WHERE ticket=t.id)
             AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=t.id)",
             params![ticket, now() - LEASE_SECONDS],
             |r| r.get(0),
@@ -49,6 +63,20 @@ pub fn candidate(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Resu
     let Some(l) = launch.filter(|l| l.board_enabled() && l.host_omp()) else {
         return Ok(None);
     };
+    if queue::closed(db, ticket)? {
+        return Ok(db.query_row("SELECT s.id FROM sessions s JOIN runs r ON s.run=r.token JOIN worker_info w ON w.run=r.token
+         JOIN tickets t ON s.ticket_id=t.id JOIN board_targets b ON t.id=b.ticket_id
+         JOIN ticket_endings e ON e.seq=(SELECT max(seq) FROM ticket_endings WHERE ticket=t.id)
+         WHERE t.id=?1 AND t.visibility='board' AND NOT t.paused AND t.state IN ('stopped','delivered')
+           AND w.config_key=b.config_key AND b.config_key=?2 AND r.role='worker' AND w.source='boardWorker'
+           AND length(w.journal_digest)=64 AND r.state='done' AND s.seen<0 AND s.file IS NOT NULL AND s.cwd=b.cwd AND b.resume_id IS NULL
+           AND r.rowid=(SELECT max(rowid) FROM runs WHERE ticket_id=t.id AND role='worker')
+           AND NOT EXISTS(SELECT 1 FROM next_requests WHERE ticket=t.id)
+           AND NOT EXISTS(SELECT 1 FROM deliveries WHERE ticket=t.id AND needs_check)
+           AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
+           AND NOT EXISTS(SELECT 1 FROM sessions WHERE ticket_id=t.id AND seen>=?3)",
+           params![ticket,l.config_key,now()-LEASE_SECONDS],|r|r.get(0)).optional()?);
+    }
     Ok(db.query_row("SELECT s.id FROM sessions s
         JOIN tickets t ON t.id=s.ticket_id JOIN board_targets b ON b.ticket_id=t.id
         JOIN runs r ON s.run=r.token JOIN worker_info w ON w.run=r.token
@@ -73,6 +101,7 @@ pub struct Original {
     pub park: Option<String>,
     pub digest: Option<String>,
     delivery: Option<i64>,
+    ending: Option<i64>,
 }
 impl Original {
     pub fn verify(&self) -> Result<String> {
@@ -92,7 +121,8 @@ fn original(db: &Connection, l: &Launch, a: &SessionAction) -> Result<Original> 
         return Err(Failure::Conflict);
     }
     db.query_row("SELECT s.file,s.run,p.id,coalesce(p.digest,w.journal_digest),
-        CASE WHEN t.state='delivered' THEN (SELECT max(id) FROM deliveries WHERE ticket=t.id) END
+        CASE WHEN t.state='delivered' AND finished_at IS NULL THEN (SELECT max(id) FROM deliveries WHERE ticket=t.id) END,
+        CASE WHEN finished_at IS NOT NULL THEN (SELECT max(seq) FROM ticket_endings WHERE ticket=t.id) END
         FROM sessions s JOIN tickets t ON t.id=s.ticket_id JOIN worker_info w ON w.run=s.run
         LEFT JOIN session_parks p ON p.run=s.run AND p.status='saved'
         WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND t.revision=?4
@@ -104,7 +134,7 @@ fn original(db: &Connection, l: &Launch, a: &SessionAction) -> Result<Original> 
             (p.id IS NULL OR q.id<>p.question OR q.session_id<>s.id OR q.version<>p.version OR q.node IS NOT p.node))
         AND (p.id IS NULL OR EXISTS(SELECT 1 FROM questions WHERE id=p.question AND pending))",
         params![a.ticket_id,a.session_id,a.instance_id,a.revision],
-        |r|Ok(Original{file:r.get(0)?,prior:r.get(1)?,park:r.get(2)?,digest:r.get(3)?,delivery:r.get(4)?})).optional()?.ok_or(Failure::Conflict)
+        |r|Ok(Original{file:r.get(0)?,prior:r.get(1)?,park:r.get(2)?,digest:r.get(3)?,delivery:r.get(4)?,ending:r.get(5)?})).optional()?.ok_or(Failure::Conflict)
 }
 
 pub fn effects(
@@ -157,11 +187,8 @@ impl Store {
         }
         let tx = self.db.transaction()?;
         let ticket = &a.ticket_id;
-        let limit = limits::view(&tx)?;
-        if limit.occupied >= limit.limit
-            || original(&tx, l, a)? != *proof
-            || child_work::has_unsettled_children(&tx, ticket)?
-        {
+        // The owner-only caller checked capacity while holding this same Store lock.
+        if original(&tx, l, a)? != *proof || child_work::has_unsettled_children(&tx, ticket)? {
             return Err(Failure::Conflict);
         }
         let (pid, pin, decision_revision): (Option<String>, Option<String>, u64) = tx.query_row(
@@ -196,8 +223,8 @@ impl Store {
             "INSERT INTO board_claims(token,claim) VALUES(?1,?2)",
             params![token, claim],
         )?;
-        tx.execute("INSERT INTO conversation_opens(run,prior,session_id,delivery,park) VALUES(?1,?2,?3,?4,?5)",
-            params![token,proof.prior,a.session_id,proof.delivery,proof.park])?;
+        tx.execute("INSERT INTO conversation_opens(run,prior,session_id,delivery,park,ending) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![token,proof.prior,a.session_id,proof.delivery,proof.park,proof.ending])?;
         tx.execute(
             "UPDATE tickets SET revision=revision+1 WHERE id=?1",
             [ticket],
@@ -290,7 +317,8 @@ pub fn claim(db: &Connection, token: &str, a: &Binding) -> Result<()> {
         WHERE o.run=?1 AND r.state='active' AND r.role='worker' AND t.visibility='board' AND NOT t.paused
         AND s.id=?2 AND s.cwd=?3 AND s.file=?4 AND s.seen<0 AND s.cwd=b.cwd
         AND NOT EXISTS(SELECT 1 FROM worker_info WHERE run=o.run AND request='interrupt')
-        AND ((t.state='delivered' AND o.delivery=(SELECT max(id) FROM deliveries WHERE ticket=t.id))
+        AND ((t.finished_at IS NOT NULL AND o.ending=(SELECT max(seq) FROM ticket_endings WHERE ticket=t.id))
+        OR (t.state='delivered' AND o.delivery=(SELECT max(id) FROM deliveries WHERE ticket=t.id))
         OR (t.state='parked' AND EXISTS(SELECT 1 FROM session_parks p WHERE p.id=o.park AND p.status='saved'
             AND p.run=o.prior AND p.instance=s.instance AND p.session_id=s.id))))",
         params![token,a.session_id,a.cwd,a.session_file],|r|r.get(0))?;
@@ -394,6 +422,27 @@ fn target(db: &Connection, s: &SessionRef, worker: Option<&str>) -> Result<(Stri
     {
         return Err(Failure::Conflict);
     }
+    if queue::closed(db, &s.ticket_id)? {
+        if worker.is_none()
+            && !board
+            && scope == "manual"
+            && ((state == "delivered" && source.as_ref() == Some(&s.session_id))
+                || state == "stopped")
+            && !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM next_requests WHERE ticket=?1)",
+                [&s.ticket_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(("ended".into(), None));
+        }
+        if let Some(run)=worker && db.query_row("SELECT EXISTS(SELECT 1 FROM conversation_opens o
+           WHERE o.run=?1 AND o.attached AND o.ending=(SELECT max(seq) FROM ticket_endings WHERE ticket=?2)
+           AND NOT EXISTS(SELECT 1 FROM next_requests WHERE ticket=?2))",params![run,s.ticket_id],|r|r.get::<_,bool>(0))? {
+            return Ok(("ended".into(),None))
+        }
+        return Err(Failure::Conflict);
+    }
     match state.as_str() {
         "working" | "active" => Ok((state, None)),
         "parked" if worker.is_some() && waiting(db, worker.unwrap())? => Ok((state, None)),
@@ -425,11 +474,16 @@ fn target(db: &Connection, s: &SessionRef, worker: Option<&str>) -> Result<(Stri
 }
 impl Store {
     pub fn turn_target(&self, s: &SessionRef, worker: Option<&str>) -> Result<Value> {
-        let (_, delivery) = target(&self.db, s, worker)?;
+        let (state, delivery) = target(&self.db, s, worker)?;
         let mut query=self.db.prepare("SELECT id,version,node,kind,summary FROM questions WHERE ticket_id=?1 AND session_id=?2 AND pending=1 ORDER BY rowid")?;
         let qs=query.query_map(params![s.ticket_id,s.session_id],|r|Ok(json!({"id":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,
               "nodeId":r.get::<_,Option<String>>(2)?,"kind":r.get::<_,String>(3)?,"summary":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"delivery":delivery,"questions":qs}))
+        let epoch: i64 = self.db.query_row(
+            "SELECT turn_epoch FROM tickets WHERE id=?1",
+            [&s.ticket_id],
+            |r| r.get(0),
+        )?;
+        Ok(json!({"delivery":delivery,"questions":qs,"ended":state=="ended","epoch":epoch}))
     }
     // A run token alone is not evidence of TUI input. Challenge the exact
     // extension mailbox before taking the action lock, then recheck the binding.
@@ -440,7 +494,7 @@ impl Store {
                 "operation":"confirm-turn","activation":r.get::<_,String>(0)?,
                 "cwd":r.get::<_,String>(1)?,"sessionFile":r.get::<_,Option<String>>(2)?,
                 "ticketId":a.ticket_id,"sessionId":a.session_id,"instanceId":a.instance_id,
-                "node":a.node,"delivery":a.delivery,"question":a.question,"version":a.version,"anchor":a.anchor
+                "node":a.node,"delivery":a.delivery,"epoch":a.epoch,"question":a.question,"version":a.version,"anchor":a.anchor
             }))).optional()?.ok_or(Failure::Forbidden)
     }
     pub fn interactive_turn(&mut self, a: Turn, worker: Option<&str>) -> Result<()> {
@@ -457,7 +511,7 @@ impl Store {
         let (state, delivery) = target(&tx, &s, worker)?;
         if let Some(same) = tx
             .query_row(
-                "SELECT instance=?4 AND delivery IS ?5 AND question IS ?6 AND version IS ?7
+                "SELECT instance=?4 AND delivery IS ?5 AND question IS ?6 AND version IS ?7 AND turn_epoch=?8
              FROM conversation_turns WHERE ticket=?1 AND session_id=?2 AND node=?3",
                 params![
                     id,
@@ -466,7 +520,7 @@ impl Store {
                     s.instance_id,
                     a.delivery,
                     a.question,
-                    a.version
+                    a.version, a.epoch
                 ],
                 |r| r.get::<_, bool>(0),
             )
@@ -474,7 +528,13 @@ impl Store {
         {
             return if same { Ok(()) } else { Err(Failure::Conflict) };
         }
-        if delivery != a.delivery {
+        if delivery != a.delivery
+            || !tx.query_row(
+                "SELECT turn_epoch=?2 FROM tickets WHERE id=?1",
+                params![id, a.epoch],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
             return Err(Failure::Conflict);
         }
         if let Some(token) = worker
@@ -511,10 +571,10 @@ impl Store {
             tx.execute("UPDATE deliveries SET disposition='revise',decided=unixepoch(),feedback_revision=(SELECT revision FROM tickets WHERE id=?1)
                          WHERE ticket=?1 AND id=?2 AND disposition IS NULL",params![id,d])?;
         }
-        tx.execute("INSERT INTO conversation_turns(ticket,session_id,instance,node,delivery,question,version)
-            VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,s.session_id,s.instance_id,a.node,delivery,a.question,a.version])?;
-        if delivery.is_some() || state == "parked" {
-            tx.execute("UPDATE tickets SET state=?2,waiting=NULL,execution='正在执行',revision=revision+1 WHERE id=?1",
+        tx.execute("INSERT INTO conversation_turns(ticket,session_id,instance,node,delivery,question,version,turn_epoch)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,s.session_id,s.instance_id,a.node,delivery,a.question,a.version,a.epoch])?;
+        if delivery.is_some() || state == "parked" || state == "ended" {
+            tx.execute("UPDATE tickets SET state=?2,decision_revision=decision_revision+(finished_at IS NOT NULL),finished_at=NULL,waiting=NULL,execution='正在执行',revision=revision+1 WHERE id=?1",
                 params![id,if worker.is_some(){"working"}else{"active"}])?;
             tx.execute("DELETE FROM conversation_opens WHERE run=?1", [worker])?;
             tx.execute(
@@ -524,6 +584,7 @@ impl Store {
         } else if a.question.is_some() {
             tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1", [id])?;
         }
+        queue::answered(&tx, id)?;
         tx.execute(
             "UPDATE sessions SET waiting=NULL,execution='正在执行' WHERE ticket_id=?1 AND id=?2",
             params![id, s.session_id],

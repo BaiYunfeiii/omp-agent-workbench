@@ -71,7 +71,7 @@ fn eligible(db: &Connection, run: &str) -> rusqlite::Result<bool> {
         JOIN questions q ON q.ticket_id=t.id AND q.session_id=s.id
         WHERE s.run=?1 AND r.role='worker' AND r.state='active' AND t.state='working'
           AND t.visibility='board' AND NOT t.paused AND NOT b.verification_required
-          AND NOT EXISTS(SELECT 1 FROM worker_info WHERE run=?1 AND request GLOB 'ask:*')
+          AND t.finished_at IS NULL AND EXISTS(SELECT 1 FROM worker_info WHERE run=?1 AND (request IS NULL OR request='ask:'||q.id))
           AND NOT EXISTS(SELECT 1 FROM ticket_routes x WHERE x.ticket=t.id AND x.state='queued')
           AND s.seen>=?2 AND s.file IS NOT NULL AND q.pending AND q.kind='discussion' AND q.node IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending AND id<>q.id)
@@ -223,6 +223,8 @@ impl Store {
              JOIN runs r ON r.token=p.run
              WHERE p.id=?1 AND p.question<>p.id AND t.id=?2 AND t.revision=?3 AND p.status='saved' AND r.state='done'
              AND t.visibility='board' AND t.state='parked' AND t.paused=0 AND p.decision_revision=t.decision_revision
+             AND t.queue_mode='normal' AND t.finished_at IS NULL
+             AND NOT EXISTS(SELECT 1 FROM worker_info WHERE run=p.run AND request GLOB 'ask:*')
              AND q.pending AND q.version=p.version AND q.session_id=p.session_id AND q.node=p.node
              AND s.file=p.file AND s.instance=p.instance AND s.seen<0
              AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
@@ -456,5 +458,112 @@ mod tests {
         assert!(!check("first", &[&marker, &message]));
         assert!(!check("first", &[&marker, &fatal]));
         std::fs::remove_file(file).unwrap();
+    }
+}
+
+use std::time::Instant;
+
+pub(super) struct Idle {
+    key: (String, String, i64, u64, i64),
+    since: Instant,
+    last: Instant,
+}
+
+impl Idle {
+    fn observe(
+        &mut self,
+        key: (String, String, i64, u64, i64),
+        now: Instant,
+        delay: Duration,
+    ) -> bool {
+        // A stale sample is not evidence that the session stayed idle.
+        if key != self.key || now.duration_since(self.last) > Duration::from_secs(12) {
+            self.key = key;
+            self.since = now;
+        }
+        self.last = now;
+        !delay.is_zero() && now.duration_since(self.since) >= delay
+    }
+}
+
+#[cfg(windows)]
+impl Store {
+    pub fn sleep_candidate(
+        &mut self,
+        sample: &review::Sample,
+        run: &str,
+    ) -> Result<Option<(SessionAction, i64)>> {
+        let detached = crate::terminal::find(run).and_then(|host| host.detached_generation());
+        if self.draining
+            || sample.activity != "idle"
+            || detached.is_none()
+            || !eligible(&self.db, run)?
+        {
+            self.idle.remove(run);
+            return Ok(None);
+        }
+        let (q,version,revision,minutes,settings):(String,i64,i64,u64,i64)=self.db.query_row(
+            "SELECT q.id,q.version,t.revision,b.idle_minutes,b.revision FROM tickets t JOIN questions q ON q.ticket_id=t.id
+             CROSS JOIN board_settings b WHERE t.id=?1 AND q.pending AND b.singleton=1",
+            [&sample.ticket_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+        let key = (
+            sample.instance_id.clone(),
+            q,
+            version,
+            detached.unwrap(),
+            settings,
+        );
+        let now = Instant::now();
+        let entry = self.idle.entry(run.into()).or_insert_with(|| Idle {
+            key: key.clone(),
+            since: now,
+            last: now,
+        });
+        if !entry.observe(key, now, Duration::from_secs(minutes * 60)) {
+            return Ok(None);
+        }
+        Ok(Some((
+            SessionAction {
+                ticket_id: sample.ticket_id.clone(),
+                session_id: sample.session_id.clone(),
+                instance_id: sample.instance_id.clone(),
+                revision,
+            },
+            settings,
+        )))
+    }
+    pub fn claim_sleep(&mut self, run: &str, settings: i64) -> Result<()> {
+        let entry = self.idle.remove(run).ok_or(Failure::Conflict)?;
+        if entry.key.4!=settings || entry.last.elapsed()>Duration::from_secs(12) ||
+            crate::terminal::find(run).and_then(|h|h.detached_generation())!=Some(entry.key.3)
+            || !self.db.query_row("SELECT EXISTS(SELECT 1 FROM board_settings b,worker_info w WHERE b.revision=?1 AND b.idle_minutes>0 AND w.run=?2 AND w.activity='idle' AND w.instance=?3)",params![settings,run,entry.key.0],|r|r.get::<_,bool>(0))?{
+            return Err(Failure::Conflict)
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    #[test]
+    fn continuous_idle_quota_is_specific_to_the_question_and_viewer() {
+        let t = Instant::now();
+        let key = ("a".into(), "q".into(), 1, 0, 1);
+        let mut idle = Idle {
+            key: key.clone(),
+            since: t,
+            last: t,
+        };
+        let delay = Duration::from_secs(600);
+        for i in 1..120 {
+            assert!(!idle.observe(key.clone(), t + Duration::from_secs(i * 5), delay));
+        }
+        assert!(idle.observe(key.clone(), t + delay, delay));
+        assert!(!idle.observe(key.clone(), t + delay, Duration::ZERO));
+        let mut changed = key.clone();
+        changed.3 += 1;
+        assert!(!idle.observe(changed.clone(), t + delay, delay));
+        assert!(!idle.observe(changed, t + delay + delay, delay));
     }
 }

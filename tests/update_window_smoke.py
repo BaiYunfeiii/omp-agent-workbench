@@ -25,7 +25,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def bundle(entries, tag, schema=20):
+def bundle(entries, tag, schema=21):
     out = BytesIO()
     data = dict(entries)
     data["QUICKSTART.md"] = ("Update fixture " + tag).encode()
@@ -75,11 +75,11 @@ def run(driver, app, folder, scenario):
     if scenario == "schema" and old_gateway:
         previous = dict(files)
         previous["app/omp-workbench-gateway.exe"] = Path(old_gateway).read_bytes()
-    before = bundle(previous, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", legacy_schema if scenario == "schema" else 20)
+    before = bundle(previous, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", legacy_schema if scenario == "schema" else 21)
     with ZipFile(BytesIO(before)) as z:
         z.extractall(live)
     (live / "unrelated.txt").write_text("preserve me")
-    official = bundle(files, new_version, 999 if scenario == "migration" else 20)
+    official = bundle(files, new_version, 999 if scenario == "migration" else 21)
     data = folder / "OMP-Agent-Workbench"
     (data / "updates").mkdir(parents=True)
     sha = digest(official)
@@ -535,7 +535,7 @@ def run(driver, app, folder, scenario):
                         return conn.execute("SELECT max(version) FROM refinery_schema_history").fetchone()[0]
                     finally:
                         conn.close()
-                assert schema(db)==20
+                assert schema(db)==21
                 if old_gateway:
                     assert schema(snapshots[0]) == legacy_schema
             snapshot = request(prefix, "/v2/snapshot", control).body

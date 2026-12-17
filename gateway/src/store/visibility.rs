@@ -104,7 +104,9 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
     let children = r.get::<_, bool>(9)?;
     let pending = r.get::<_, bool>(10)?;
     let location: String = r.get(0)?;
-    let can_cancel = location == "board"
+    let ended = queue::closed(db, ticket)?;
+    let can_cancel = !ended
+        && location == "board"
         && state == "queued"
         && r.get::<_, bool>(11)?
         && !claims
@@ -126,18 +128,24 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
         Some("请先检查资源占用。")
     } else if children {
         Some("还有子任务未结束。")
-    } else if state == "stopped" {
+    } else if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM next_requests WHERE ticket=?1)",
+        [ticket],
+        |r| r.get::<_, bool>(0),
+    )? {
+        Some("还有新要求在排队")
+    } else if ended || state == "stopped" {
         None
     } else if routing::queued(db, ticket)? > 0 {
         Some("还有会话在排队")
     } else if pending {
-        Some("请先回复，或停止任务。")
+        Some("请先回复，或点「完成」。")
     } else if state == "delivered" {
         let approved:bool=db.query_row("SELECT COALESCE((SELECT disposition='accept' FROM deliveries WHERE ticket=?1 ORDER BY id DESC LIMIT 1),0)",[ticket],|r|r.get(0))?;
         if approved {
             None
         } else {
-            Some("请先完成或停止任务。")
+            Some("请先点「完成」。")
         }
     } else {
         Some("任务结束后才能归档或删除。")

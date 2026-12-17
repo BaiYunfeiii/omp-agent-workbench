@@ -224,6 +224,11 @@ mod tests {
             ))
             .unwrap();
         connection
+            .execute_batch(
+                "ALTER TABLE ticket_verifications ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;",
+            )
+            .unwrap();
+        connection
             .execute_batch(include_str!("../migrations/V9__deployment_context.sql"))
             .unwrap();
         let basis = VerificationBasis {
