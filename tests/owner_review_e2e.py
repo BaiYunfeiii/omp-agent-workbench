@@ -317,12 +317,12 @@ class Review(CardLifecycle):
         env["OMP_WORKBENCH_DB"] = str(probe)
         checked = subprocess.run([str(self.gateway), "--validate-upgrade", str(probe)], env=env,
                                  capture_output=True, text=True, timeout=16, creationflags=subprocess.CREATE_NO_WINDOW)
-        self.assertEqual((checked.returncode,checked.stdout.strip()), (0, "verified 19"))
+        self.assertEqual((checked.returncode,checked.stdout.strip()), (0, "verified 20"))
         self.assertEqual(self.migration_history()[-1][0], 17)
         with closing(sqlite3.connect(probe)) as migrated:
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0], 1)
         self.start_gateway()
-        self.assertEqual(self.migration_history()[-1][0], 19)
+        self.assertEqual(self.migration_history()[-1][0], 20)
         self.assertEqual(self.lookup(tid)["card"]["location"], "archived")
         self.ok(self.move(tid, "restore"))
         t = self.ticket(tid)

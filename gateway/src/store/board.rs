@@ -27,7 +27,7 @@ pub struct SettingUpdate {
     pub cwd: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submission {
     pub instance: String,
@@ -40,9 +40,11 @@ pub struct Submission {
     pub session: Option<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clarify: Option<Clarification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<routing::Routing>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Clarification {
     pub ticket_id: String,
@@ -86,6 +88,7 @@ pub fn directory(value: &str) -> Result<(PathBuf, String)> {
 #[derive(Clone)]
 pub struct BoardRun {
     pub view_file: Option<String>,
+    pub bound_file: Option<String>,
     pub cwd: PathBuf,
     pub location_key: String,
     pub resume_id: Option<String>,
@@ -233,7 +236,7 @@ impl Store {
 
 pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<BoardRun>> {
     let result=db.query_row("SELECT cwd,location_key,config_key,resume_id,stamp FROM board_targets WHERE ticket_id=?1",
-        [ticket],|r| Ok((BoardRun{view_file:None,cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None,checkpoint:None},r.get::<_,Option<String>>(2)?))).optional()?;
+        [ticket],|r| Ok((BoardRun{view_file:None,bound_file:None,cwd:PathBuf::from(r.get::<_,String>(0)?),location_key:r.get(1)?,resume_id:r.get(3)?,stamp:r.get(4)?,claim:None,checkpoint:None},r.get::<_,Option<String>>(2)?))).optional()?;
     let Some((mut run, config)) = result else {
         return Ok(None);
     };
@@ -248,6 +251,14 @@ pub fn target(db: &Connection, ticket: &str, launch: &Launch) -> Result<Option<B
         let proof=db.query_row("SELECT id,file FROM session_parks WHERE ticket_id=?1 AND status='queued' AND session_id=?2 AND 'sha256:' || digest=?3",
             params![ticket,run.resume_id,run.stamp],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Failure::Conflict)?;
         run.checkpoint = Some(proof);
+    }
+    if let Some(stamp) = run.stamp.as_deref().and_then(|v| v.strip_prefix("bound:")) {
+        let file=db.query_row("SELECT s.file FROM sessions s JOIN worker_info w ON w.run=s.run
+            JOIN ticket_routes x ON x.ticket=s.ticket_id AND s.id=x.resume_id AND x.state='current'
+            WHERE s.ticket_id=?1 AND s.id=?2 AND s.seen<0 AND w.journal_digest=?3 AND x.stamp=?4 AND s.file IS NOT NULL",
+            params![ticket,run.resume_id,stamp,run.stamp],|r|r.get(0)).optional()?.ok_or(Failure::Conflict)?;
+        run.bound_file = Some(file);
+        run.stamp = Some(format!("sha256:{stamp}"));
     }
     launch.board_profile(&run.cwd)?;
     Ok(Some(run))
@@ -311,7 +322,14 @@ impl Store {
             .optional()?;
         if let Some((saved, response)) = prior {
             if saved != serde_json::to_string(request).expect("board request") {
-                return Err(Failure::Conflict);
+                // Recover a committed choice after losing the response to it.
+                let prior: Submission =
+                    serde_json::from_str(&saved).map_err(|_| Failure::Conflict)?;
+                if request.route.as_ref().is_none_or(|r| r.choice.is_some())
+                    || routing::base_body(&prior) != routing::base_body(request)
+                {
+                    return Err(Failure::Conflict);
+                }
             }
             return Ok(Some(
                 serde_json::from_str(&response).map_err(|_| Failure::Conflict)?,
@@ -320,7 +338,20 @@ impl Store {
         Ok(None)
     }
 
-    pub fn annotate(&self, item: &mut Candidate) -> Result<()> {
+    pub fn annotate(&self, item: &mut Candidate, launch: Option<&Launch>) -> Result<()> {
+        if let Some(ticket) = self
+            .db
+            .query_row(
+                "SELECT ticket FROM ticket_routes WHERE resume_id=?1 AND state='queued'",
+                [&item.session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+        {
+            item.ticket_id = Some(ticket);
+            item.blocked = Some("已在原工单排队".into());
+            return Ok(());
+        }
         let mut stmt=self.db.prepare("SELECT t.id,t.revision,t.state,s.seen,s.cwd,t.paused,
            EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state IN ('active','unknown')),
            EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND session_id=s.id AND pending=1 AND kind IN ('ask','approval')),t.visibility
@@ -351,7 +382,13 @@ impl Store {
                 );
                 return Ok(());
             }
-            if !manual || conflict || rows.next()?.is_some() {
+            let bound = launch
+                .filter(|l| l.host_omp() && l.board_enabled())
+                .map(|l| l.config_key.as_str());
+            if rows.next()?.is_some()
+                || ((!manual || conflict)
+                    && routing::resume_digest(&self.db, item, bound)?.is_none())
+            {
                 item.blocked = Some("请先核对原工单".into())
             }
         }
@@ -374,9 +411,9 @@ impl Store {
         &mut self,
         input: Submission,
         launch: Option<&Launch>,
-    ) -> Result<(Receipt, bool)> {
+    ) -> Result<(routing::Response, bool)> {
         if let Some(old) = self.replay(&input)? {
-            return Ok((old, true));
+            return Ok((routing::Response::Accepted(old), true));
         }
         let settings = self.settings(launch)?;
         if settings.instance != input.instance
@@ -397,7 +434,7 @@ impl Store {
             let mut current = item.clone();
             current.ticket_id = None;
             current.ticket_revision = None;
-            self.annotate(&mut current)?;
+            self.annotate(&mut current, launch)?;
             if &current != item {
                 return Err(Failure::Conflict);
             }
@@ -419,7 +456,6 @@ impl Store {
             .as_ref()
             .and_then(|s| s.ticket_id.clone())
             .or_else(|| input.clarify.as_ref().map(|r| r.ticket_id.clone()));
-        let ticket = original.clone().unwrap_or_else(id);
         let paused = !settings.dispatch;
         // A specified session pins the *worker*, not permission to skip the
         // same delivery and verification decision used for a fresh task.
@@ -445,7 +481,22 @@ impl Store {
             profile.as_ref().map(|p| &p.pin),
         );
         let tx = self.db.transaction()?;
-        if let Some(reply) = &input.clarify {
+        let (target, reason) = match routing::resolve(&tx, &input, &key, original.as_deref())? {
+            routing::Destination::Offer(recommendation) => {
+                tx.commit()?;
+                return Ok((routing::Response::Recommend { recommendation }, true));
+            }
+            routing::Destination::Ticket { target, reason } => (target, reason),
+        };
+        let joined = target.is_some();
+        let ticket = target.or_else(|| original.clone()).unwrap_or_else(id);
+        if joined {
+            let changed=tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1 AND profile_id IS ?2 AND profile_pin IS ?3",
+                params![ticket,pid,pin])?;
+            if changed != 1 {
+                return Err(Failure::Conflict);
+            }
+        } else if let Some(reply) = &input.clarify {
             if input.one_time || input.session.is_some() || paused {
                 return Err(Failure::Invalid);
             }
@@ -476,7 +527,14 @@ impl Store {
         let receipt = Receipt {
             receipt_id: id(),
             ticket_id: ticket.clone(),
-            state: if paused { "paused" } else { state }.into(),
+            state: if joined {
+                "attached"
+            } else if paused {
+                "paused"
+            } else {
+                state
+            }
+            .into(),
             revision: tx.query_row("SELECT revision FROM tickets WHERE id=?1", [&ticket], |r| {
                 r.get(0)
             })?,
@@ -487,16 +545,19 @@ impl Store {
             "INSERT INTO board_submissions(event_id,body,response,ticket_id) VALUES (?1,?2,?3,?4)",
             params![input.event_id, body, response, ticket],
         )?;
+        // A joined request must not replace the current assignment before
+        // the scheduler observes the prior run's verified exit.
         if input.clarify.is_some() {
             tx.execute("UPDATE board_targets SET event_id=?2, request_text=request_text || char(10) || '本人补充：' || ?3
                 WHERE ticket_id=?1",params![ticket,input.event_id,input.text])?;
-        } else {
+        } else if !joined {
             tx.execute("INSERT INTO board_targets(ticket_id,event_id,cwd,location_key,config_key,resume_id,stamp,request_text)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![ticket,input.event_id,input.cwd,key,settings.config,input.session.as_ref().map(|s|&s.session_id),
                 input.session.as_ref().map(|s|&s.updated_at),input.text])?;
         }
+        routing::board_order(&tx, &input, &ticket, joined, &reason)?;
         tx.commit()?;
-        Ok((receipt, false))
+        Ok((routing::Response::Accepted(receipt), false))
     }
 }

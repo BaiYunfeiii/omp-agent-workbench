@@ -27,6 +27,7 @@ pub(super) struct Composer {
     loading: bool,
     error: Option<String>,
     retry: Option<Submission>,
+    target: Option<String>,
     generation: u64,
     cursor: usize,
     list_scroll: ScrollHandle,
@@ -75,6 +76,7 @@ impl Composer {
             loading: false,
             error: None,
             retry: None,
+            target: None,
             generation: 0,
             cursor: 0,
             last_search: String::new(),
@@ -87,6 +89,7 @@ impl Composer {
 
     fn restore(&mut self, cx: &mut Context<Board>) {
         self.reply = None;
+        self.target = None;
         if let Some((body, session, once)) = self.saved_draft.take() {
             self.request
                 .update(cx, |input, cx| input.replace_all(body, cx));
@@ -173,12 +176,13 @@ impl Composer {
         if self.busy || self.settings.is_none() || self.choices.is_some() {
             return false;
         }
-        if self.retry.is_some() {
-            return true;
+        if let Some(request) = &self.retry {
+            return request.preview.is_none();
         }
         let pref = self.settings.as_ref().unwrap();
         if pref.worker.as_ref().is_some_and(|w| w.0 == "fallback")
-            || (!pref.dispatch && (self.session.is_some() || self.reply.is_some()))
+            || (!pref.dispatch
+                && (self.session.is_some() || self.reply.is_some() || self.target.is_some()))
         {
             return false;
         }
@@ -299,11 +303,20 @@ impl Board {
                     t.working_directory.clone()?,
                 ))
             });
-        if !settings && self.selected.is_some() && reply.is_none() {
+        let target = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.tickets().iter().find(|t| t.id == id))
+            .filter(|t| !settings && reply.is_none() && t.can_add_session())
+            .and_then(|t| Some((t.id.clone(), t.working_directory.clone()?)));
+        if !settings && self.selected.is_some() && reply.is_none() && target.is_none() {
             return;
         }
         let draft = &mut self.composer;
-        if let Some((follow, cwd)) = reply {
+        if let Some((follow, cwd)) = reply
+            .map(|(r, c)| (Some(r), c))
+            .or_else(|| target.as_ref().map(|(_, c)| (None, c.clone())))
+        {
             draft.saved_draft = Some((
                 draft
                     .request
@@ -317,7 +330,8 @@ impl Board {
             draft
                 .request
                 .update(cx, |input, cx| input.replace_all(String::new(), cx));
-            draft.reply = Some(follow);
+            draft.reply = follow;
+            draft.target = target.map(|(id, _)| id);
             draft.once = Some(cwd);
         }
         draft.panel = Some(if settings {
@@ -361,9 +375,15 @@ impl Board {
                         draft.folder_picked = false;
                         if !settings {
                             if let Some(request) = &retry {
-                                if draft.reply.is_some()
-                                    && draft.reply.as_ref().map(|r| r.ticket_id.as_str())
-                                        != request.clarify.as_ref().map(|r| r.ticket_id.as_str())
+                                let target =
+                                    request.route.as_ref().and_then(|r| r.ticket_id.clone());
+                                if (draft.target.is_some() && draft.target != target)
+                                    || (draft.reply.is_some()
+                                        && draft.reply.as_ref().map(|r| r.ticket_id.as_str())
+                                            != request
+                                                .clarify
+                                                .as_ref()
+                                                .map(|r| r.ticket_id.as_str()))
                                 {
                                     draft.error = Some("请先到「新建任务」检查上次提交。".into());
                                     cx.notify();
@@ -393,6 +413,7 @@ impl Board {
                                     edit.replace_all(request.text.clone(), cx)
                                 });
                                 draft.reply = request.clarify.clone();
+                                draft.target = target;
                                 draft.session = request.session.clone();
                                 draft.once = Some(request.cwd.clone());
                             }
@@ -414,7 +435,7 @@ impl Board {
         if draft.busy {
             return;
         }
-        if draft.reply.is_some()
+        if (draft.reply.is_some() || draft.target.is_some())
             && draft.panel == Some(Panel::Task)
             && draft.retry.is_none()
             && !draft.discard
@@ -672,6 +693,48 @@ impl Board {
         cx.notify();
     }
 
+    fn choose_ticket(&mut self, join: bool, cx: &mut Context<Self>) {
+        if self.composer.busy || self.sync != SyncState::Current {
+            return;
+        }
+        let Some(request) = self.composer.retry.as_mut() else {
+            return;
+        };
+        let Some(route) = request.route.as_mut() else {
+            return;
+        };
+        let Some(rec) = request.preview.take() else {
+            return;
+        };
+        route.choice = Some(gateway::RouteChoice {
+            offer_id: rec.offer_id,
+            join,
+        });
+        self.submit_task(cx);
+    }
+
+    fn edit_offer(&mut self, cx: &mut Context<Self>) {
+        if self.composer.busy {
+            return;
+        }
+        let Some(request) = self.composer.retry.as_ref().filter(|r| r.preview.is_some()) else {
+            return;
+        };
+        if let Some(path) = pending_path(request)
+            && let Err(e) = fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.composer.error = Some("无法更新本机草稿，请稍后再试。".into());
+        } else {
+            if !request.one_time {
+                self.composer.once = None;
+            }
+            self.composer.retry = None;
+            self.composer.error = None;
+        }
+        cx.notify();
+    }
+
     fn submit_task(&mut self, cx: &mut Context<Self>) {
         let draft = &mut self.composer;
         if self.sync != SyncState::Current || draft.discard || !draft.valid(cx) {
@@ -691,6 +754,11 @@ impl Board {
             one_time: draft.once.is_some() && draft.session.is_none() && draft.reply.is_none(),
             clarify: draft.reply.clone(),
             session: draft.session.clone(),
+            route: Some(gateway::Routing {
+                ticket_id: draft.target.clone(),
+                choice: None,
+            }),
+            preview: None,
         });
         draft.error = None;
         draft.busy = true;
@@ -698,7 +766,9 @@ impl Board {
         cx.spawn(async move |board, cx| {
             let (result, unknown, request, current) = executor
                 .spawn(async move {
-                    if !retry && remember(&input).is_err() {
+                    if (!retry || input.route.as_ref().is_some_and(|r| r.choice.is_some()))
+                        && remember(&input).is_err()
+                    {
                         return (
                             Err(Problem::Configuration("提交记录未保存，请重新打开任务。")),
                             false,
@@ -708,11 +778,17 @@ impl Board {
                     }
                     let response = client.submit(&input);
                     let unknown = matches!(response, Err(Problem::Offline | Problem::Protocol));
-                    if !unknown && let Some(path) = pending_path(&input) {
+                    if !unknown
+                        && !matches!(&response, Ok(gateway::SubmitResult::Choose { .. }))
+                        && let Some(path) = pending_path(&input)
+                    {
                         let _ = fs::remove_file(path);
                     }
                     let current = if retry {
-                        response.as_ref().ok().and_then(|receipt| {
+                        response.as_ref().ok().and_then(|result| {
+                            let gateway::SubmitResult::Accepted(receipt) = result else {
+                                return None;
+                            };
                             client
                                 .history("board", "", None, Some(&receipt.ticket_id))
                                 .ok()?
@@ -729,7 +805,16 @@ impl Board {
                 let draft = &mut board.composer;
                 draft.busy = false;
                 match result {
-                    Ok(receipt) => {
+                    Ok(gateway::SubmitResult::Choose { recommendation }) => {
+                        let mut request = request;
+                        request.preview = Some(recommendation);
+                        if remember(&request).is_err() {
+                            draft.error =
+                                Some("推荐未保存在本机。重新打开后请检查上次提交。".into());
+                        }
+                        draft.retry = Some(request);
+                    }
+                    Ok(gateway::SubmitResult::Accepted(receipt)) => {
                         draft.panel = None;
                         draft.session = None;
                         draft.retry = None;
@@ -760,7 +845,9 @@ impl Board {
                             board.tags.clear()
                         }
                         board.select(Some(receipt.ticket_id), cx);
-                        let message = if retry {
+                        let message = if receipt.state == "attached" {
+                            "已加入原卡。".into()
+                        } else if retry {
                             if current.is_some() {
                                 format!("已确认提交 · {}", library::label(target))
                             } else {
@@ -777,7 +864,7 @@ impl Board {
                         draft.retry = unknown.then_some(request);
                         draft.error = Some(
                             match error {
-                                Problem::Stale => "任务信息已变化，请重新打开。",
+                                Problem::Stale => "工单或配置已变化，原文已保留，请核对后再提交。",
                                 Problem::Permission => "此目录不在允许的范围内。",
                                 Problem::Rejected => "请检查任务内容、目录和会话。",
                                 _ => error.message(),
@@ -819,6 +906,8 @@ impl Board {
             "配置 OMP"
         } else if settings {
             "工作台设置"
+        } else if draft.target.is_some() {
+            "另开会话"
         } else if draft.reply.is_some() {
             "补充说明"
         } else {
@@ -864,7 +953,7 @@ impl Board {
             );
         if draft.discard {
             panel = panel
-                .child(text("补充内容尚未提交。要放弃这次补充吗？", 14., AMBER))
+                .child(text("内容尚未提交，确定放弃吗？", 14., AMBER))
                 .child(
                     row()
                         .gap(px(9.))
@@ -877,7 +966,7 @@ impl Board {
                             ),
                         )
                         .child(
-                            button("discard-supplement", "放弃补充", None, true)
+                            button("discard-supplement", "放弃", None, true)
                                 .on_click(cx.listener(|b, _, _, cx| b.dismiss(cx))),
                         ),
                 );
@@ -1151,7 +1240,20 @@ impl Board {
                 } else {
                     body = body.child(draft.request.clone())
                 }
-                if let Some(reply) = &draft.reply {
+                if let Some(ticket) = &draft.target {
+                    let label = self
+                        .tickets()
+                        .iter()
+                        .find(|t| &t.id == ticket)
+                        .map(|t| t.title.as_str())
+                        .unwrap_or("原工单");
+                    body = body
+                        .child(
+                            text(format!("加入 {}　{}", short_id(ticket), label), 14., TEAL)
+                                .truncate(),
+                        )
+                        .child(directory_text(draft.cwd()));
+                } else if let Some(reply) = &draft.reply {
                     body = body
                         .child(text(
                             format!("继续任务 {}", short_id(&reply.ticket_id)),
@@ -1159,7 +1261,7 @@ impl Board {
                             TEAL,
                         ))
                         .child(directory_text(draft.cwd()));
-                } else {
+                } else if !draft.retry.as_ref().is_some_and(|r| r.preview.is_some()) {
                     let session_line = current.map_or_else(
                         || "新会话".to_string(),
                         |s| {
@@ -1326,55 +1428,126 @@ impl Board {
                         });
                     panel = panel.child(alert.flex_shrink_0());
                 }
-                let status = if pending {
-                    "如果上次没送达，将重新提交。"
-                } else if !pref.dispatch {
-                    "任务会保存，暂不执行。"
-                } else {
-                    "Ctrl + Enter 提交"
-                };
-                panel = panel.child(body).child(
-                    row()
-                        .gap(px(8.))
+                if let Some(rec) = draft.retry.as_ref().and_then(|req| req.preview.as_ref()) {
+                    let project = draft
+                        .cwd()
+                        .and_then(|p| std::path::Path::new(p).file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("当前项目");
+                    let info = format!(
+                        "{} · {} · {} 个会话{}",
+                        project,
+                        short_id(&rec.ticket_id),
+                        rec.sessions,
+                        if rec.completed { " · 已验收" } else { "" }
+                    );
+                    let valid = enabled && !draft.loading;
+                    let entry = column()
+                        .p(px(12.))
+                        .gap(px(5.))
+                        .rounded(px(9.))
+                        .bg(rgb(0xeaf6f3))
+                        .child(text("Router 推荐", 13., TEAL).font_weight(FontWeight::SEMIBOLD))
                         .child(
-                            text(
-                                status,
-                                12.,
-                                if !pref.dispatch || pending {
-                                    AMBER
-                                } else {
-                                    MUTED
-                                },
-                            )
-                            .flex_1()
-                            .whitespace_normal(),
+                            text(rec.title.clone(), 16., INK)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .whitespace_normal(),
                         )
-                        .child(
-                            button(
-                                "submit-task",
-                                if draft.busy {
-                                    "处理中…"
-                                } else if pending {
-                                    "检查并补发"
-                                } else if draft.reply.is_some() {
-                                    "提交补充"
-                                } else if !pref.dispatch {
-                                    "保存任务"
-                                } else {
-                                    "提交任务"
-                                },
-                                Some(TEAL),
-                                enabled && draft.valid(cx),
-                            )
-                            .on_click(cx.listener(
-                                |b, e: &ClickEvent, _, cx| {
-                                    if e.click_count() == 1 {
-                                        b.submit_task(cx)
+                        .child(text(info, 13., MUTED).truncate())
+                        .child(text(rec.reason.clone(), 13., MUTED).whitespace_normal());
+                    panel = panel.child(body.child(entry)).child(
+                        row()
+                            .flex_shrink_0()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(button("edit-request", "返回修改", None, valid).on_click(
+                                cx.listener(move |b, e: &ClickEvent, _, cx| {
+                                    if valid && e.click_count() == 1 {
+                                        b.edit_offer(cx);
                                     }
-                                },
+                                }),
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                button(
+                                    "join-ticket",
+                                    if rec.completed {
+                                        "加入并继续"
+                                    } else {
+                                        "加入原卡"
+                                    },
+                                    Some(TEAL),
+                                    valid,
+                                )
+                                .on_click(cx.listener(
+                                    move |b, e: &ClickEvent, _, cx| {
+                                        if valid && e.click_count() == 1 {
+                                            b.choose_ticket(true, cx);
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(button("new-ticket", "新建工单", None, valid).on_click(
+                                cx.listener(move |b, e: &ClickEvent, _, cx| {
+                                    if valid && e.click_count() == 1 {
+                                        b.choose_ticket(false, cx);
+                                    }
+                                }),
                             )),
-                        ),
-                );
+                    );
+                } else {
+                    let status = if pending {
+                        "如果上次没送达，将重新提交。"
+                    } else if !pref.dispatch {
+                        "任务会保存，暂不执行。"
+                    } else {
+                        "Ctrl + Enter 提交"
+                    };
+                    panel = panel.child(body).child(
+                        row()
+                            .gap(px(8.))
+                            .child(
+                                text(
+                                    status,
+                                    12.,
+                                    if !pref.dispatch || pending {
+                                        AMBER
+                                    } else {
+                                        MUTED
+                                    },
+                                )
+                                .flex_1()
+                                .whitespace_normal(),
+                            )
+                            .child(
+                                button(
+                                    "submit-task",
+                                    if draft.busy {
+                                        "处理中…"
+                                    } else if pending {
+                                        "检查并补发"
+                                    } else if draft.target.is_some() {
+                                        "加入原卡"
+                                    } else if draft.reply.is_some() {
+                                        "提交补充"
+                                    } else if !pref.dispatch {
+                                        "保存任务"
+                                    } else {
+                                        "提交任务"
+                                    },
+                                    Some(TEAL),
+                                    enabled && draft.valid(cx),
+                                )
+                                .on_click(cx.listener(
+                                    |b, e: &ClickEvent, _, cx| {
+                                        if e.click_count() == 1 {
+                                            b.submit_task(cx)
+                                        }
+                                    },
+                                )),
+                            ),
+                    );
+                }
             }
         } else if draft.loading {
             panel = panel.child(text("正在读取工作目录…", 14., MUTED));

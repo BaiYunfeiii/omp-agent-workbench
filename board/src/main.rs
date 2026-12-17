@@ -1171,6 +1171,7 @@ impl Board {
             .as_ref()
             .is_some_and(|c| c.running + c.unknown > 0);
         let configure = ticket.needs_config(self.dispatch());
+        let pending = ticket.questions().count();
         let key = ticket.id.clone();
         let topics = if ticket.state == "stopped" {
             String::new()
@@ -1274,6 +1275,7 @@ impl Board {
                     || configure
                     || show_usage
                     || ticket.sessions.len() > 1
+                    || pending>1 || ticket.queued_sessions>0
                     || !ticket.tags.is_empty(),
                 |card| {
                     card.child(
@@ -1291,6 +1293,8 @@ impl Board {
                             .when(show_usage, |r| {
                                 r.child(text(library::activity(ticket), 12., MUTED).truncate())
                             })
+                            .when(ticket.queued_sessions>0, |r|r.child(text(format!("{} 排队",ticket.queued_sessions),12.,TEAL)))
+                            .when(pending>0 && ticket.can_stop() && (pending>1 || ticket.sessions.len()>1),|r|r.child(text(format!("{pending} 个待答"),12.,AMBER)))
                             .when(ticket.sessions.len() > 1, |r| {
                                 r.child(icon("chat", 13., MUTED)).child(
                                     text(format!("{} 个会话", ticket.sessions.len()), 12., MUTED)
@@ -1455,10 +1459,22 @@ impl Board {
                     .gap(px(10.))
                     .child(icon("chat", 14., TEAL))
                     .child(
-                        text(format!("会话 {}", short_id(&session.id)), 14., INK)
-                            .min_w_0()
-                            .flex_1()
-                            .truncate(),
+                        text(
+                            if ticket.sessions.len() > 1 {
+                                session
+                                    .subject
+                                    .as_ref()
+                                    .map(|v| format!("{} · {v}", short_id(&session.id)))
+                                    .unwrap_or_else(|| format!("会话 {}", short_id(&session.id)))
+                            } else {
+                                format!("会话 {}", short_id(&session.id))
+                            },
+                            14.,
+                            INK,
+                        )
+                        .min_w_0()
+                        .flex_1()
+                        .truncate(),
                     )
                     .when_some(
                         session.waiting_since.filter(|_| ticket.can_stop()),
@@ -1572,6 +1588,19 @@ impl Board {
                     .font_weight(FontWeight::BOLD)
                     .line_height(px(28.)),
             )
+            .when(ticket.queued_sessions > 0, |body| {
+                body.child(
+                    text(
+                        format!(
+                            "{} 个新会话等候分派，当前工作和待答会保留。",
+                            ticket.queued_sessions
+                        ),
+                        13.,
+                        TEAL,
+                    )
+                    .whitespace_normal(),
+                )
+            })
             .when(ticket.delivery.is_some(), |body| {
                 body.child(self.delivery_body(ticket, cx))
             })
@@ -1623,6 +1652,29 @@ impl Board {
                         .map(|session| self.session(ticket, session, cx)),
                 )
             })
+            .when(
+                ticket.can_add_session() && self.dispatch() && self.tag_draft.is_none(),
+                |body| {
+                    let enabled = self.sync == SyncState::Current && self.pending.is_none();
+                    body.child(
+                        row()
+                            .gap(px(8.))
+                            .child(text(
+                                format!("{} 个会话", ticket.sessions.len()),
+                                13.,
+                                MUTED,
+                            ))
+                            .child(div().flex_1())
+                            .child(button("add-session", "另开会话", None, enabled).on_click(
+                                cx.listener(move |b, e: &ClickEvent, w, cx| {
+                                    if enabled && e.click_count() == 1 {
+                                        b.open_composer(false, w, cx);
+                                    }
+                                }),
+                            )),
+                    )
+                },
+            )
             .when(ticket.title != ticket.text, |body| {
                 body.child(text("最初的要求", 12., MUTED)).child(
                     self.selectable("original", ticket.text.clone(), 14., INK, cx)

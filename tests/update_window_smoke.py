@@ -25,7 +25,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def bundle(entries, tag, schema=19):
+def bundle(entries, tag, schema=20):
     out = BytesIO()
     data = dict(entries)
     data["QUICKSTART.md"] = ("Update fixture " + tag).encode()
@@ -69,15 +69,17 @@ def run(driver, app, folder, scenario):
     }
     files["omp-workbench.exe"] = driver.read_bytes()
     files["THIRD-PARTY-NOTICES.txt"] = b"fixture"
-    previous=files
-    if scenario=="schema" and os.environ.get("WORKBENCH_TEST_V18"):
-        previous=dict(files)
-        previous["app/omp-workbench-gateway.exe"]=Path(os.environ["WORKBENCH_TEST_V18"]).read_bytes()
-    before = bundle(previous, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", 18 if scenario == "schema" else 19)
+    previous = files
+    legacy_schema = 19 if os.environ.get("WORKBENCH_TEST_V19") else 18
+    old_gateway = os.environ.get(f"WORKBENCH_TEST_V{legacy_schema}")
+    if scenario == "schema" and old_gateway:
+        previous = dict(files)
+        previous["app/omp-workbench-gateway.exe"] = Path(old_gateway).read_bytes()
+    before = bundle(previous, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", legacy_schema if scenario == "schema" else 20)
     with ZipFile(BytesIO(before)) as z:
         z.extractall(live)
     (live / "unrelated.txt").write_text("preserve me")
-    official = bundle(files, new_version, 999 if scenario == "migration" else 19)
+    official = bundle(files, new_version, 999 if scenario == "migration" else 20)
     data = folder / "OMP-Agent-Workbench"
     (data / "updates").mkdir(parents=True)
     sha = digest(official)
@@ -533,9 +535,9 @@ def run(driver, app, folder, scenario):
                         return conn.execute("SELECT max(version) FROM refinery_schema_history").fetchone()[0]
                     finally:
                         conn.close()
-                assert schema(db)==19
-                if os.environ.get("WORKBENCH_TEST_V18"):
-                    assert schema(snapshots[0])==18
+                assert schema(db)==20
+                if old_gateway:
+                    assert schema(snapshots[0]) == legacy_schema
             snapshot = request(prefix, "/v2/snapshot", control).body
             assert [(t["id"], t["paused"]) for t in snapshot["tickets"]] == [(tid, True)]
             desktop.check(post(handle, 0x10, 0, 0))

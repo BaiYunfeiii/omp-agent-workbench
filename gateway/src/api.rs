@@ -273,7 +273,7 @@ async fn board_sessions(
         .await?;
     let db = app.db();
     for item in &mut listing.sessions {
-        db.annotate(item)?;
+        db.annotate(item, Some(launch))?;
     }
     Ok(Json(listing))
 }
@@ -283,7 +283,11 @@ async fn board_submit(
     Json(req): Json<board::Submission>,
 ) -> Result<Response> {
     app.control(&headers)?;
-    if !key(&req.event_id) || !acceptable(&req.text, 30000) || !acceptable(&req.cwd, 4096) {
+    if (req.session.is_some() && req.clarify.is_some())
+        || !key(&req.event_id)
+        || !acceptable(&req.text, 30000)
+        || !acceptable(&req.cwd, 4096)
+    {
         return Err(Failure::Invalid);
     }
     if let Some(receipt) = app.db().replay(&req)? {
@@ -304,7 +308,7 @@ async fn board_submit(
             .sessions
             .pop()
             .ok_or(Failure::Conflict)?;
-        app.db().annotate(&mut actual)?;
+        app.db().annotate(&mut actual, Some(launch))?;
         if &actual != candidate || actual.blocked.is_some() {
             if let Some(receipt) = app.db().replay(&req)? {
                 return Ok(Json(receipt).into_response());
@@ -652,7 +656,9 @@ fn accept(app: &App, actor: Ingress, event: Inbox) -> Result<Response> {
             None => Err(Failure::Invalid),
         },
     };
-    let (receipt, duplicate) = app.db().accept(actor, event, selection)?;
+    let (receipt, duplicate) = app
+        .db()
+        .accept(actor, event, selection, app.launch.as_ref())?;
     let status = if duplicate {
         StatusCode::OK
     } else {

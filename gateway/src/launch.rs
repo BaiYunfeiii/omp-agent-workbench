@@ -39,6 +39,7 @@ const WORKBENCH_ENV: &[&str] = &[
     "OMP_WORKBENCH_CLAIM",
     "OMP_WORKBENCH_EXPECTED_CWD",
     "OMP_WORKBENCH_WAIT_INPUT",
+    "OMP_WORKBENCH_BOUND_FILE",
     "OMP_WORKBENCH_EXPECTED_SESSION",
     "OMP_WORKBENCH_EXPECTED_STAMP",
     "OMP_WORKBENCH_PTY",
@@ -816,6 +817,9 @@ fn spawn_worker(launch: &Launch, run: &Run, url: &str, trace: &mut Attempt) -> i
             }
         }
         if let (Some(id), Some(stamp)) = (&target.resume_id, &target.stamp) {
+            if let Some(file) = &target.bound_file {
+                settings.push(("OMP_WORKBENCH_BOUND_FILE", file));
+            }
             if let Some(file) = &target.view_file {
                 settings.push(("OMP_WORKBENCH_WAIT_INPUT", file));
             }

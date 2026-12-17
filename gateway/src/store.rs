@@ -12,6 +12,7 @@ pub mod board;
 pub mod conversation;
 pub mod handoff;
 pub mod review;
+pub mod routing;
 pub mod visibility;
 
 use crate::{
@@ -114,6 +115,8 @@ fn is_false(value: &bool) -> bool {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Inbox {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_item: Option<routing::WorkItem>,
     pub event_id: String,
     pub kind: String,
     pub text: String,
@@ -211,6 +214,8 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    queued_sessions: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reopen: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     delivery: Option<serde_json::Value>,
@@ -249,6 +254,8 @@ pub struct TicketView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<serde_json::Value>,
     instance: String,
@@ -429,7 +436,8 @@ pub fn upgrade_blocker(db: &Connection) -> rusqlite::Result<&'static str> {
         WHEN EXISTS(SELECT 1 FROM runs WHERE state IN ('active','unknown')) THEN 2
         WHEN EXISTS(SELECT 1 FROM run_effect_claims) OR EXISTS(SELECT 1 FROM ticket_children WHERE state IN ('running','unknown')) THEN 3
         WHEN EXISTS(SELECT 1 FROM sessions WHERE seen>=?1) THEN 4
-        WHEN EXISTS(SELECT 1 FROM tickets WHERE visibility='board' AND paused=0 AND state IN ('queued','ready','verification_ready')) THEN 5
+        WHEN EXISTS(SELECT 1 FROM tickets t WHERE visibility='board' AND paused=0 AND (state IN ('queued','ready','verification_ready')
+                OR EXISTS(SELECT 1 FROM ticket_routes x WHERE x.ticket=t.id AND x.state='queued'))) THEN 5
         ELSE 0 END",[now()-LEASE_SECONDS],|r|r.get(0))?;
     Ok(match code {
         1 => "saved",
@@ -516,6 +524,7 @@ impl Store {
         actor: Ingress,
         event: Inbox,
         selection: Result<Option<ProfilePin>>,
+        launch: Option<&Launch>,
     ) -> Result<(Receipt, bool)> {
         let scope = match (actor, event.scope) {
             (Ingress::Listener, None)
@@ -531,7 +540,8 @@ impl Store {
         let tx = self.db.transaction()?;
         let previous = tx
             .query_row(
-                "SELECT body,response FROM receipts WHERE actor=?1 AND event_id=?2",
+                "SELECT body,response FROM receipts WHERE actor=?1 AND event_id=?2
+                UNION ALL SELECT request,response FROM ticket_routes WHERE actor=?1 AND event_id=?2 AND response IS NOT NULL",
                 params![actor.name(), event.event_id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
@@ -552,7 +562,24 @@ impl Store {
             return Err(Failure::Conflict);
         }
         let selected = selection?;
-
+        if let Some(key) = &event.work_item
+            && let Some(ticket) = key.lookup(&tx)?
+        {
+            let response = routing::intake(
+                &tx,
+                actor,
+                &event,
+                selected.as_ref(),
+                launch
+                    .filter(|l| l.dispatch_enabled())
+                    .map(|l| l.config_key.as_str()),
+                key,
+                &ticket,
+                &body,
+            )?;
+            tx.commit()?;
+            return Ok((response, false));
+        }
         let receipt = Receipt {
             receipt_id: id(),
             ticket_id: id(),
@@ -588,6 +615,17 @@ impl Store {
                 serde_json::to_string(&receipt).expect("receipt serializes")
             ],
         )?;
+        let reason = if let Some(key) = event.work_item {
+            key.bind(&tx, &receipt.ticket_id)?;
+            format!("首次收到工单 {} / {}。", key.project, key.id)
+        } else if matches!(actor, Ingress::Listener) {
+            "外部新委托，按来源权限分派。".into()
+        } else {
+            "本人明确交办新任务。".into()
+        };
+        tx.execute("INSERT INTO ticket_routes(ticket,actor,event_id,state,reason,created,decision_revision,config)
+                VALUES(?1,?2,?3,'current',?4,?5,0,?6)",params![receipt.ticket_id,actor.name(),event.event_id,
+                reason,reminders::now_ms(),launch.map(|l|&l.config_key)])?;
         tx.commit()?;
         Ok((receipt, false))
     }
@@ -595,7 +633,8 @@ impl Store {
     pub fn receipt(&self, actor: Ingress, id: &str) -> Result<Receipt> {
         self.db
             .query_row(
-                "SELECT response FROM receipts WHERE actor=?1 AND id=?2",
+                "SELECT response FROM receipts WHERE actor=?1 AND id=?2
+                UNION ALL SELECT response FROM ticket_routes WHERE actor=?1 AND receipt_id=?2",
                 params![actor.name(), id],
                 |row| row.get::<_, String>(0),
             )
@@ -609,6 +648,13 @@ impl Store {
         event: &DeploymentEvent,
     ) -> Result<(DeploymentReceipt, bool)> {
         let tx = self.db.transaction()?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ticket_routes WHERE actor='listener' AND event_id=?1)",
+            [&event.event_id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Failure::Conflict);
+        }
         let receipt = deployment_events::accept(&tx, event)?;
         tx.commit()?;
         Ok(receipt)
@@ -694,7 +740,8 @@ impl Store {
             )
             .optional()?
             .ok_or(Failure::Missing)?;
-        if matches!(state.as_str(), "stopped" | "delivered" | "parked")
+        if matches!(state.as_str(), "stopped" | "parked")
+            || (state == "delivered" && (paused || !current))
             || revision != actual
             || handoff::saved(&self.db, ticket)?.is_some()
         {
@@ -839,8 +886,8 @@ impl Store {
             self.validate_worker(&session.ticket_id, token)?;
         }
         let (run, decision_revision, ticket_revision, text, body): (Option<String>, u64, i64, String, Option<String>) = self.db.query_row(
-            "SELECT s.run,t.decision_revision,t.revision,t.text,r.body FROM tickets t JOIN sessions s ON t.id=s.ticket_id
-             LEFT JOIN receipts r ON r.ticket_id=t.id
+            "SELECT s.run,t.decision_revision,t.revision,coalesce(json_extract(x.request,'$.text'),t.text),coalesce(x.request,r.body) FROM tickets t JOIN sessions s ON t.id=s.ticket_id
+             LEFT JOIN receipts r ON r.ticket_id=t.id LEFT JOIN ticket_routes x ON x.ticket=t.id AND x.state='current'
              WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND s.seen>=?4
              AND t.state<>'stopped' AND (t.paused=0 OR NOT EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=t.id))",
             params![session.ticket_id, session.session_id, session.instance_id, now()-LEASE_SECONDS],
@@ -1250,7 +1297,9 @@ impl Store {
             }
         } else {
             if tx.query_row("SELECT EXISTS(SELECT 1 FROM board_targets b JOIN tickets t ON b.ticket_id=t.id
-                  WHERE b.resume_id=?1 AND (t.state<>'stopped' OR EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')))",[&binding.session_id],|r|r.get::<_,bool>(0))?{
+                  WHERE b.resume_id=?1 AND (t.state<>'stopped' OR EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done'))
+                  UNION ALL SELECT 1 FROM ticket_routes WHERE resume_id=?1 AND state='queued'
+                  UNION ALL SELECT 1 FROM sessions WHERE id=?1 AND ticket_id<>?2)",params![binding.session_id,ticket],|r|r.get::<_,bool>(0))?{
                 return Err(Failure::Conflict);
             }
             false
@@ -1274,7 +1323,8 @@ impl Store {
             let parked = match (&run, worker, converting) {
                 (Some(_), Some(_), true) if viewing => true,
                 (Some(old), Some(new), true) if old != new => {
-                    handoff::consume(&tx, &ticket, old, new, &binding)?
+                    routing::resuming(&tx, &ticket, old, &binding)?
+                        || handoff::consume(&tx, &ticket, old, new, &binding)?
                 }
                 _ => false,
             };
@@ -1328,6 +1378,17 @@ impl Store {
                      revision=revision+1 WHERE id=?1", [&ticket],
                 )?;
             }
+        }
+        if worker.is_some() && !viewing {
+            tx.execute("INSERT OR IGNORE INTO session_subjects(ticket,session_id,subject)
+                SELECT ?1,?2,substr(coalesce(
+                (SELECT objective FROM ticket_children WHERE run_token=?3),
+                (SELECT request_text FROM board_targets WHERE ticket_id=?1),
+                (SELECT json_extract(request,'$.text') FROM ticket_routes WHERE ticket=?1 AND state='current'),
+                t.text),1,72) FROM tickets t WHERE t.id=?1",params![ticket,binding.session_id,worker])?;
+        }
+        if worker.is_none() {
+            routing::native(&tx, &ticket, &binding)?;
         }
         tx.commit()?;
         Ok(ticket)
@@ -1688,7 +1749,7 @@ impl Store {
         let paged = view != "board" && page.ticket_id.is_none();
         let mut cursor = None;
         let mut tickets = self.db.prepare(
-            "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,b.request_text,t.move_seq,
+            "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,coalesce(b.request_text,(SELECT json_extract(x.request,'$.text') FROM ticket_routes x WHERE x.ticket=t.id AND x.state='current')),t.move_seq,
              diag.summary, diag.ticket_revision=t.revision AND t.state IN ('failed','review','unknown')
              FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id
              LEFT JOIN run_diagnostics diag ON diag.seq=(
@@ -1702,7 +1763,8 @@ impl Store {
         let mut sessions = self
             .db
             .prepare("SELECT id,cwd,seen,run,execution,waiting,instance,
-            (SELECT min(opened_at) FROM questions WHERE ticket_id=?1 AND session_id=s.id AND pending=1)
+            (SELECT min(opened_at) FROM questions WHERE ticket_id=?1 AND session_id=s.id AND pending=1),
+            (SELECT subject FROM session_subjects WHERE ticket=?1 AND session_id=s.id)
             FROM sessions s WHERE ticket_id=?1 ORDER BY rowid")?;
         let mut questions = self.db.prepare(
             "SELECT id,version,summary,kind FROM questions WHERE ticket_id=?1 AND session_id=?2
@@ -1738,6 +1800,9 @@ impl Store {
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 linked.push(SessionView {
+                    subject: entry
+                        .get::<_, Option<String>>(8)?
+                        .map(|s| s.lines().next().unwrap_or("").to_owned()),
                     instance: entry.get(6)?,
                     tools: review::worker(
                         &self.db,
@@ -1769,7 +1834,9 @@ impl Store {
                 waiting =
                     session_summary(linked.iter().filter_map(|s| s.waiting.as_deref())).or(waiting);
             }
+            let queued = routing::queued(&self.db, &ticket)?;
             cards.push(TicketView {
+                queued_sessions: (queued > 0).then_some(queued),
                 reopen: if matches!(state.as_str(), "delivered" | "parked") {
                     conversation::candidate(&self.db, &ticket, launch)?
                 } else {
@@ -1825,6 +1892,7 @@ impl Store {
         self.reconcile_console_jobs()?;
         let tx = self.db.transaction()?;
         advance_yielded(&tx)?;
+        routing::advance(&tx)?;
         let limit = limits::view(&tx)?;
         if limit.occupied >= limit.limit {
             tx.commit()?;
@@ -1832,11 +1900,12 @@ impl Store {
         }
         let candidates = {
             let mut query = tx.prepare(
-                "SELECT t.id,t.state,coalesce(b.request_text,t.text),r.body,
+                "SELECT t.id,t.state,coalesce(b.request_text,json_extract(x.request,'$.text'),t.text),coalesce(x.request,r.body),
                 CASE WHEN t.state='ready' THEN COALESCE(t.worker_scope,t.scope) ELSE t.scope END,
                 t.decision_revision,t.profile_id,t.profile_pin
              FROM tickets t LEFT JOIN receipts r ON r.ticket_id=t.id
              LEFT JOIN board_targets b ON b.ticket_id=t.id
+             LEFT JOIN ticket_routes x ON x.ticket=t.id AND x.state='current'
              WHERE t.visibility='board' AND (r.body IS NOT NULL OR b.ticket_id IS NOT NULL) AND t.state IN ('queued','ready','verification_ready')
                 AND t.paused=0 AND NOT EXISTS (
                     SELECT 1 FROM runs x WHERE x.ticket_id=t.id AND x.state IN ('active','unknown'))
@@ -1859,6 +1928,10 @@ impl Store {
         };
         let mut next = None;
         for (ticket, state, text, event, scope, revision, profile_id, profile_pin) in candidates {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM ticket_routes WHERE ticket=?1 AND state='current' AND actor IN ('owner','listener') AND request IS NOT NULL AND config IS NOT ?2)",params![ticket,launch.config_key],|r|r.get::<_,bool>(0))?{
+                tx.execute("UPDATE tickets SET state='review',waiting='启动配置已变化，请核对原授权',revision=revision+1 WHERE id=?1",[&ticket])?;
+                continue;
+            }
             let board = match board::target(&tx, &ticket, launch) {
                 Ok(target) => target,
                 Err(Failure::Invalid | Failure::Conflict | Failure::Forbidden) => {
@@ -2463,7 +2536,9 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
         for child in queued {
             cursor = child.cursor;
             let (state, text, origin, parent_id, parent_pin): (String,String,String,Option<String>,Option<String>) = db.query_row(
-                "SELECT t.state,coalesce(b.request_text,t.text),coalesce(r.body,'{}'),t.profile_id,t.profile_pin FROM tickets t LEFT JOIN receipts r ON t.id=r.ticket_id LEFT JOIN board_targets b ON b.ticket_id=t.id
+                "SELECT t.state,coalesce(b.request_text,json_extract(x.request,'$.text'),t.text),coalesce(x.request,r.body,'{}'),t.profile_id,t.profile_pin
+                 FROM tickets t LEFT JOIN receipts r ON t.id=r.ticket_id LEFT JOIN board_targets b ON b.ticket_id=t.id
+                 LEFT JOIN ticket_routes x ON x.ticket=t.id AND x.state='current'
                  WHERE t.id=?1", [&child.ticket_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
             )?;
             if !matches!(state.as_str(), "working" | "waiting_children") {
@@ -2636,7 +2711,7 @@ fn latest_continuation(db: &Connection, ticket: &str) -> rusqlite::Result<Option
           UNION ALL SELECT feedback,feedback_revision FROM deliveries WHERE id=(
               SELECT max(id) FROM deliveries WHERE ticket=?1 AND disposition='revise')
               AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1)
-          ORDER BY rev)",
+          ORDER BY rev) WHERE rev>=coalesce((SELECT started_revision FROM ticket_routes WHERE ticket=?1 AND state='current'),0)",
         [ticket],
         |row| row.get(0),
     )

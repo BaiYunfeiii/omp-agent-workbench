@@ -41,13 +41,14 @@ async function checkBoardSession(pi: ExtensionAPI, ctx: ExtensionContext) {
     const exit = last?.type === "custom" ? last.data as { kind?: string; pendingToolCalls?: unknown[] } : undefined;
     const saved = process.env.OMP_WORKBENCH_PARK_ID;
     const waiting = process.env.OMP_WORKBENCH_WAIT_INPUT;
-    if (waiting && waiting !== file) throw new Error("会话文件与原记录不符");
+    const bound = process.env.OMP_WORKBENCH_BOUND_FILE;
+    if ((waiting && waiting !== file) || (bound && bound !== file)) throw new Error("会话文件与原记录不符");
     if (saved && (file !== process.env.OMP_WORKBENCH_PARK_FILE ||
         !branch.some(e => e.type === "custom" && e.customType === "omp-workbench-saved" &&
           (e.data as { id?:string })?.id === saved))) {
       throw new Error("找不到保存时的会话分支");
     }
-    if (!stamp || (saved || waiting ? fileDigest(file) : statSync(file).mtime.toISOString()) !== stamp ||
+    if (!stamp || (saved || waiting || bound ? fileDigest(file) : statSync(file).mtime.toISOString()) !== stamp ||
         exit?.kind !== "normal" || exit.pendingToolCalls?.length) {
       throw new Error("原会话已变化或未正常退出，请先核对");
     }

@@ -71,6 +71,7 @@ fn eligible(db: &Connection, run: &str) -> rusqlite::Result<bool> {
         JOIN questions q ON q.ticket_id=t.id AND q.session_id=s.id
         WHERE s.run=?1 AND r.role='worker' AND r.state='active' AND t.state='working'
           AND t.visibility='board' AND NOT t.paused AND NOT b.verification_required
+          AND NOT EXISTS(SELECT 1 FROM ticket_routes x WHERE x.ticket=t.id AND x.state='queued')
           AND s.seen>=?2 AND s.file IS NOT NULL AND q.pending AND q.kind='discussion' AND q.node IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending AND id<>q.id)
           AND NOT EXISTS(SELECT 1 FROM ticket_children WHERE ticket_id=t.id AND state NOT IN ('completed','stopped'))

@@ -153,7 +153,7 @@ class Conversation(Review):
         self.kill_gateway()
         self.assertEqual(self.migration_history()[-1][0], 18)
         self.start_gateway()
-        self.assertEqual(self.migration_history()[-1][0], 19)
+        self.assertEqual(self.migration_history()[-1][0], 20)
         self.assertEqual(self.ticket(tid)["delivery"]["decision"], "accept")
         self.assertNotIn("reopen", self.ticket(tid))
         self.assertEqual(len(self.ok(self.query(tid))["history"]), 1)

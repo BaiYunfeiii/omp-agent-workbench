@@ -34,7 +34,7 @@
 
 ### 统一路由验收
 
-为 N9 补充 [D57](architecture.md#d57-统一路由与一单一卡) 的验收目标。以下涉及推荐和跨入口归属的用例尚未在正式产品中通过。[交互演示及现版对照](poc/016-attention-feedback/README.md#统一路由与一单一卡)
+为 N9 补充 [D57](architecture.md#d57-统一路由与一单一卡) 的验收目标。v0.1.11 本地构建已做[正式程序的隔离复验](releases/ticket-routing.md#验证范围)，尚未在个人工作项目和真实外部平台验证。[交互演示及现版对照](poc/016-attention-feedback/README.md#统一路由与一单一卡)
 
 | 操作 | 预期 |
 | --- | --- |

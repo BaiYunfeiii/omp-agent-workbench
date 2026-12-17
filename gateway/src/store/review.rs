@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<i64>,
     pub ticket_id: String,
     pub event_id: String,
     pub revision: i64,
@@ -44,6 +46,7 @@ pub fn submission(db: &Connection, ticket: &str) -> rusqlite::Result<Option<Valu
 // The UI may explain this check, but the write transaction must also enforce it.
 fn accept_blocker(db: &Connection, ticket: &str) -> rusqlite::Result<Option<String>> {
     db.query_row("SELECT CASE
+      WHEN EXISTS(SELECT 1 FROM ticket_routes x WHERE x.ticket=t.id AND x.state='queued') THEN '还有会话在排队，请先让本轮退出。'
       WHEN d.needs_check THEN '先检查中断后的改动'
       WHEN d.decision_revision<>t.decision_revision THEN '要求已变化，请退回修改'
       WHEN EXISTS(SELECT 1 FROM ticket_children WHERE ticket_id=t.id AND state NOT IN ('completed','stopped')) THEN '仍有未完成的子任务'
@@ -208,14 +211,14 @@ impl Store {
         let (revision,config):(i64,Option<String>)=self.db.query_row(
             "SELECT t.revision,b.config_key FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id WHERE t.id=?1",
             [id], |r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Failure::Missing)?;
-        let mut q=self.db.prepare("SELECT id,summary,submitted,disposition,feedback,decided FROM deliveries WHERE ticket=?1 ORDER BY id DESC LIMIT 20")?;
+        let mut q=self.db.prepare("SELECT id,summary,submitted,disposition,feedback,decided,EXISTS(SELECT 1 FROM ticket_routes x WHERE x.prior_delivery=deliveries.id) OR EXISTS(SELECT 1 FROM conversation_turns c WHERE c.delivery=deliveries.id) FROM deliveries WHERE ticket=?1 ORDER BY id DESC LIMIT 20")?;
         let history=q.query_map([id],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"summary":r.get::<_,Option<String>>(1)?,
-            "submitted":r.get::<_,Option<i64>>(2)?,"decision":r.get::<_,Option<String>>(3)?,"feedback":r.get::<_,Option<String>>(4)?,"decided":r.get::<_,Option<i64>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            "submitted":r.get::<_,Option<i64>>(2)?,"decision":r.get::<_,Option<String>>(3)?,"feedback":r.get::<_,Option<String>>(4)?,"decided":r.get::<_,Option<i64>>(5)?,"continued":r.get::<_,bool>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let current = launch.map(|l| l.config_key.as_str());
         let can_retry = launch.is_some_and(|l| retry_safe(&self.db, id, l).unwrap_or(false));
         let rules = launch.map(|l| l.worker_settings(Scope::Agent, None));
         Ok(
-            json!({"rounds":route_view(&self.db,id)?,"history":history,"revision":revision,"config":current,"previous":config,
+            json!({"routing":routing::timeline(&self.db,id)?,"rounds":route_view(&self.db,id)?,"history":history,"revision":revision,"config":current,"previous":config,
               "canRetry":can_retry,"settings":rules,"worker":launch.is_some_and(Launch::has_board_worker),
               "verifier":launch.is_some_and(|l|{let p:Option<String>=self.db.query_row("SELECT profile_id FROM tickets WHERE id=?1",[id],|r|r.get(0)).ok().flatten();l.verifier_args(p.as_deref().and_then(|v|l.configured_profile(v))).is_some()})}),
         )
@@ -325,7 +328,11 @@ impl Store {
             "acceptExit" | "reviseExit" => "leave",
             action => action,
         };
-        if action == "retry" {
+        if action == "withdraw" {
+            let seq = req.route_id.ok_or(Failure::Invalid)?;
+            if tx.execute("UPDATE ticket_routes SET state='cancelled' WHERE seq=?1 AND ticket=?2 AND state='queued'",params![seq,id])?!=1{return Err(Failure::Conflict)}
+            tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1", [id])?;
+        } else if action == "retry" {
             let l = launch.ok_or(Failure::Conflict)?;
             if req.config.as_deref() != Some(&l.config_key) || !retry_safe(&tx, id, l)? {
                 return Err(Failure::Conflict);
@@ -351,7 +358,16 @@ impl Store {
                 )
                 .optional()?
                 .ok_or(Failure::Conflict)?;
-            if state != "delivered" || req.delivery != Some(version) {
+            if state != "delivered"
+                || req.delivery != Some(version)
+                || tx.query_row(
+                    "SELECT max(id)<>?2 FROM deliveries WHERE ticket=?1",
+                    params![id, version],
+                    |r| r.get::<_, bool>(0),
+                )?
+                || (matches!(req.action.as_str(), "revise" | "reviseExit")
+                    && routing::queued(&tx, id)? > 0)
+            {
                 return Err(Failure::Conflict);
             }
             if matches!(req.action.as_str(), "accept" | "acceptExit")

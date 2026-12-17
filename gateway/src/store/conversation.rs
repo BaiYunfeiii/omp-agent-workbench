@@ -28,6 +28,9 @@ pub fn waiting(db: &Connection, token: &str) -> rusqlite::Result<bool> {
 // Only one exact, previously attached board Worker can be restored. A manual
 // window, external intake, archived ticket or verifier never inherits its grant.
 pub fn candidate(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<Option<String>> {
+    if routing::queued(db, ticket)? > 0 {
+        return Ok(None);
+    }
     if let Some(s) = db
         .query_row(
             "SELECT s.id FROM sessions s JOIN tickets t ON t.id=s.ticket_id

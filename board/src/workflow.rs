@@ -81,7 +81,8 @@ pub(super) fn caption(op: &str) -> &'static str {
         "defer" => "已安排空闲后退出",
         "leave" => "已请求结束会话，保留成果",
         "cancelExit" => "已撤回退出请求",
-        "abandon" => "已终止，成果未计为验收",
+        "abandon" => "已停止，成果未计为验收",
+        "withdraw" => "已撤回排队的会话，当前会话不受影响。",
         "interrupt" => "正在中断本次会话，请核对改动",
         "retry" => "已在原卡重新排队",
         "recheck" => "进程已退出，请核对改动。",
@@ -290,7 +291,7 @@ impl Board {
     fn act_button(
         &self,
         t: &Ticket,
-        op: &'static str,
+        op: &str,
         label: &'static str,
         action: Action,
         primary: bool,
@@ -425,6 +426,23 @@ impl Board {
         }
         if c.unknown > 0 {
             return bar.child(self.task_button(t, "task", "核对进程", true, cx));
+        }
+        if t.state == "delivered" && t.on_board() && t.paused == Some(true) {
+            return bar.child(self.act_button(
+                t,
+                "continue",
+                "继续任务",
+                Action::SetExecutionGate {
+                    ticket: t.id.clone(),
+                    paused: false,
+                    revision: t.revision,
+                },
+                true,
+                cx,
+            ));
+        }
+        if t.queued_sessions > 0 && t.state == "delivered" {
+            return bar.child(self.task_button(t, "route", "分派记录", false, cx));
         }
         if t.pending_review() || t.accepted() {
             if let Some(open) = t.conversation() {
@@ -608,7 +626,7 @@ impl Board {
             ),
             "abandon" => (
                 "终止这项任务的受管执行，保留历史成果，不计为完成。",
-                "确认终止",
+                "确认停止",
             ),
             "retry" => (
                 "只重新分派当前任务。若配置已变，将使用上方列出的当前配置和权限。",
@@ -944,13 +962,16 @@ impl Board {
                     if manual {
                         "结束跟进"
                     } else {
-                        "终止任务"
+                        "停止任务"
                     },
                     cx,
                 ))
                 .child(div().flex_1());
             if self.flow.tab != "task" {
                 return bar.child(self.task_button(t, "task", "查看成果", true, cx));
+            }
+            if t.queued_sessions > 0 {
+                return bar.child(self.task_button(t, "route", "分派记录", false, cx));
             }
             if let Some(a) = t.conversation() {
                 bar = bar.child(self.act_button(t, "conversation", "打开会话", a, false, cx));
@@ -1195,6 +1216,9 @@ impl Board {
         if self.flow.tab == "history" {
             for d in info["history"].as_array().into_iter().flatten() {
                 let label = match val(d, "decision") {
+                    "revise" | "" if d["continued"] == true && d["feedback"].is_null() => {
+                        "已继续处理"
+                    }
                     "accept" => "已验收",
                     "abandon" => "已终止",
                     "revise" => "已要求修改",
@@ -1236,6 +1260,56 @@ impl Board {
                 }
             }
             return body;
+        }
+        if let Some(routes) = info["routing"].as_array().filter(|r| !r.is_empty()) {
+            body = body.child(text("为什么归到这张卡", 15., INK).font_weight(FontWeight::SEMIBOLD));
+            for item in routes.iter().take(20) {
+                let status = match val(item, "state") {
+                    "queued" => "排队中",
+                    "recorded" => "仅记录",
+                    "cancelled" => "已取消",
+                    "current" => "本次",
+                    _ => "之前",
+                };
+                let summary = val(item, "request")
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(72)
+                    .collect::<String>();
+                body = body.child(
+                    column()
+                        .gap(px(4.))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .child(
+                                    text(format!("{status} · {}", val(item, "reason")), 13., TEAL)
+                                        .whitespace_normal()
+                                        .flex_1(),
+                                )
+                                .when(val(item, "state") == "queued" && t.on_board(), |r| {
+                                    let seq = item["id"].as_i64().unwrap_or_default();
+                                    let mut action = review_action(t, "withdraw", None, None);
+                                    if let Action::Review { body, .. } = &mut action {
+                                        body["routeId"] = json!(seq);
+                                    }
+                                    r.child(self.act_button(
+                                        t,
+                                        &format!("withdraw-{seq}"),
+                                        "撤回排队",
+                                        action,
+                                        false,
+                                        cx,
+                                    ))
+                                }),
+                        )
+                        .when(!summary.is_empty(), |c| {
+                            c.child(text(summary, 13., MUTED).truncate())
+                        }),
+                );
+            }
         }
         let Some(rounds) = info["rounds"].as_array().filter(|list| !list.is_empty()) else {
             return body.child(

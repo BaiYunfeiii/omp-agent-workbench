@@ -104,8 +104,12 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
     let children = r.get::<_, bool>(9)?;
     let pending = r.get::<_, bool>(10)?;
     let location: String = r.get(0)?;
-    let can_cancel =
-        location == "board" && state == "queued" && r.get::<_, bool>(11)? && !claims && !pending;
+    let can_cancel = location == "board"
+        && state == "queued"
+        && r.get::<_, bool>(11)?
+        && !claims
+        && !pending
+        && routing::queued(db, ticket)? == 0;
     let can_reconcile = location == "board"
         && uncertain
         && running == 0
@@ -124,6 +128,8 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
         Some("还有子任务未结束。")
     } else if state == "stopped" {
         None
+    } else if routing::queued(db, ticket)? > 0 {
+        Some("还有会话在排队")
     } else if pending {
         Some("请先回复，或停止任务。")
     } else if state == "delivered" {

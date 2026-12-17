@@ -140,7 +140,8 @@ await withTerminals(import.meta.path, root => {
       modelEvidence.push({ idle:true });
       return completion({content:"Waiting for the owner to choose the report format."},"stop");
     }
-    if (boardDelivery && last.role === "tool" && last.tool_call_id === "board-probe-workbench_report") {
+    // A resumed OMP deduplicates a repeated synthetic tool call id.
+    if (boardDelivery && last.role === "tool" && /^board-probe-workbench_report(?:_dup\d+)?$/.test(last.tool_call_id)) {
       return completion({content:"Synthetic result ready."},"stop");
     }
     if (nativeBoard && last.role === "tool" && last.tool_call_id?.startsWith("board-probe-")) {
@@ -345,6 +346,47 @@ await withTerminals(import.meta.path, root => {
         assert.equal(ok.status,200);
         assert.equal((await read()).delivery.decision,"accept");
         console.log("PASS native delivery auto-exit, four tools sampled and owner acceptance");
+        if (process.argv.includes("--ticket-routing")) {
+          const original = t.sessions[0];
+          const submit = req => receive("/v2/board/submit",req);
+          const next = {...input,route:{},eventId:"follow-up",text:input.text+" - test in another session"};
+          const offer = (await submit(next)).body.recommendation;
+          assert.equal(offer.ticketId,first);
+          assert.ok(offer.completed);
+          assert.equal(modelEvidence.filter(e=>e.worker).length,1);
+          const confirm = {...next,route:{choice:{offerId:offer.offerId,join:true}}};
+          const reply = await submit(confirm);
+          assert.equal(reply.status,202);
+          assert.equal(reply.body.ticketId,first);
+          assert.deepEqual((await submit(confirm)).body,reply.body);
+          const waitNext = d => until(async()=>{
+            const c=await read();
+            return c.state==="delivered" && c.delivery.id!==d && c.card.running===0 && c;
+          },read,210);
+          const second = await waitNext(t.delivery.id);
+          assert.equal(second.sessions.length,2);
+          assert.ok(second.sessions.every(s=>s.subject));
+          assert.equal(second.delivery.decision,null);
+          assert.equal(second.reopen,second.sessions[1].id);
+          assert.equal((await snapshot()).tickets.length,1);
+          const list = (await receive("/v2/board/sessions",{})).body.sessions;
+          const session = list.find(s=>s.sessionId===original.id);
+          assert.ok(session && !session.blocked,JSON.stringify(session));
+          assert.equal(session.ticketId,first);
+          const follow = await submit({...input,route:{},eventId:"target-a",text:"continue in the first session",session});
+          assert.equal(follow.status,202,JSON.stringify(follow));
+          assert.equal(follow.body.ticketId, first);
+          const third = await waitNext(second.delivery.id);
+          assert.equal(third.sessions.length,2);
+          assert.equal(third.reopen,original.id);
+          assert.notEqual(third.sessions[0].instance,original.instance);
+          const info=(await receive("/v2/tickets/"+first+"/inspection")).body;
+          assert.deepEqual(info.history.map(d=>d.decision),[null,null,"accept"]);
+          assert.equal(info.rounds.length,3);
+          assert.equal(modelEvidence.filter(e=>e.worker).length,3);
+          assert.equal((await snapshot()).tickets.length,1);
+          console.log("PASS one card, two OMP sessions, owner confirmed recommendation and resumed the selected first session");
+        }
         first=undefined;return;
       }
       if (lifecycle) {

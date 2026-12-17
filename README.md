@@ -4,6 +4,12 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+## v0.1.11 本地构建
+
+**同一工单的多个会话放在一张卡里。** 在详情点「另开会话」可以直接加到原卡。正常新建时，Router 找到相似任务会推荐一张旧卡，你点「加入原卡」或「新建工单」就能继续。看板按工作目录和启动配置在本机比较文字，确认后仍由原配置分派执行。见[操作和限制](docs/releases/ticket-routing.md)。
+
+**升级前先备份数据库和启动配置。** 本地构建会升级到 V20，v0.1.10 及更早的程序无法打开升级后的库。请用同一包的程序与 OMP 扩展。下面的下载链接仍指向已公开的 v0.1.10。
+
 ## Windows x64 · v0.1.10
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.10/omp-agent-workbench-v0.1.10-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.10/omp-agent-workbench-v0.1.10-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.10)
@@ -31,7 +37,7 @@ v0.1.9 用户可在托盘右键点「检查更新…」。v0.1.7 和 v0.1.8 可�
 
 ## 从这里开始
 
-- [统一 Router 与一单一卡](docs/architecture.md#d57-统一路由与一单一卡) · [试用加入原卡或新建工单](docs/poc/016-attention-feedback/one-ticket.html)（交互提案，尚未进入正式版）
+- [统一 Router 与一单一卡](docs/architecture.md#d57-统一路由与一单一卡) · [试用加入原卡或新建工单](docs/poc/016-attention-feedback/one-ticket.html)（交互示意，实际操作见上方本地构建说明）
 - [终端回复与重开会话](docs/releases/terminal-conversations.md) · [待我处理的交互走查](docs/poc/016-attention-feedback/README.md) · [试用交互稿](docs/poc/016-attention-feedback/feedback.html)
 - [检查更新的初版规划](docs/poc/015-update-check/README.md) · [检查交互稿](docs/poc/015-update-check/interaction.html) · [实际用法](docs/releases/updates.md)
 

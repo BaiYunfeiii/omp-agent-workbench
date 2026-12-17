@@ -95,6 +95,8 @@ pub struct ToolSample {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    #[serde(default, rename = "queuedSessions")]
+    pub queued_sessions: usize,
     pub reopen: Option<String>,
     pub delivery: Option<Delivery>,
     #[serde(rename = "errorSummary")]
@@ -291,6 +293,30 @@ impl Ticket {
                 .as_ref()
                 .is_some_and(|d| d.decision.as_deref() == Some("accept"))
     }
+    pub fn can_add_session(&self) -> bool {
+        self.on_board()
+            && self.scope.as_deref() == Some("agent")
+            && self.working_directory.is_some()
+            && self.paused != Some(true)
+            && self.saved.is_none()
+            && self
+                .card
+                .as_ref()
+                .is_some_and(|c| c.unknown == 0 && !c.can_reconcile)
+            && matches!(
+                self.state.as_str(),
+                "working"
+                    | "delivered"
+                    | "ready"
+                    | "routing"
+                    | "queued"
+                    | "waiting_children"
+                    | "waiting_deployment"
+                    | "verifying"
+                    | "verification_ready"
+            )
+    }
+
     pub fn conversation(&self) -> Option<Action> {
         if !self.on_board() || self.state == "stopped" {
             return None;
@@ -376,6 +402,17 @@ impl Ticket {
         candidates.next().is_none().then_some(item)
     }
     pub fn lane(&self) -> usize {
+        if self.queued_sessions > 0
+            && self.state == "delivered"
+            && self.questions().next().is_none()
+            && self
+                .card
+                .as_ref()
+                .is_some_and(|c| !c.can_reconcile && c.unknown == 0)
+            && self.paused != Some(true)
+        {
+            return 1;
+        }
         if self.pending_review() {
             return 0;
         }
@@ -506,6 +543,9 @@ impl Ticket {
     }
 
     pub fn execution_gate(&self) -> Option<bool> {
+        if self.state == "delivered" && self.on_board() && self.paused == Some(true) {
+            return Some(true);
+        }
         if self.can_stop()
             && matches!(
                 self.scope.as_deref(),
@@ -529,6 +569,22 @@ impl Ticket {
     /// The persisted waiting text can outlive the configuration that produced it.
     /// Use live state for the card and keep explanations in the detail pane.
     pub fn headline(&self, dispatch: bool) -> &str {
+        if self.queued_sessions > 0
+            && self.state == "delivered"
+            && self
+                .card
+                .as_ref()
+                .is_some_and(|c| !c.can_reconcile && c.unknown == 0)
+        {
+            if self.paused == Some(true) {
+                return "新会话已暂缓";
+            }
+            return if self.card.as_ref().is_some_and(|c| c.running > 0) {
+                "等本轮退出后继续"
+            } else {
+                "新会话排队中"
+            };
+        }
         if self.pending_review() {
             if self
                 .card
@@ -750,6 +806,8 @@ impl Ticket {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Session {
     #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
     pub instance: String,
     pub tools: Option<ToolSample>,
     pub terminal: Option<Terminal>,
@@ -873,7 +931,9 @@ impl Action {
             } => {
                 ticket.on_board()
                     && ticket.revision == *revision
-                    && (if *operation == "recheck" {
+                    && (if *operation == "withdraw" {
+                        ticket.queued_sessions > 0
+                    } else if *operation == "recheck" {
                         ticket.card.as_ref().is_some_and(|c| c.unknown > 0)
                     } else if *operation == "retry" {
                         matches!(
@@ -1105,6 +1165,39 @@ pub struct Submission {
     pub one_time: bool,
     pub session: Option<Candidate>,
     pub clarify: Option<Clarification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<Routing>,
+    // Only persisted in the local pending file. Never send the cached preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Recommendation>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Routing {
+    pub ticket_id: Option<String>,
+    pub choice: Option<RouteChoice>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteChoice {
+    pub offer_id: String,
+    pub join: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recommendation {
+    pub offer_id: String,
+    pub ticket_id: String,
+    pub title: String,
+    pub reason: String,
+    pub sessions: usize,
+    pub completed: bool,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum SubmitResult {
+    Accepted(Received),
+    Choose { recommendation: Recommendation },
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1174,8 +1267,10 @@ impl Client {
     pub fn sessions(&self, cursor: Option<String>, id: Option<String>) -> Result<Listing, Problem> {
         self.post_board("sessions", serde_json::json!({"cursor":cursor,"id":id}))
     }
-    pub fn submit(&self, request: &Submission) -> Result<Received, Problem> {
-        self.post_board("submit", request)
+    pub fn submit(&self, request: &Submission) -> Result<SubmitResult, Problem> {
+        let mut wire = request.clone();
+        wire.preview = None;
+        self.post_board("submit", &wire)
     }
     pub fn from_env() -> Result<Self, Problem> {
         let origin = env::var("OMP_WORKBENCH_URL").unwrap_or_else(|_| DEFAULT_ORIGIN.to_owned());
@@ -1501,6 +1596,7 @@ mod tests {
             kind: "ask".into(),
         };
         let session = Session {
+            subject: None,
             instance: String::new(),
             tools: None,
             terminal: None,
@@ -1520,6 +1616,7 @@ mod tests {
             ],
         };
         let ticket = Ticket {
+            queued_sessions: 0,
             reopen: None,
             saved: None,
             card: None,
@@ -1630,6 +1727,7 @@ mod tests {
     #[test]
     fn owner_controls_use_their_own_current_versions() {
         let ticket = Ticket {
+            queued_sessions: 0,
             reopen: None,
             saved: None,
             card: None,
@@ -1700,6 +1798,7 @@ mod tests {
     #[test]
     fn verification_evidence_cannot_present_a_stale_delivery() {
         let mut ticket = Ticket {
+            queued_sessions: 0,
             reopen: None,
             saved: None,
             card: None,
@@ -1792,6 +1891,7 @@ mod tests {
     #[test]
     fn child_wait_and_resource_ownership_do_not_become_owner_actions() {
         let mut ticket = Ticket {
+            queued_sessions: 0,
             reopen: None,
             saved: None,
             card: None,
