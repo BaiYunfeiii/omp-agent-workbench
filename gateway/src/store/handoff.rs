@@ -3,6 +3,7 @@
 use super::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+mod reopen;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -248,11 +249,14 @@ impl Store {
 /// Check the actual file left by OMP, not just the extension's acknowledgement.
 /// Stream the digest off the database thread and retain only the journal tail.
 pub fn proof(args: (String, String)) -> Option<(String, String)> {
-    checked_proof(args).ok()
+    checked_proof(args, None).ok()
 }
 
-pub fn checked_proof(
+// Only an explicit open can tolerate an extension of the saved journal.
+// Automatic delivery and checkpoint creation still use the exact file.
+pub(super) fn checked_proof(
     (marker, file): (String, String),
+    saved: Option<(&str, &str)>,
 ) -> crate::diagnostics::open::Outcome<(String, String)> {
     use crate::diagnostics::open::Issue;
     let invalid = || {
@@ -269,7 +273,7 @@ pub fn checked_proof(
             "请先检查原终端和未完成的操作。需要新对话时，可在原卡另开会话。",
         )
     };
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Read, Seek};
     let path = Path::new(&file);
     if !path.is_absolute()
         || path
@@ -305,83 +309,108 @@ pub fn checked_proof(
         }
         hash.update(&buf[..n]);
     }
-    journal
-        .seek(SeekFrom::Start(meta.len().saturating_sub(256 * 1024)))
-        .map_err(Issue::io)?;
-    let mut tail = Vec::new();
-    journal
-        .by_ref()
-        .take(256 * 1024)
-        .read_to_end(&mut tail)
-        .map_err(Issue::io)?;
-    let after = journal.metadata().map_err(Issue::io)?;
-    if meta.len() != after.len()
-        || meta.modified().map_err(Issue::io)? != after.modified().map_err(Issue::io)?
+    let digest = format!("{:x}", hash.finalize());
+    if let Some((prior, session)) = saved
+        && prior != digest
     {
-        return Err(Issue::journal(
-            "journal_writing",
-            "校验期间会话文件仍在变化",
-            "请等原会话保存完毕，再打开。",
-        ));
+        journal.rewind().map_err(Issue::io)?;
+        reopen::validate_append(
+            &mut journal,
+            meta.len(),
+            prior,
+            &digest,
+            session,
+            marker != "@delivery",
+        )?;
     }
+    let mut end = meta.len();
     let mut exit = false;
-    // OMP 19.2.1 intentionally omits session_exit before the first assistant
-    // turn. Only a fully inspected, message-free journal created for this
-    // specific discussion can use the clean, owned process exit instead.
     let mut fresh_question = false;
     let mut view_claim = false;
-    for line in tail.rsplit(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-        let entry: Value = serde_json::from_slice(line).map_err(|e| {
-            Issue::journal(
-                "journal_json",
-                "会话日志末尾无法解析",
-                "请检查日志是否写完或已截断。",
-            )
-            .fact(format!("column={} bytes={}", e.column(), meta.len()))
-        })?;
-        match entry["customType"].as_str() {
-            Some("session_exit") if !exit => {
-                if entry["data"]["kind"] != "normal" {
-                    return Err(incomplete());
+    loop {
+        let last = end == meta.len();
+        let tail = previous_records(&mut journal, &mut end, saved.is_some()).map_err(Issue::io)?;
+        let after = journal.metadata().map_err(Issue::io)?;
+        if meta.len() != after.len()
+            || meta.modified().map_err(Issue::io)? != after.modified().map_err(Issue::io)?
+        {
+            return Err(Issue::journal(
+                "journal_writing",
+                "校验期间会话文件仍在变化",
+                "请等原会话保存完毕，再打开。",
+            ));
+        }
+        // A manual open appends a claim to the JSONL. Never join it directly
+        // onto an unterminated record, even when that record parses as JSON.
+        if saved.is_some() && last && !tail.ends_with(b"\n") {
+            return Err(Issue::journal(
+                "journal_incomplete",
+                "会话最后一行还没有写完",
+                "请等原会话保存完毕再打开。若持续出现，请先备份并检查文件末尾。",
+            ));
+        }
+        // OMP 19.2.1 intentionally omits session_exit before the first assistant
+        // turn. Only a fully inspected, message-free journal created for this
+        // specific discussion can use the clean, owned process exit instead.
+        for line in tail
+            .rsplit(|b| *b == b'\n')
+            .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
+        {
+            let entry: Value = serde_json::from_slice(line).map_err(|e| {
+                Issue::journal(
+                    "journal_json",
+                    "会话日志末尾无法解析",
+                    "请检查日志是否写完或已截断。",
+                )
+                .fact(format!("column={} bytes={}", e.column(), meta.len()))
+            })?;
+            match entry["customType"].as_str() {
+                Some("session_exit") if !exit => {
+                    if entry["data"]["kind"] != "normal" {
+                        return Err(incomplete());
+                    }
+                    if let Some(pending) = entry["data"]["pendingToolCalls"]
+                        .as_array()
+                        .filter(|p| !p.is_empty())
+                    {
+                        return Err(Issue::journal(
+                            "pending_tools",
+                            "上次退出时仍有工具调用未结束",
+                            "请先检查原会话的工具执行结果。",
+                        )
+                        .fact(format!("pendingTools={}", pending.len())));
+                    }
+                    if marker == "@delivery" {
+                        return Ok((marker, digest));
+                    }
+                    exit = true;
                 }
-                if let Some(pending) = entry["data"]["pendingToolCalls"]
-                    .as_array()
-                    .filter(|p| !p.is_empty())
+                Some("omp-workbench-claim") if !exit && marker == "@view" => {
+                    view_claim = true;
+                }
+                Some("omp-workbench-saved")
+                    if !exit
+                        && entry["data"]["firstQuestion"] == true
+                        && (entry["data"]["id"] == marker || view_claim) =>
                 {
-                    return Err(Issue::journal(
-                        "pending_tools",
-                        "上次退出时仍有工具调用未结束",
-                        "请先检查原会话的工具执行结果。",
-                    )
-                    .fact(format!("pendingTools={}", pending.len())));
+                    fresh_question = true;
                 }
-                if marker == "@delivery" {
-                    return Ok((marker, format!("{:x}", hash.finalize())));
+                Some("omp-workbench-claim") if exit && marker == "@view" => {
+                    return Ok((marker, digest));
                 }
-                exit = true;
+                Some("omp-workbench-saved") if exit && entry["data"]["id"] == marker => {
+                    return Ok((marker, digest));
+                }
+                _ if entry["type"] == "message" => return Err(incomplete()),
+                _ => {}
             }
-            Some("omp-workbench-claim") if !exit && marker == "@view" => {
-                view_claim = true;
-            }
-            Some("omp-workbench-saved")
-                if !exit
-                    && entry["data"]["firstQuestion"] == true
-                    && (entry["data"]["id"] == marker || view_claim) =>
-            {
-                fresh_question = true;
-            }
-            Some("omp-workbench-claim") if exit && marker == "@view" => {
-                return Ok((marker, format!("{:x}", hash.finalize())));
-            }
-            Some("omp-workbench-saved") if exit && entry["data"]["id"] == marker => {
-                return Ok((marker, format!("{:x}", hash.finalize())));
-            }
-            _ if entry["type"] == "message" => return Err(incomplete()),
-            _ => {}
+        }
+        if end == 0 || saved.is_none() {
+            break;
         }
     }
-    if fresh_question && !exit && meta.len() == tail.len() as u64 && marker != "@delivery" {
-        return Ok((marker, format!("{:x}", hash.finalize())));
+    if fresh_question && !exit && end == 0 && marker != "@delivery" {
+        return Ok((marker, digest));
     }
     if exit {
         Err(Issue::journal(
@@ -391,6 +420,30 @@ pub fn checked_proof(
         ))
     } else {
         Err(incomplete())
+    }
+}
+
+// A large metadata append can push the original checkpoint out of the final
+// 256 KiB. Only an owner reopen can walk back through earlier complete rows.
+fn previous_records(file: &mut File, end: &mut u64, manual: bool) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut span = 256 * 1024;
+    loop {
+        let start = end.saturating_sub(span);
+        let mut bytes = vec![0; (*end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut bytes)?;
+        if start == 0 || !manual {
+            *end = start;
+            return Ok(bytes);
+        }
+        // Exclude a terminal LF from the search so each step makes progress.
+        if let Some(i) = bytes[..bytes.len() - 1].iter().position(|&b| b == b'\n') {
+            *end = start + i as u64 + 1;
+            bytes.drain(..=i);
+            return Ok(bytes);
+        }
+        span *= 2;
     }
 }
 
@@ -494,6 +547,38 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_open_reaches_a_saved_question_before_a_large_metadata_record() {
+        let file = std::env::temp_dir().join(format!("omp-checkpoint-{}.jsonl", id()));
+        let key = ("park".to_owned(), file.to_str().unwrap().to_owned());
+        let mut data = String::new();
+        for entry in [
+            json!({"type":"session","id":"sid"}),
+            json!({"type":"custom","id":"a","parentId":null,"customType":"omp-workbench-saved","data":{"id":"park"}}),
+            json!({"type":"custom","id":"b","parentId":"a","customType":"session_exit","data":{"kind":"normal"}}),
+        ] {
+            data.push_str(&format!("{entry}\n"));
+        }
+        std::fs::write(&file, &data).unwrap();
+        let (_, prior) = proof(key.clone()).unwrap();
+        for entry in [
+            json!({"type":"custom","id":"c","parentId":"b","customType":"metadata","data":"x".repeat(270*1024)}),
+            json!({"type":"custom","id":"d","parentId":"c","customType":"session_exit","data":{"kind":"normal"}}),
+        ] {
+            data.push_str(&format!("{entry}\n"));
+        }
+        std::fs::write(&file, &data).unwrap();
+        let (_, now) = checked_proof(key.clone(), Some((&prior, "sid")))
+            .ok()
+            .unwrap();
+        assert_ne!(now, prior);
+        assert!(checked_proof(key.clone(), Some((&now, "sid"))).is_ok());
+        assert!(checked_proof(key.clone(), Some((&prior, "another-session"))).is_err());
+        std::fs::write(&file, data.trim_end()).unwrap();
+        assert!(checked_proof(key, Some((&prior, "sid"))).is_err());
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn missing_exit_is_only_for_a_pristine_first_question() {

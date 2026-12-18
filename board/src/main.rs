@@ -833,12 +833,12 @@ impl Board {
                 if let Ok(ActionResult::OpenError(report))=result{
                     if let Some(id)=action.ticket() && board.selected.as_deref()==Some(id){
                         let title=board.tickets().iter().find(|t|t.id==id).map(|t|t.name().to_owned()).unwrap_or_default();
-                        let title=match &action{
-                            Action::Reopen{session,..}|Action::Terminal{session,..}|Action::Open{session,..}=>format!("会话 {} · {title}",short_id(session)),
-                            _=>title,
+                        let session=match &action{
+                            Action::Reopen{session,..}|Action::Terminal{session,..}|Action::Open{session,..}=>Some(session.clone()),
+                            _=>None,
                         };
                         if board.flow.quick{board.select(None,cx)}
-                        board.errors=Some(diagnostics::Dialog::for_open(id.into(),title,report));
+                        board.errors=Some(diagnostics::Dialog::for_open(id.into(),title,session,report));
                     }
                     board.sync=SyncState::Refreshing;board.poll(cx);cx.notify();
                     return;
@@ -1574,6 +1574,12 @@ impl Board {
                             && !session.active,
                         |r| r.child(text("历史记录", 12., MUTED).flex_shrink_0()),
                     )
+                    .child(self.copy_button(
+                        SharedString::from(format!("copy-session-{}", session.id)),
+                        "复制 ID",
+                        session.id.clone(),
+                        cx,
+                    ))
                     .when_some(open.filter(|_| self.tag_draft.is_none()), |r, action| {
                         r.child(self.act_button(
                             ticket,

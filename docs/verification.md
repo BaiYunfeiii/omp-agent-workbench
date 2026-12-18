@@ -107,6 +107,15 @@
 - [Gateway 联测](../tests/images_e2e.py)覆盖重投、顺序变化、重启、手动排队、已结束卡再次发图及后续纯文字、无效引用、图片损坏和模型不支持。交接失败使用 `image_input` 或 `image_file`，诊断不附原图。复核时发现本机图片丢失曾使「检查并补发」无法点击，现优先核对原提交。已接收能取回原回执，新提交遇到同一缺失文件会被拒绝。
 - [OMP 19.2.1 回环](../tests/omp-integrated.mjs)用 `--board-delivery --ticket-routing --image-task` 检查实际模型请求。首轮主 Worker 收到两张不同的图片，Router 没有图片，第二段会话和回原会话的新消息没有附加旧图。[终端联测](../tests/terminal_window_smoke.py)加 `--image-task --router-question --follow --park-open --auto-sleep --finish-round`，在分派首问处休眠，重开只查看，再次打开并答复，模型请求中仍有两张图片。未调用线上服务或评估模型看图质量。
 
+### 恢复会话与复制 ID
+
+**2026-12-18 · v0.1.18 · [D64](architecture.md#d64-手动打开有追加记录的会话)。** Windows 独立测试桌面、临时库、OMP 19.2.1 和回环模型。复用 [v0.1.17 对照样例](poc/018-session-open/recovery.md)，新版测试保留原来的退出校验值。
+
+- 复验普通 OMP 自动接续，再由测试扩展追加记录并正常退出。新增 398 字节，原分支返回 200。实际在原会话回复后，模型请求中仍有之前的任务和成果。另一组只改追加记录的父节点，返回 `journal_branch`。在大记录之前插入截断行，返回 `journal_json`。两组均在启动前拒绝，文件、版本、成果、校验值和名额不变。
+- [原生联测](../tests/omp-integrated.mjs)用 `--follow --park-open --finish-round` 检查保存、重开、实际回复、满额临时放行及已结束卡继续。另验 `activeLeafId` 跳转和清空、`reset_boundary`、新增外部答复、未结束工具、末行缺换行和超过文件末尾检查范围的坏行。[单元测试](../gateway/src/store/handoff/reopen.rs)补齐延迟用量、重复节点、身份变化和读取过程中内容变化。[保存点测试](../gateway/src/store/handoff.rs)覆盖大记录和再次检查。
+- [自动休眠](../tests/terminal_window_smoke.py)用带图首问和 1 分钟设置复验。一次等待超时时终端上报 `draft`，随后独立复跑在 61 秒后休眠，原问题重开、带图答复和完成后继续均通过。保存的自动答复在文件变化时仍被拒绝，还原后只投递一次。
+- [多会话窗口](../tests/session_open_window_smoke.py)检查当前会话和历史会话行、打开失败弹窗和技术细节。核对 ID 来自具体会话，复制诊断的内容不含 ID。窗口走查未改动用户剪贴板。未使用工作电脑的真实会话或线上模型。
+
 ### 其他补充验收
 
 **N8 · 原生提问与提醒。** 按[隔离样例](poc/009-gateway-architecture/README.md#原生-ask-与普通对话)联测扩展、Gateway 与 GPUI。A 一次发出五字段表单，B 正在进行多轮讨论并显式报告一个待办。按会话能找到 A、B 两个入口。A 的工具事件与对应业务登记不能重复提醒。部分填写、取消或超时均不能批量清空未决问题。普通问句未登记时不从标点猜待办。原生表单失联时核对旧调用和现场，不能自动提交或臆测已恢复。

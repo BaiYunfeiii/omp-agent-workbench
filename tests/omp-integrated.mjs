@@ -574,6 +574,54 @@ await withTerminals(import.meta.path, root => {
           };
           let wake=0;
           const assertStep=async (fn,label)=>until(async()=>{const t=await read();return fn(t)&&t},async()=>({label,t:await read()}),115);
+          // Only edit the fixture's private, closed JSONL. A sibling appends
+          // the same two entry types and bytes, but points to an earlier node.
+          const appendFixture = async (before, savedQuestion) => {
+            const folder=process.env.PI_CODING_AGENT_DIR;
+            assert.ok(folder.startsWith(root));
+            const paths=Array.from(new Bun.Glob("sessions/**/*"+original.id+".jsonl").scanSync({cwd:folder,absolute:true}));
+            assert.equal(paths.length,1);
+            const [file]=paths;
+            const bytes=Buffer.from(await Bun.file(file).arrayBuffer());
+            const rows=bytes.toString().split("\n").filter(s=>s.trim()).map(s=>JSON.parse(s));
+            const leaf=rows.at(-1);
+            const id=()=>crypto.randomUUID().slice(0,8);
+            const timestamp=new Date().toISOString();
+            const runtime={version:"19.2.1"};
+            const extra={type:"custom",customType:"ui-test",data:"x",id:id(),parentId:leaf.id,timestamp,runtime};
+            const exit={type:"custom",customType:"session_exit",data:{reason:"dispose",kind:"normal",recordedAt:timestamp},
+              id:id(),parentId:extra.id,timestamp,runtime};
+            const tail=e=>Buffer.from([e,exit].map(x=>JSON.stringify(x)+"\n").join(""));
+            const refused=async (suffix,code)=>{
+              const changed=Buffer.concat([bytes,suffix]);
+              writeFileSync(file,changed);
+              const reply=await post("reopen",{...req,revision:before.revision,instanceId:before.sessions[0].instance});
+              assert.equal(reply.status,409);
+              assert.equal(reply.body.diagnostic.open.code,code);
+              assert.equal((await snapshot()).executionLimit.occupied,0);
+              assert.equal((await read()).revision,before.revision);
+              assert.deepEqual(Buffer.from(await Bun.file(file).arrayBuffer()),changed);
+            };
+            try {
+              const sibling={...extra,parentId:leaf.parentId};
+              assert.equal(tail(sibling).length,tail(extra).length);
+              await refused(tail(sibling),"journal_branch");
+              await refused(tail({...extra,activeLeafId:leaf.parentId}),"journal_branch");
+              await refused(tail({...extra,activeLeafId:null}),"journal_branch");
+              await refused(tail({type:"reset_boundary",id:extra.id,parentId:leaf.id,timestamp}),"journal_reset");
+              await refused(tail(extra).subarray(0,-1),"journal_incomplete");
+              await refused(Buffer.concat([Buffer.from('{"type":\n'),tail({...extra,data:"x".repeat(270*1024)})]),"journal_json");
+              await refused(tail({...extra,customType:"tool_execution_start",data:{toolCallId:"pending"}}),"pending_tools");
+              if(savedQuestion) {
+                await refused(tail({type:"message",id:extra.id,parentId:leaf.id,timestamp,message:{role:"user",content:"external reply"}}),"question_changed");
+              }
+            } finally {writeFileSync(file,bytes);}
+            // Missing session_exit before the first assistant turn is valid
+            // only for the original pristine saved Router question.
+            const safe = savedQuestion && routerQuestion ? Buffer.from("\n") : tail(extra);
+            writeFileSync(file,Buffer.concat([bytes,safe]));
+            console.log("PASS blocked branch switch, corruption and pending tools; reopening with",safe.length,"appended bytes");
+          };
           const reopen=async (before)=>{
             assert.equal(before.reopen,original.id,"missing original session "+JSON.stringify(before));
             const action={...req,revision:before.revision,instanceId:before.sessions[0].instance};
@@ -674,6 +722,7 @@ await withTerminals(import.meta.path, root => {
               assert.equal(initial.sessions[0].questions[0].id,original.questions[0].id);
               console.log("PASS automatic sleep in",Math.round((Date.now()-start)/1000),"seconds");
             }
+            await appendFixture(initial,true);
             await reopen(initial);
             await step(0,"");
             const again=await closed();
@@ -705,17 +754,8 @@ await withTerminals(import.meta.path, root => {
           await closed();
           await assertStep(t=>finishRound?t.queue.finished:t.delivery?.decision==="accept","owner ended");
           const done=await read();
-          const folder=process.env.PI_CODING_AGENT_DIR;
-          assert.ok(folder.startsWith(root));
-          const paths=Array.from(new Bun.Glob("sessions/**/*"+original.id+".jsonl").scanSync({cwd:folder,absolute:true}));
-          assert.equal(paths.length,1);
-          const bytes=Buffer.from(await Bun.file(paths[0]).arrayBuffer());
-          try {
-            writeFileSync(paths[0],Buffer.concat([bytes,Buffer.from("\n")]));
-            assert.equal((await post("reopen",{...req,revision:done.revision,instanceId:done.sessions[0].instance})).status,409);
-            assert.equal((await snapshot()).executionLimit.occupied,0);
-            assert.equal((await read()).delivery.decision,finishRound?null:"accept");
-          } finally {writeFileSync(paths[0],bytes);}
+          await appendFixture(done,false);
+          assert.equal((await read()).delivery.decision,finishRound?null:"accept");
           await reopen(done);
           await step(3,"");
           const same=await closed();

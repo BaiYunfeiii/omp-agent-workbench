@@ -465,8 +465,9 @@ async fn reopen_inner(app: Shared, input: Reopen) -> Outcome<OpenReplyBody> {
     }
     let l = app.launch.as_ref().ok_or_else(Issue::config)?;
     let source = app.db().original(l, &req)?;
+    let session_id = req.session_id.clone();
     let (source, digest) = tokio::task::spawn_blocking(move || {
-        let digest = source.verify().map_err(|mut issue| {
+        let digest = source.verify(&session_id).map_err(|mut issue| {
             issue.local_file = Some(source.file.clone());
             issue
         })?;

@@ -14,7 +14,10 @@
 | `environment_busy`、`integration_busy` | 从 `ownerTicket` 定位占用指定环境的任务。`uncertain` 表示需要先核对占用 |
 | `worktree_busy` | 旧版的目录占用记录。v0.1.16 起看板主会话支持[同目录并行](board-tasks.md#同目录并行)。若新开会话仍报这个错误，请核对正在运行的 Gateway 版本 |
 | `journal_missing`、`journal_denied`、`journal_io` | 看本次弹窗里的原文件位置和 `osError`，检查移动、删除和读权限 |
-| `journal_changed`、`journal_writing` | 核对是否还有其他窗口在写同一日志，保留原件，先不要覆盖 |
+| `journal_changed`、`journal_identity` | 无法确认原记录完整或会话身份不符。保留原件，核对是否换过文件或还原过备份 |
+| `journal_branch`、`journal_reset` | 当前分支已变化或上下文已清空。先核对分支，避免把后续答复记到原成果 |
+| `journal_json`、`journal_incomplete`、`journal_writing` | 等文件写完再试。若仍失败，请先备份再检查，有损坏时不要直接改写原件 |
+| `question_changed` | 原问题保存后有新消息，先核对是否已经答过 |
 | `exit_unverified`、`pending_tools`、`checkpoint_missing` | 检查上次退出、未完成的工具和保存点，避免重发原委托 |
 | `config_changed`、`directory_changed` | 核对原配置和工作目录 |
 | `viewer_timeout`、`launch_incomplete` | 检查是否已有对应执行。若有关联启动诊断，可按 `launchDiagnosticId` 继续查日志 |
@@ -23,7 +26,9 @@
 
 ### 核对会话文件变化
 
-v0.1.17 恢复前会核查正常退出及待处理工具，再比较整份 JSONL 的 SHA-256。仅文件内容发生字节变化就可能触发 `journal_changed`，包括追加空行或标题记录。此时尚未启动这次会话。文件修改时间变化本身不会触发这条错误。
+**v0.1.18 起**，如果原记录完整、追加内容仍沿原分支且能确认正常收尾，可以直接在原卡打开。无需重新提交。原日志被改写、分支错位、旧问题可能已答或工具尚未结束时，看本次错误。点「复制会话 ID」只复制本次对应的完整 ID。「复制诊断信息」不带会话 ID。历史诊断没有保存会话 ID，可从任务详情的会话行复制。
+
+v0.1.17 恢复前会核查正常退出及待处理工具，再比较整份 JSONL 的 SHA-256。仅文件内容发生字节变化就可能触发 `journal_changed`，包括追加空行或标题记录。此时尚未启动这次会话。文件修改时间变化本身不会触发这条错误。以下脚本可用于排查旧版的拦截，不能用它判断活动分支或放行会话。
 
 从 v0.1.17 Release 单独下载 [check_omp_session.py](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.17/check_omp_session.py)，在出错电脑用启动工作台的同一账户执行。无需重装工作台或安装第三方包。[脚本源码](../../experiments/terminal/check_omp_session.py)默认使用 `OMP_WORKBENCH_DB` 或当前账户的默认库，查最近一次此类错误。先保留现场，不要覆盖日志、补写校验值或重新派工。
 

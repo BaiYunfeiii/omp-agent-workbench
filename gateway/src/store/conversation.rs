@@ -108,21 +108,16 @@ pub struct Original {
     closed_marker: Option<String>,
 }
 impl Original {
-    pub fn verify(&self) -> Outcome<String> {
+    pub fn verify(&self, session: &str) -> Outcome<String> {
         let marker = self
             .park
             .clone()
             .or(self.closed_marker.clone())
             .unwrap_or_else(|| "@delivery".into());
-        let (_, digest) = handoff::checked_proof((marker, self.file.clone()))?;
-        if self.digest.as_ref().is_some_and(|s| s != &digest) {
-            return Err(Issue::journal(
-                "journal_changed",
-                "会话文件与上次保存时不一致",
-                "请检查是否在其他窗口继续过这段对话。原文件和任务记录均保留。",
-            )
-            .fact("sha256Match=false".into()));
-        }
+        let (_, digest) = handoff::checked_proof(
+            (marker, self.file.clone()),
+            self.digest.as_deref().map(|digest| (digest, session)),
+        )?;
         Ok(digest)
     }
 }

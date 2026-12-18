@@ -115,6 +115,10 @@ impl Report {
 
 pub(super) struct Dialog {
     ticket: String,
+    // Only the action that just failed knows the exact session. History
+    // is ticket-scoped and must never guess or include this in a report.
+    session: Option<String>,
+    id_copied: bool,
     title: String,
     summary: Option<String>,
     nonce: uuid::Uuid,
@@ -126,9 +130,20 @@ pub(super) struct Dialog {
     scroll: ScrollHandle,
 }
 impl Dialog {
-    pub(super) fn for_open(ticket: String, title: String, report: Box<Report>) -> Self {
+    pub(super) fn for_open(
+        ticket: String,
+        title: String,
+        session: Option<String>,
+        report: Box<Report>,
+    ) -> Self {
+        let title = match &session {
+            Some(id) => format!("会话 {} · {title}", short_id(id)),
+            None => title,
+        };
         Self {
             ticket,
+            session,
+            id_copied: false,
             title,
             nonce: uuid::Uuid::new_v4(),
             summary: None,
@@ -465,6 +480,34 @@ impl Dialog {
                     .flex_shrink_0()
                     .child(text(id, 13., MUTED))
                     .child(div().flex_1())
+                    .when_some(self.session.clone(), |r, session| {
+                        r.child(
+                            button(
+                                "copy-open-session-id",
+                                if self.id_copied {
+                                    "已复制 ID"
+                                } else {
+                                    "复制会话 ID"
+                                },
+                                None,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |b, _, _, cx| {
+                                    if let Some(d) = &mut b.errors
+                                        && d.session.as_ref() == Some(&session)
+                                    {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            session.clone(),
+                                        ));
+                                        d.id_copied = true;
+                                        d.copied = false;
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                    })
                     .when(matches!(self.result, Some(Err(_))), |r| {
                         r.child(
                             button("retry-diagnostics", "重新读取", None, true).on_click(
@@ -491,6 +534,7 @@ impl Dialog {
                             if copy && let Some(d) = &mut b.errors {
                                 cx.write_to_clipboard(ClipboardItem::new_string(d.copy_text()));
                                 d.copied = true;
+                                d.id_copied = false;
                                 cx.notify()
                             }
                         })),
@@ -535,6 +579,8 @@ impl Board {
         };
         let nonce = uuid::Uuid::new_v4();
         self.errors = Some(Dialog {
+            session: None,
+            id_copied: false,
             ticket: id.clone(),
             nonce,
             title: ticket.name().to_owned(),
@@ -621,6 +667,16 @@ mod tests {
                 && text.contains("osError=2")
         );
         assert!(!text.contains("PRIVATE-PATH"));
+        let session = "71c93cff-8b35-44d5-8aa4-613bc81aef33";
+        let dialog = Dialog::for_open(
+            "ticket-id".into(),
+            "title".into(),
+            Some(session.into()),
+            Box::new(report),
+        );
+        assert_eq!(dialog.session.as_deref(), Some(session));
+        assert!(dialog.title.contains("…c81aef33"));
+        assert!(!dialog.copy_text().contains(session));
     }
 
     #[test]
@@ -636,6 +692,8 @@ mod tests {
         }))
         .unwrap();
         let mut dialog = Dialog {
+            session: None,
+            id_copied: false,
             ticket: "PRIVATE".into(),
             title: "PRIVATE".into(),
             summary: None,
