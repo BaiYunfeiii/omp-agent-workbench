@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>OMP 工作台 · 卡片、草稿、设置与托盘</title>
+<style>
+:root{--ink:#192f3d;--sub:#526777;--teal:#08776a;--stroke:#dbe4ea;--muted:#f3f6f8;--warm:#985008;--red:#ad3c29}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f6f8fa;font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif;min-width:310px}
+button,input,textarea,select{font:inherit;color:inherit}input,textarea,select{border:1px solid #cbd7de;background:white;border-radius:7px;padding:9px 11px;min-width:0}
+textarea{width:100%;min-height:146px;display:block;resize:vertical;line-height:1.7}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;line-height:1.4;font-size:13px;cursor:pointer;white-space:nowrap;border:1px solid #d5dfe5;border-radius:7px;background:#fff;padding:7px 12px;min-height:32px}
+button:hover{border-color:#88b5ae;color:#00675b;background:#f6fbfa}button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #7fc9c2;outline-offset:2px}button:disabled{cursor:default;opacity:.54;pointer-events:none}
+.primary{color:white;background:var(--teal);border-color:var(--teal)}.primary:hover{color:white;background:#045c52}
+.quiet,.flat{border-color:transparent;background:none;color:var(--sub)}.flat{padding:3px 5px;min-height:26px}.quiet:hover,.flat:hover{background:#eaf2f1}
+.danger{color:var(--red)}.danger:hover{color:#9d2818;background:#fff4ef}.danger.primary{color:white;background:var(--red);border-color:var(--red)}
+svg{height:16px;width:16px;flex:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none;stroke:currentColor}
+h1,h2,h3,p{margin:0}h1{font-size:19px;white-space:nowrap;letter-spacing:-.4px}h2{font-size:18px}h3{font-size:15px}
+p,small,div{overflow-wrap:anywhere}small,.sub{color:var(--sub);font-size:13px}.hint{font-size:12px;color:var(--sub)}
+[hidden]{display:none!important}.line,.spread,.actions,.row,.brand,.tools,.label,.group{display:flex;align-items:center;gap:9px}
+.spread{justify-content:space-between;flex-wrap:wrap}.grow{flex:1;min-width:0}.actions{justify-content:flex-end;flex-wrap:wrap}.row{flex-wrap:wrap}
+.brand{gap:11px}.logo{border-radius:9px;background:#0a655c;width:32px;height:32px;display:inline-flex;gap:3px;align-items:flex-end;justify-content:center;padding-bottom:7px;flex:none}
+.logo i{border-radius:3px;background:white;width:3px;height:12px}.logo i:nth-child(2){height:18px}.logo i:last-child{height:9px}
+.mark{color:#526978;font-size:12px;font-weight:500;background:#eef3f5;border-radius:5px;padding:3px 7px}
+.app{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}
+header{background:white;border-bottom:1px solid var(--stroke)}.wrap{margin:0 auto;width:min(100%,1520px);padding:0 28px}
+header .wrap{min-height:66px;gap:16px}.tools{flex-wrap:wrap;justify-content:flex-end}.status{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--sub)}.status:before{content:"";width:7px;height:7px;background:#209574;border-radius:50%}
+main.wrap{flex:1;display:flex;flex-direction:column;padding-top:22px;padding-bottom:24px}.bar{margin-bottom:16px;gap:14px}.bar h2{font-size:17px}
+.segment{display:inline-flex;gap:2px;background:#e9eef2;border-radius:8px;padding:3px}.segment button{min-height:28px;border:0;box-shadow:none;padding:4px 12px;background:none;color:#496171}
+.segment button[aria-pressed=true]{background:#fff;color:var(--teal);box-shadow:0 1px 4px #253b4920;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;flex:1;align-items:stretch}
+.lane{--accent:#496274;--tint:#eaf0f4;background:var(--tint);border-radius:14px;padding:12px;min-height:300px}
+.lane[data-lane="1"]{--accent:#2e5fab;--tint:#e9eff9}.lane[data-lane="2"]{--accent:#a45b13;--tint:#f6eee4}.lane[data-lane="3"]{--accent:#087564;--tint:#e4f1ec}
+.lanehead{gap:8px;padding:2px 3px 14px;align-items:center}.lanehead svg{width:18px;height:18px;color:var(--accent);stroke-width:2}.lanehead h3{font-size:16px}
+.num{padding:1px 8px;border-radius:7px;font-size:12px;background:#ffffffcd;color:var(--sub);font-weight:600}
+.card{cursor:pointer;background:#fff;border:1px solid #dce5e9;border-radius:11px;padding:14px;box-shadow:0 2px 3px #23384407;transition:border-color .15s,box-shadow .15s;min-width:0}
+.card+.card{margin-top:10px}.card:hover{border-color:#9fbbb9;box-shadow:0 3px 10px #2338440b}
+.card.attn{border-color:#edc89d}.card.updated{outline:2px solid #0c897980;outline-offset:2px}
+.meta{font-size:12px;color:#627887;gap:6px}.meta .group{gap:7px;min-width:0}.meta svg{width:13px;height:13px}
+.tag{padding:2px 7px;font-size:12px;border-radius:5px;background:var(--muted);color:var(--sub);display:inline-flex;align-items:center;gap:4px;min-width:0}
+.tag.green{color:#026e5f;background:#e6f5ef}.tag.blue{color:#315da2;background:#edf3ff}.tag.orange{color:#914803;background:#fff0d9}.tag.red{color:#a73823;background:#fceee9}
+.title{font-size:16px;font-weight:650;display:block;min-height:0;text-align:left;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;border:none;padding:0;background:none;line-height:1.5;margin:11px 0 5px;width:100%;color:#152f40}
+.title:hover{color:var(--teal);background:none}.summary{cursor:text;color:#496171;line-height:1.65;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;min-height:3.3em}
+.attn .summary{color:#854914}.card .bottom{margin-top:14px;gap:6px;align-items:center}.card .actions{gap:5px}
+.card .bottom button{padding:5px 10px;min-height:30px}.card .flat{color:var(--teal);font-size:12px}.card .draft{color:var(--warm)}
+.empty{text-align:center;color:#718493;padding:32px 8px}
+footer{background:#e9eef2;border-top:1px solid #d9e3e8;position:sticky;bottom:0;z-index:3}.foot{min-height:50px;gap:14px}.foot button{background:transparent;border:none}.foot button:hover{background:white}
+.foot .test{color:#45606f;font-size:12px}.trayanchor{position:relative;display:flex;align-items:center;gap:7px;margin-left:auto;flex-wrap:wrap}
+#tray{gap:7px;border:1px solid #b3c8ca;background:#f8fbfc;color:#155a54;padding:4px 9px;min-height:30px}
+#tray .logo{width:19px;height:19px;border-radius:4px;padding-bottom:4px;gap:2px}#tray .logo i{width:2px;height:7px}#tray .logo i:nth-child(2){height:11px}#tray .logo i:last-child{height:5px}
+.menu{position:absolute;bottom:44px;right:0;width:247px;background:white;box-shadow:0 10px 34px #20384625;border:1px solid var(--stroke);padding:6px;border-radius:12px;z-index:8}
+.menu button{width:100%;font-size:14px;justify-content:flex-start;padding:8px 10px;gap:10px}.menu button:hover{background:#eaf3f3}
+.menu .sub{padding:6px 10px}.menu hr{border:0;border-top:1px solid var(--stroke);margin:5px 6px}
+.bigEmpty{margin:auto;text-align:center;max-width:540px;padding:40px 18px}.bigEmpty h2{font-size:22px;margin:15px 0 6px}.bigEmpty p{margin-bottom:18px}
+dialog{border:1px solid #d9e3e7;width:min(520px,94vw);padding:0;border-radius:15px;box-shadow:0 20px 68px #14273424;color:var(--ink);max-height:92vh;max-height:92dvh;overscroll-behavior:contain}
+dialog.drawer{width:min(608px,97vw);margin:0 0 0 auto;border-radius:14px 0 0 14px;height:100vh;max-height:100vh;height:100dvh;max-height:100dvh}
+dialog::backdrop{background:#152f4050}dialog .top{padding:17px 21px;border-bottom:1px solid var(--stroke);position:sticky;top:0;z-index:1;background:white;flex-wrap:nowrap}
+dialog .top h2{font-size:17px}dialog .top button{padding:6px}dialog .inner{padding:21px 23px;display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.end{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:15px 22px;border-top:1px solid var(--stroke);justify-content:flex-end;background:#fff}
+.field{display:grid;gap:7px;min-width:0;align-items:start}.field>label,.field>.label{font-size:14px;font-weight:600}
+.field input[type=number]{width:105px}.field select{width:100%}.field input:invalid{border-color:#c64c36}
+input[type=checkbox]{accent-color:var(--teal);width:16px;height:16px;margin:0}
+hr{border:none;border-top:1px solid var(--stroke);margin:0}.well{display:grid;gap:12px;border:1px solid var(--stroke);border-radius:9px;padding:14px;background:#f7f9fb}
+.well.text{background:#f0f7f5;color:#27584f;border-color:#d6e8e0}.long{white-space:pre-wrap;word-break:break-word;line-height:1.7}
+.err{font-size:13px;color:var(--red)}.ok{color:var(--teal);font-size:13px}
+.pane{display:grid;gap:8px;min-width:0}.pane h2{font-size:20px}.pane h3,.formhead{font-size:14px;font-weight:600}.blank{font-size:13px;color:var(--sub);padding:20px 0;text-align:center}
+.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.item{border-radius:10px;padding:13px 14px;border:1px solid var(--stroke);background:#f8fafb}
+.item+.item{margin-top:9px}.item p{color:var(--sub);margin-top:6px}.item strong{font-size:14px}
+.notice{position:fixed;pointer-events:none;width:max-content;z-index:7;left:50%;bottom:67px;transform:translateX(-50%);max-width:min(90vw,640px);background:#193945;color:#fff;border-radius:9px;padding:10px 16px;box-shadow:0 6px 20px #273a4615;display:flex;gap:14px;align-items:center}
+.notice button{pointer-events:auto;color:#b1fff1;padding:3px 5px;min-height:22px}.notice button:hover{background:#34505c}
+.note{color:#53442e;background:#fff8e7;border:1px solid #f3e7c1;border-radius:8px;padding:10px 13px;font-size:13px}
+.tabs{display:none}.pencil{font-size:13px;color:#9a5504}.ghost{color:var(--teal)}
+@media(max-width:1200px){.wrap{padding-inline:18px}.grid{gap:10px}.lane{padding:9px}.card{padding:12px}.status{display:none}.card .bottom button{padding-inline:8px}}
+@media(max-width:1030px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.foot .test{display:none}.card .bottom{justify-content:space-between}.card .bottom button{padding-inline:10px}}
+@media(max-width:740px){header .wrap{padding-block:10px;gap:8px}.brand{gap:7px}.brand h1{font-size:17px}.logo{width:28px;height:28px}.wrap{padding-inline:12px}.tools{gap:4px}.bar{gap:8px}.bar h2{font-size:16px}.foot{gap:5px}.foot .hint,.bar .sub{display:none}.foot button{padding:5px 8px}.mark{font-size:11px}.app{padding-bottom:0}}
+@media(max-width:635px){.grid{grid-template-columns:minmax(0,1fr)}.tools{width:100%;justify-content:flex-start}.tools .primary{margin-left:auto}.tabs{display:flex;gap:3px;padding-bottom:10px;justify-content:space-between}.tabs button{font-size:12px;gap:5px;border:none;flex:auto;padding:4px;background:transparent}.tabs button[aria-pressed=true]{background:#dcedeb;color:#05594f}.lane:not(.current){display:none}.bar{align-items:center}.bar .grow{display:none}.bar .actions{width:100%;justify-content:space-between}.bar h2{display:none}main.wrap{padding-block:12px}.summary{min-height:0}dialog .inner{padding:16px}dialog .end{padding:13px 16px}.trayanchor{gap:2px}.foot{min-height:46px}.card .bottom{margin-top:13px}}
+@media(max-width:370px){.foot .hint,.foot .opt,.tools svg,.bar .actions svg{display:none}.tools button,.bar .actions button{padding-inline:7px}.tabs button{font-size:11px;padding-inline:2px}.tabs{gap:0}.foot button{font-size:12px;padding-inline:6px}}
+</style>
+</head>
+<body>
+<div class="app">
+<header id="header"></header>
+<main class="wrap" id="desk"></main>
+<footer><div class="wrap foot line">
+<span class="test">离线交互稿 · 仅模拟，不连接 OMP</span>
+<button class="quiet" data-act="demo" id="demo">演示选项</button>
+<button class="quiet" data-act="reset">重置<span class="opt">示例</span></button>
+<div class="trayanchor">
+<span class="hint">左键打开 · 右键菜单</span>
+<button id="tray" data-act="showBoard" title="左键打开看板，右键查看菜单"></button>
+<button class="flat" data-act="tray" id="trayMore" aria-label="托盘菜单" aria-haspopup="true" aria-expanded="false"></button>
+<div class="menu" id="menu" hidden></div>
+</div></div></footer>
+</div>
+<dialog id="modal" aria-labelledby="heading"></dialog>
+<div id="notice" role="status" class="notice" hidden></div>
+<script>
+
+"use strict";
+// Only synthetic data and tab storage. No bridge to Gateway, OMP, the OS or a model.
+const $=id=>document.getElementById(id), modal=$("modal");
+const e=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const paths={
+ setting:'<circle cx="12" cy="12" r="3"/><path d="m10 3 .6-1h2.8l.6 2 2 .8 2-1 2.2 2.2-1 2 .8 2 2 .6v2.8l-2 .6-.8 2 1 2-2.2 2.2-2-1-2 .8-.6 2h-2.8l-.6-2-2-.8-2 1-2.2-2.2 1-2-.8-2-2-.6v-2.8L4 10l.8-2-1-2L6 3.8l2 1 2-.8Z"/>',
+ pen:'<path d="M12 20h9M16 4l4 4M4 16 17 3a2.8 2.8 0 0 1 4 4L8 20l-5 1Z"/>',
+ plus:'<path d="M5 12h14M12 5v14"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',
+ chat:'<path d="M21 11a8 8 0 0 1-8 8H9l-5 2v-5A8 8 0 0 1 11 3h2a8 8 0 0 1 8 8Z"/><path d="M8 9h8m-8 4h5"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+ run:'<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/>',
+ wait:'<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.2"/>',
+ done:'<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+ screen:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+ off:'<path d="M12 2v10m5-7a9 9 0 1 1-10 0"/>',
+ copy:'<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4H5a1 1 0 0 0-1 1v10h1"/>',
+ up:'<path d="m6 15 6-6 6 6"/>',step:'<path d="m6 4 11 8-11 8Z"/><path d="M20 4v16"/>',
+ update:'<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>'
+};
+const ico=key=>key?'<svg aria-hidden="true" viewBox="0 0 24 24">'+paths[key]+'</svg>':"";
+const logo='<span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>';
+const btn=(act,label,id="",cls="",icon="",attr="")=>'<button data-act="'+act+'" data-id="'+e(id)+'" class="'+cls+'" '+attr+'>'+ico(icon)+e(label)+'</button>';
+const names=["Backlog","进行中","待我处理","已结束"],icons=["clock","run","wait","done"];
+const folders=["D:/Work/商城","D:/Work/财务","D:/Work/工作台","D:/Work/运营"];
+const dbKey="omp-ui-019-r1";
+const getSeed=()=>({
+ prefs:{folder:0,minutes:10,rev:1},tray:true,board:true,gateway:"up",last:490,
+ drafts:{"489":{text:"再加一条对比上个月的数据，按业务线分组。",folder:1,auto:true,origin:"489",round:1,base:3}},
+ cards:[
+ {id:485,canOpen:false,folder:2,title:"调整会话休眠时间",raw:"帮我把工作台里的会话自动休眠时间做成可配置的，默认十分钟，设置为 0 关闭。",brief:"默认 10 分钟，设为 0 关闭自动休眠。",lane:0,auto:true},
+ {id:481,canOpen:false,folder:0,title:"调研订单查询变慢的原因",raw:"帮我看一下商城后台，最近查订单有点慢，只调研，不改代码。看看按月份筛选时慢在哪一步。",brief:"只调研，不改代码。核对按月筛选的耗时。",lane:0,auto:false},
+ {id:482,folder:0,title:"订单导出增加退款状态",raw:"帮我看一下商城后台，现在导出 Excel 后查不出订单退款情况。请在最后加一列退款状态，原有的列名和顺序别变。",brief:"已添加退款状态列，正在核对部分退款。",lane:1,step:0,count:2},
+ {id:486,folder:2,title:"修复筛选条件丢失",raw:"工作台切到别的窗口再返回，刚选好的标签有时会丢。帮我修一下，保留原有筛选。",brief:"已复现切换窗口后标签被清空的问题。",lane:1},
+ {id:483,folder:3,title:"确认周报统计范围",raw:"下周一的周报能不能按原先模板再做一份？我在想数据要更新到哪天。",brief:"周报要包含周六和周日的数据吗？",lane:2,waiting:true},
+ {id:484,folder:0,title:"核对退款金额差异",raw:"核对一下订单导出和财务报表里的退款金额，找出对不上的订单，发我一份清单。",brief:"找到了 3 笔跨月退款，差异清单已整理好。",lane:2,result:true},
+ {id:489,folder:1,title:"整理月度销售报表",raw:"把上个月的销售数据按地区分开，补齐各地区的销售额和订单数，整理成报表。",brief:"已汇总 6 个地区的销售额和订单数。",lane:3,count:2,result:true},
+ {id:488,canOpen:false,folder:3,title:"更新退货流程图",raw:"按新的退货政策更新流程图，把审批环节也标出来。",brief:"",lane:3}
+ ]});
+let mem=false;
+function load(){
+ try{const raw=sessionStorage.getItem(dbKey);if(raw)return JSON.parse(raw)}
+ catch{mem=true}
+ return getSeed()
+}
+let state=load(), compare=false, lane=0, last=null, editing=null, dirtySettings=null, fault=false, timer;
+const card=id=>state.cards.find(c=>String(c.id)===String(id));
+const draftKeys=()=>Object.keys(state.drafts).sort((a,b)=>(state.drafts[b].updated||0)-(state.drafts[a].updated||0));
+const persist=()=>{try{sessionStorage.setItem(dbKey,JSON.stringify(state))}catch{mem=true}};
+const tag=(v,tone="")=>'<span class="tag '+tone+'">'+e(v)+'</span>';
+const folderName=n=>folders[n].split("/").pop();
+const folderOptions=(v,test=false)=>folders.concat(test?["D:/Work/旧项目（已移动）"]:[]).map((name,n)=>'<option value="'+n+'" '+(n==v?"selected":"")+'>'+e(name)+'</option>').join("");
+function toast(text,action=""){
+ const n=$("notice");clearTimeout(timer);n.hidden=false;n.innerHTML='<span>'+e(text)+'</span>'+action;
+ timer=setTimeout(()=>n.hidden=true,4400)
+}
+function hideMenu(){ $("menu").hidden=true;$("trayMore").setAttribute("aria-expanded","false") }
+function close(){
+ editing=null;dirtySettings=null;if(modal.open)modal.close()
+}
+function popup(title,html,actions="",side=false){
+ hideMenu();$("notice").hidden=true;editing=null;dirtySettings=null;
+ modal.className=side?"drawer":"";
+ modal.innerHTML='<div class="spread top"><h2 id="heading">'+e(title)+'</h2>'+btn("close","",null,"flat","close",'aria-label="关闭"')+'</div><div class="inner">'+html+'</div>'+(actions?'<div class="end">'+actions+'</div>':"");
+ if(!modal.open)modal.showModal();
+ modal.scrollTop=0;modal.querySelector("button")?.focus({preventScroll:true})
+}
+function done(message,id=null){
+ close();hideMenu();last=id;
+ if(card(id))lane=card(id).lane;
+ persist();render();if(message)toast(message)
+}
+function field(label,content,forId=""){return '<div class="field"><label '+(forId?'for="'+forId+'"':'')+'>'+e(label)+'</label>'+content+'</div>'}
+function makeCard(c){
+ const d=state.drafts[c.id], raw=c.current||c.raw, title=compare?c.raw.split("\n")[0]:c.title;
+ const left=(c.lane===0?tag(c.auto?"自动排队":"暂不执行",c.auto?"green":""):c.waiting?tag("等你回复","orange"):c.lane===2?tag("有新结果","green"):c.id===482?tag("演示任务","blue"):"");
+ const main=c.lane===0?btn("queue",c.auto?"改为手动":"加入排队",c.id):c.lane===3&&c.canOpen===false&&!d?btn("edit","另开会话",c.id):c.lane===3&&c.canOpen===false?"":btn("talk","打开会话",c.id,c.waiting?"primary":"");
+ const draftLink=d?btn("edit","继续写",c.id,"flat draft","pen"):"";
+ const label=c.lane===2?left:(draftLink||(c.queued?.length?tag(c.queued.length+" 项排队中"):left));
+ return '<article class="card '+(c.waiting?'attn ':'')+(last===c.id?'updated':'')+'" data-ticket="'+c.id+'">'+
+ '<div class="spread meta"><div class="group">'+tag(folderName(c.folder),["","blue","green",""][c.folder])+'<span>#'+c.id+'</span></div>'+
+ '<div class="row">'+(c.count>1?'<span class="line">'+ico("chat")+c.count+' 个会话</span>':"")+(c.lane===2?draftLink:"")+'</div></div>'+
+ '<button data-act="detail" data-id="'+c.id+'" class="title" title="'+e(title)+'">'+e(title)+'</button>'+
+ '<p class="summary">'+e(compare?raw:c.brief)+'</p>'+
+ '<div class="spread bottom">'+(label||'<span></span>')+'<div class="actions">'+main+(c.lane===2?btn("finish","完成",c.id,c.waiting?"":"primary"):"")+'</div></div></article>'
+}
+function render(){
+ const count=draftKeys().length, active=state.board&&state.tray, focus=card(482);
+ $("header").hidden=!active;
+ $("header").innerHTML='<div class="spread wrap"><div class="brand">'+logo+'<h1>OMP 工作台</h1><span class="mark">交互稿</span></div>'+
+ '<div class="tools"><span class="status">示例工作区</span>'+btn("settings","设置","","quiet","setting")+(count?btn("drafts","草稿 "+count,"","","pen"):"")+btn("new","新建任务","","primary","plus")+'</div></div>';
+ if(active){
+ const cols=names.map((n,i)=>state.cards.filter(c=>c.lane===i));
+ const next=focus.lane===1?btn("step","模拟 #482 新进展","","","step"):focus.waiting?btn("talk","回复 #482",482,"","chat"):focus.lane===2?btn("detail","查看 #482 结果",482):btn("detail","查看 #482",482);
+ $("desk").innerHTML='<div class="spread bar"><div class="line"><h2>任务看板</h2><span class="sub">'+state.cards.length+' 张卡</span></div><div class="actions">'+
+ '<div class="segment" aria-label="演示对比">'+["卡片摘要","原文对照"].map((v,i)=>btn("compare",v,i,"","",'aria-pressed="'+(Boolean(i)===compare)+'"')).join("")+'</div>'+next+'</div></div>'+
+ '<div class="tabs">'+names.map((n,i)=>btn("lane",n+" "+cols[i].length,i,"","",'aria-pressed="'+(i===lane)+'"')).join("")+'</div>'+
+ '<div class="grid">'+names.map((name,i)=>'<section class="lane '+(i===lane?"current":"")+'" data-lane="'+i+'"><div class="line lanehead">'+ico(icons[i])+'<h3>'+name+'</h3><span class="num">'+cols[i].length+'</span></div>'+
+ (cols[i].map(makeCard).join("")||'<div class="empty">暂无任务</div>')+'</section>').join("")+'</div>'
+ }else{
+ const closed=!state.tray;
+ $("desk").innerHTML='<section class="bigEmpty">'+logo+'<h2>'+(closed?"工作台已退出":"看板已关闭")+'</h2><p class="sub">'+(closed?"示例中的草稿仍在，下次打开可继续写。":state.gateway==="up"?"后台继续处理任务。":"当前没有自动派工。")+'</p>'+btn(closed?"relaunch":"showBoard",closed?"重新启动工作台":"打开看板","","primary","screen")+'</section>'
+ }
+ $("tray").innerHTML=logo+" 工作台";$("trayMore").innerHTML=ico("up");
+ $("tray").hidden=$("trayMore").hidden=!state.tray;
+ document.querySelector(".trayanchor .hint").hidden=!state.tray;
+ $("demo").textContent="演示选项";
+}
+function detail(c){
+ const d=state.drafts[c.id];
+ const body='<div class="pane"><div class="row">'+tag(folderName(c.folder))+'<span class="sub">'+names[c.lane]+' · #'+c.id+'</span></div><h2>'+e(c.title)+'</h2></div>'+
+ (c.brief?'<div class="well text"><h3>'+(c.waiting?"等你回复":c.result?"本轮结果":c.lane===0?"本次要求":"当前进展")+'</h3><p class="long">'+e(c.brief)+'</p></div>':"")+
+ (d?'<div class="item"><div class="spread"><strong class="pencil">未发送的草稿</strong>'+btn("edit","继续写",c.id)+'</div><p class="clamp">'+e(d.text)+'</p></div>':"")+
+ (c.lane!==0?'<div class="spread"><strong>会话</strong>'+(d?"":btn("edit","另开会话",c.id))+'</div><div class="item"><div class="spread"><strong>本轮对话</strong>'+(c.lane===3&&c.canOpen===false?tag("历史记录"):btn("talk","打开会话",c.id,"primary"))+'</div></div>':"")+
+ (c.queued?.length?'<p class="sub">还有 '+c.queued.length+' 个要求排在本轮之后。</p>':"")+
+ '<hr><div class="pane"><div class="spread"><h3>最初的要求</h3>'+btn("copy","复制原文",c.id,"flat","copy")+'</div><p class="long" id="original">'+e(c.raw)+'</p><span class="hint" id="copied"></span></div>'+
+ (c.current?'<div class="pane"><h3>本轮要求</h3><p class="long">'+e(c.current)+'</p></div>':"")+
+ '<div class="pane"><h3>工作目录</h3><p class="sub">'+e(folders[c.folder])+'</p></div>';
+ popup("任务详情",body,btn("close","返回看板")+(c.lane===3?"":btn("finish","完成",c.id,"primary")),true)
+}
+// Deliberately extractive. The fixed examples above stand in for role-specific replies.
+function compact(raw){
+ const txt=raw.trim().replace(/\s+/g," "), clauses=txt.split(/[。！？!?；;\n]/u).map(s=>s.trim()).filter(Boolean);
+ const example=getSeed().cards.find(c=>c.raw===raw.trim());
+ if(example)return {title:example.title,brief:example.id===482?"在最后追加退款状态列，保留原列名和顺序。":example.lane===0?example.brief:txt};
+ const short=clauses.find(s=>s.length>4)||txt;
+ let title=short.replace(/^(?:你好[，, ]*)?(?:请你|可以|能不能|麻烦你|请|帮我|帮忙|想请你|我想|一下)+/u,"").trim()||short;
+ title=title.replace(/^(?:(?:看看|看一下|处理一下)[，, ]*)/u,"").replace(/[。！？]+$/u,"")||short;
+ if(title.length>16 && /[，,]/.test(title)){
+   const chunks=title.split(/[，,]/).map(s=>s.trim());
+   title=chunks.find(s=>s.length>=4 && /排查|检查|修复|调整|问题|错误|配置|统计|分析|对比|汇总|调研|增加/.test(s))||chunks.find(s=>s.length>=5)||title
+ }
+ const code=txt.match(/(?:[A-Z]{2,}-[0-9]+|#\d{2,})/);
+ if(code&&!title.slice(0,16).includes(code[0]))title=code[0]+" "+title.replace(code[0],"").trim();
+ const guard=txt.match(/只调研|只读|不改代码|不要修改|不要发布|不发布|暂不执行|不提交/g)||[];
+ const prefix=[...new Set(guard)].join("、");
+ const rest=txt.includes(title)?txt.slice(txt.indexOf(title)+title.length).replace(/^[，,。 ]+/,""):txt;
+ let brief=rest||"";
+ if(prefix&&!guard.some(g=>title.includes(g))&&!guard.every(g=>brief.includes(g)))brief=prefix+"。"+brief;
+ if(title.length>17&&brief===txt)brief=clauses.find(c=>c!==short)||"";
+ if(prefix&&guard.some(g=>!brief.includes(g)&&!title.includes(g)))brief=prefix+"。"+brief;
+ if(brief===title)brief="";
+ return {title,brief};
+}
+
+function drafts(){
+ let rows=draftKeys().map(k=>{
+  const d=state.drafts[k], c=card(k);
+  return '<div class="item"><div class="spread"><strong>'+(c?'#'+c.id+" · "+e(c.title):"新建任务")+'</strong>'+btn("edit","继续写",k)+'</div><p class="clamp">'+e(d.text||folderName(d.folder)+(d.auto?" · 自动排队":" · 暂不执行"))+'</p></div>'
+ }).join("");
+ popup("草稿 "+draftKeys().length,'<section>'+(rows||'<p class="blank">没有未发送的草稿</p>')+'</section><small>演示只在当前标签页保留内容。请勿填写真实项目信息。</small>')
+}
+let undo=null;
+function compose(key){
+ const c=card(key),d=state.drafts[key]||{origin:key,text:"",auto:true,folder:c?c.folder:state.prefs.folder,round:c?.round||1,base:c?.lane};
+ const stale=c&&(d.round!==(c.round||1)||d.base!==c.lane);
+ const html=(c?'<div class="pane"><div class="row">'+tag("#"+c.id)+'<strong>'+e(c.title)+'</strong></div><span class="sub">沿用原卡 · '+e(folders[c.folder])+'</span></div>':
+ field("工作目录",'<select id="folder">'+folderOptions(d.folder)+'</select>',"folder"))+
+ (stale?'<p class="note">草稿保留期间，原卡已到「'+names[c.lane]+'」。请确认还要在这张卡另开会话。</p>':"")+
+ field(c?"想接着做什么？":"任务要求",'<textarea id="msg" maxlength="6000" placeholder="写下你想让 Agent 做的事">'+e(d.text)+'</textarea>',"msg")+
+ (c?"":'<label class="line"><input type="checkbox" id="auto" '+(d.auto?"checked":"")+'>按顺序自动执行</label>')+
+ '<div class="well" id="preview" hidden></div><p class="hint" id="draftState" aria-live="polite"></p>';
+ popup(c?"另开会话":"新建任务",html,btn("discard","放弃草稿",key,"danger flat")+'<div class="grow"></div>'+btn("close","收起")+btn("send",stale?"确认并加入原卡":c?"加入原卡":"提交任务",key,"primary"));
+ editing=String(key);$("msg").focus();$("msg").setSelectionRange(d.text.length,d.text.length);
+ const refresh=()=>{
+   const text=$("msg").value.trim(), computed=compact(text);
+   const preview=$("preview");preview.hidden=!text;
+   preview.innerHTML='<span class="hint">卡片预览'+(c?" · 沿用原卡标题":" · 本地摘取")+'</span><strong class="clamp" style="-webkit-line-clamp:1">'+e(c?.title||computed.title)+'</strong>'+
+    (computed.brief||c?'<p class="sub clamp">'+e(c?text:computed.brief)+'</p>':"");
+   modal.querySelector('[data-act="send"]').disabled=!text;
+   modal.querySelector('[data-act="discard"]').hidden=!state.drafts[key];
+   $("draftState").textContent=!state.drafts[key]?"修改后自动保留，收起不会发送。":fault||mem?"草稿暂存于本页，关闭前请处理。":"已保留草稿 · 收起后可继续写";
+ };
+ const save=()=>{
+   const optionsChanged=!c && (Number($("folder").value)!==state.prefs.folder || !$("auto").checked);
+   if($("msg").value.trim()||optionsChanged)state.drafts[key]={...d,updated:Date.now(),text:$("msg").value,folder:c?c.folder:Number($("folder").value),auto:c?true:$("auto").checked};
+   else delete state.drafts[key];
+   persist();refresh();render()
+ };
+ $("msg").oninput=save;
+ if(!c){$("folder").onchange=save;$("auto").onchange=save}
+ refresh()
+}
+function discard(key){
+ if(!state.drafts[key])return;
+ undo={key,value:state.drafts[key]};delete state.drafts[key];done();
+ toast("草稿已放弃",btn("undo","撤销","","flat"))
+}
+function send(key){
+ const d=state.drafts[key];if(!d?.text.trim())return;
+ let target=card(key);const text=d.text.trim(),parsed=compact(text);
+ if(!target){
+   target={id:++state.last,canOpen:false,folder:d.folder,lane:0,auto:d.auto,raw:text,title:parsed.title,brief:parsed.brief};
+   state.cards.unshift(target)
+ }else if(target.lane!==3){
+   target.queued=[...(target.queued||[]),text]
+ }else{
+   Object.assign(target,{lane:0,round:(target.round||1)+1,count:(target.count||1)+1,auto:true,current:text,brief:text,result:false,waiting:false})
+ }
+ delete state.drafts[key];undo=null;
+ done(target.lane===0?"已放入 Backlog":"已排在本轮之后，本轮进展保持不变。",target.id)
+}
+function settings(patch){
+ const p=patch||state.prefs;
+ popup("工作台设置",field("默认工作目录",'<select id="newdir">'+folderOptions(p.folder,true)+'</select><small>新任务默认使用此目录，原卡和已有草稿保留原目录。</small><div class="err" id="dirError"></div>',"newdir")+
+ field("待答会话自动休眠",'<div class="line"><span>空闲</span><input id="minutes" type="number" min="0" max="1440" step="1" value="'+e(p.minutes)+'"><span>分钟后休眠</span></div><small>默认 10 分钟，填 0 关闭。</small><div class="err" id="minuteError"></div>',"minutes")+
+ '<p class="err" id="conflict" role="alert" hidden></p><hr><div class="spread"><span>工作台更新</span>'+btn("check","检查更新","","","update")+'</div><div class="hint" id="checked" hidden></div>',
+ '<span class="grow hint" id="dirty"></span>'+btn("cancelSettings","取消")+btn("save","保存","","primary"));
+ const sync=()=>{
+  const val=$("minutes").value;
+  const folder=Number($("newdir").value);
+  const changed=folder!==state.prefs.folder||!val||Number(val)!==state.prefs.minutes;
+  dirtySettings=changed?{folder,minutes:val,rev:p.rev}:null;
+  $("dirty").textContent=changed?"尚未保存":"";
+  modal.querySelector('[data-act="save"]').disabled=!changed;
+  $("dirError").textContent="";$("minuteError").textContent="";$("conflict").hidden=true;
+ };
+ $("newdir").onchange=sync;$("minutes").oninput=sync;sync()
+}
+function saveSettings(){
+ const p=dirtySettings;if(!p)return;
+ const number=Number(p.minutes);
+ const badFolder=!folders[p.folder],badNumber=!/^\d+$/.test(p.minutes)||!Number.isInteger(number)||number<0||number>1440;
+ $("dirError").textContent=badFolder?"找不到这个目录。请重新选择。":"";
+ $("minuteError").textContent=badNumber?"请输入 0 至 1440 的整数。":"";
+ if(badFolder||badNumber){$(badFolder?"newdir":"minutes").focus();return}
+ if(p.rev!==state.prefs.rev){$("conflict").hidden=false;$("conflict").textContent="设置已经变化。请先核对最新值。";return}
+ state.prefs={folder:p.folder,minutes:number,rev:p.rev+1};done("设置已保存")
+}
+function dismiss(){
+ if(dirtySettings){
+  const keep=dirtySettings;
+  popup("放弃这次设置修改？","<p>已保存的工作目录和休眠时间会保持原值。</p>",btn("keepSettings","继续编辑","","primary")+btn("dropSettings","放弃修改","","danger"));
+  modal.querySelector('[data-act="keepSettings"]').onclick=event=>{event.stopPropagation();settings(keep)};
+  modal.querySelector('[data-act="close"]').onclick=event=>{event.stopPropagation();settings(keep)};
+  dirtySettings={restore:keep};return
+ }
+ const key=editing;close();render();
+ if(key&&state.drafts[key])toast(fault||mem?"尚未保存，已在本页保留。":"已收起。可从「草稿」继续写。")
+}
+function talk(c){
+ const special=c.waiting&&c.id===482;
+ const response=special?"分开显示，原有列顺序保持不变。":c.id===483?"算上周末，按自然周统计。":"请再检查一下边界情况。";
+ popup("会话 · #"+c.id,'<div class="pane"><h2>'+e(c.title)+'</h2><small>模拟 OMP 会话，不调用模型</small></div>'+
+ '<div class="well text"><strong>Agent</strong><p>'+e(c.brief||c.raw)+'</p></div>'+
+ '<div class="pane"><span class="sub">你的示例回复</span><p>'+e(response)+'</p></div>',
+ btn("close","只看不发")+btn("reply","发送示例回复",c.id,"primary"))
+}
+function reply(c){
+ const ask=c.waiting,wasDone=c.lane===3;
+ if(wasDone)c.round=(c.round||1)+1;
+ c.lane=1;c.waiting=false;c.result=false;
+ if(c.id===482){c.step=2;c.brief=ask?"已按回复拆分两种退款状态，正在核对导出结果。":"正在核对空值和历史订单的导出结果。"}
+ else c.brief=c.id===483&&ask?"正在按自然周汇总，已纳入周末数据。":"正在按你的补充要求复查。";
+ done("模拟会话已收到回复，原卡回到进行中。",c.id)
+}
+function step(){
+ const c=card(482);if(c.lane!==1)return;
+ if(c.step===0)Object.assign(c,{lane:2,step:1,brief:"退款中和已退款，要分开显示吗？",waiting:true});
+ else Object.assign(c,{lane:2,step:3,brief:"两种退款状态已分开显示，原列顺序未变。",result:true,waiting:false});
+ done(c.waiting?"#482 有一个问题等你回复。":"#482 已返回结果，等你决定是否完成。",482)
+}
+function menu(){
+ const m=$("menu");if(!m.hidden){hideMenu();return}
+ const up=state.gateway==="up";
+ m.innerHTML=btn("showBoard","打开看板","","","screen")+
+ (state.board?btn("closeBoard","关闭看板","","","close"):"")+
+ btn("check","检查更新","","","update")+
+ '<hr><div class="sub">看板 · '+(state.board?"已打开":"已关闭")+'</div><div class="sub">Gateway · '+(up?"运行中":state.gateway==="other"?"由其他实例管理":"已停止")+'</div><hr>'+btn("exit","退出工作台","","danger","off");
+ m.hidden=false;$("trayMore").setAttribute("aria-expanded","true")
+}
+function showBoard(){
+ hideMenu();
+ if(state.gateway==="other"){
+   popup("无法打开看板","<p>已有其他工作台在使用这个端口。请回到原窗口，或先退出那个工作台。</p>",btn("close","知道了"));return
+ }
+ if(state.gateway!=="up"){
+   const n=state.cards.filter(c=>c.lane===0&&c.auto).length;
+   popup("打开后将恢复自动派工",'<p>'+(n?"有 "+n+" 项任务正在自动排队，启动后可能立即执行。":"启动后可能开始处理新任务。")+'</p>',btn("close","取消")+btn("start","启动并打开","","primary"));return
+ }
+ state.board=true;done("看板已打开")
+}
+function guarded(action){
+ if((fault||mem)&&draftKeys().length){
+  popup("还有草稿未保存",'<p>先回到草稿处理，后台和任务会保持原样。</p>',btn("close","取消")+btn("drafts","查看草稿","","primary"));return
+ }
+ if(action==="closeBoard"){state.board=false;done("已关闭看板。后台继续运行。");return}
+ if(action==="exit"){
+  popup("退出工作台？",'<p>看板和后台将一起关闭。运行中的任务会中断，已保留的草稿和排队任务会留下。</p>',btn("close","取消")+btn("exitYes","退出工作台","","primary danger"));return
+ }
+ popup("模拟安装前检查",'<p>已保留的 '+draftKeys().length+' 份草稿不需要发送或丢弃。</p><p class="sub">不会安装更新，也不会跳过实际运行和资源检查。</p>',btn("close","知道了","","primary"))
+}
+function demo(){
+ popup("演示选项",'<p class="sub">以下操作仅模拟交互。页面只使用当前标签页，不读写工作台、真实目录或系统托盘。</p>'+
+ '<div class="pane">'+btn("demoOff","模拟后台已停止")+btn("demoOther","模拟其他实例占用端口")+btn("demoOn","恢复示例工作台")+'</div>'+
+ '<label class="line"><input id="fault" type="checkbox" '+(fault?"checked":"")+'>模拟草稿保存失败</label><small>打开后，试试从托盘关闭看板或退出工作台。</small>',btn("close","完成","","primary"));
+ $("fault").onchange=()=>fault=$("fault").checked
+}
+
+document.addEventListener("click",async evt=>{
+ const b=evt.target.closest("[data-act]");
+ if(!b){
+  if(!evt.target.closest("#menu"))hideMenu();
+  const article=evt.target.closest("article[data-ticket]");
+  if(article && !window.getSelection()?.toString())detail(card(article.dataset.ticket));
+  return
+ }
+ const {act,id}=b.dataset,c=card(id);
+ if(act!=="tray")hideMenu();
+ switch(act){
+  case "compare":compare=id==="1";render();break;
+  case "lane":lane=Number(id);render();break;
+  case "step":step();break;
+  case "talk":talk(c);break;
+  case "reply":reply(c);break;
+  case "detail":detail(c);break;
+  case "finish":
+   if(c.queued?.length){
+    popup("完成这项任务？","<p>还有尚未执行的要求。完成后会撤回这些要求。</p>",btn("close","取消")+btn("finishYes","完成本轮",c.id,"primary"));break
+   }
+  case "finishYes":
+   Object.assign(c,{lane:3,waiting:false,brief:c.result?c.brief:"",queued:[]});
+   done("已结束本轮，保留原卡。",c.id);break;
+  case "queue":c.auto=!c.auto;done(c.auto?"已加入排队":"已改为暂不执行",c.id);break;
+  case "drafts":drafts();break;
+  case "edit":compose(id);break;
+  case "new":compose("new");break;
+  case "discard":discard(id);break;
+  case "undo":
+   if(undo&&!state.drafts[undo.key]){state.drafts[undo.key]=undo.value;undo=null;done("草稿已恢复")}
+   else toast("已有新草稿，未覆盖。");
+   break;
+  case "send":send(id);break;
+  case "close":dismiss();break;
+  case "copy":
+   try{await navigator.clipboard.writeText(c.raw);if($("copied"))$("copied").textContent="原文已复制"}
+   catch{if($("original")){const r=document.createRange();r.selectNodeContents($("original"));const s=window.getSelection();s.removeAllRanges();s.addRange(r);$("copied").textContent="已选中原文，请按 Ctrl+C。"}}
+   break;
+  case "settings":settings();break;
+  case "save":saveSettings();break;
+  case "cancelSettings":case "dropSettings":close();break;
+  case "tray":menu();break;
+  case "showBoard":showBoard();break;
+  case "start":
+   if(state.gateway!=="off"){showBoard();break}
+   state.gateway="up";state.board=true;done("后台已启动，已打开看板。");break;
+  case "check":
+   if(modal.open&&$("checked")){
+    $("checked").hidden=false;$("checked").textContent=dirtySettings?"已模拟检查。本页修改尚未保存。":"已模拟检查，没有连接 GitHub。";
+   }else popup("工作台更新","<p>有新版本可用。演示只检查草稿状态，不联网或安装。</p>",btn("close","稍后")+btn("install","模拟安装检查","","primary"));
+   break;
+  case "install":case "closeBoard":case "exit":guarded(act);break;
+  case "exitYes":state.tray=false;state.board=false;state.gateway="off";done();break;
+  case "relaunch":state.tray=true;render();showBoard();break;
+  case "demo":demo();break;
+  case "demoOn":state.tray=state.board=true;state.gateway="up";done("示例工作台已恢复");break;
+  case "demoOff":case "demoOther":state.tray=true;state.board=false;state.gateway=act==="demoOff"?"off":"other";done();break;
+  case "reset":popup("重置示例？","<p>将清除本页的演示输入并恢复初始卡片。</p>",btn("close","取消")+btn("resetYes","重置示例","","primary"));break;
+  case "resetYes":state=getSeed();compare=false;lane=0;fault=false;undo=null;done("示例已重置");break
+ }
+});
+modal.addEventListener("cancel",evt=>{
+ evt.preventDefault();
+ if(dirtySettings?.restore)settings(dirtySettings.restore);else dismiss()
+});
+document.addEventListener("keydown",evt=>{
+ if(evt.key==="Escape"&&!modal.open)hideMenu();
+ if(editing && (evt.ctrlKey||evt.metaKey) && evt.key==="Enter"&&!evt.isComposing){evt.preventDefault();send(editing)}
+});
+$("tray").addEventListener("contextmenu",evt=>{evt.preventDefault();menu()});
+render();
+</script>
+</body>
+</html>

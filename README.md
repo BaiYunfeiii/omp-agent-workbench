@@ -4,6 +4,10 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+## 下一版交互草案
+
+[试用卡片摘要、草稿、设置与托盘](docs/poc/019-workbench-intents/board.html) · [设计说明与试用路线](docs/poc/019-workbench-intents/README.md)。离线示例使用模拟数据，这四项仍待确认。
+
 ## v0.1.14 本地构建
 
 在任务标题下点对应行的「打开会话」。工作台会自动接回或恢复，卡片保留直接入口。「另开会话」明确表示发起新对话。打开失败时显示本次原因，可以展开排错细节或复制诊断。与 v0.1.13 共用 V21。[打开会话](docs/releases/board-tasks.md#打开会话) · [本机排错](docs/releases/diagnostics.md#打开会话失败) · [UX 走查与验证](docs/poc/018-session-open/README.md)
