@@ -15,16 +15,27 @@ pub struct History {
     attempts: Vec<Report>,
     legacy_stage: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Event {
     time_ms: i64,
     level: String,
     message: String,
 }
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Report {
+struct OpenFacts {
+    code: String,
+    endpoint: String,
+    http_status: u16,
+    fact: Option<String>,
+    launch_id: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub(super) local_file: Option<String>,
+    open: Option<OpenFacts>,
     diagnostic_id: String,
     time_ms: i64,
     component: String,
@@ -49,6 +60,21 @@ impl Report {
             format!("component={}    code={}", self.component, self.code),
             format!("elapsedMs={}", self.elapsed_ms),
         ];
+        if let Some(open) = &self.open {
+            let endpoint = if open.endpoint == "question" {
+                "/v2/questions/{id}/open".into()
+            } else {
+                format!("/v2/board/{}", open.endpoint)
+            };
+            lines.push(format!("POST {endpoint}    HTTP {}", open.http_status));
+            lines.push(format!("openCode={}", open.code));
+            if let Some(f) = &open.fact {
+                lines.push(f.clone())
+            }
+            if let Some(id) = &open.launch_id {
+                lines.push(format!("launchDiagnosticId={id}"))
+            }
+        }
         if let Some(n) = self.exit_code {
             lines.push(format!("exitCode={n}"))
         }
@@ -100,6 +126,23 @@ pub(super) struct Dialog {
     scroll: ScrollHandle,
 }
 impl Dialog {
+    pub(super) fn for_open(ticket: String, title: String, report: Box<Report>) -> Self {
+        Self {
+            ticket,
+            title,
+            nonce: uuid::Uuid::new_v4(),
+            summary: None,
+            result: Some(Ok(History {
+                attempts: vec![*report],
+                legacy_stage: None,
+            })),
+            current: Some(0),
+            more: false,
+            list: false,
+            copied: false,
+            scroll: ScrollHandle::new(),
+        }
+    }
     fn history(&self) -> Option<&History> {
         self.result.as_ref()?.as_ref().ok()
     }
@@ -342,13 +385,22 @@ impl Dialog {
             );
         if self.more {
             body = body.child(
-                text(report.technical(), 13., INK)
-                    .font_family("Consolas")
-                    .flex_shrink_0()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(rgb(0xf3f6f8))
-                    .whitespace_normal(),
+                text(
+                    match &report.local_file {
+                        Some(path) => {
+                            format!("{}\n原文件（仅本机显示）\n{path}", report.technical())
+                        }
+                        None => report.technical(),
+                    },
+                    13.,
+                    INK,
+                )
+                .font_family("Consolas")
+                .flex_shrink_0()
+                .p(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(0xf3f6f8))
+                .whitespace_normal(),
             );
         }
         body
@@ -384,7 +436,18 @@ impl Dialog {
                     .border_b_1()
                     .border_color(rgb(0xdce5eb))
                     .flex_shrink_0()
-                    .child(text("错误详情", 17., INK).font_weight(FontWeight::BOLD))
+                    .child(
+                        text(
+                            if self.selected().is_some_and(|r| r.open.is_some()) {
+                                "打开会话失败"
+                            } else {
+                                "错误详情"
+                            },
+                            17.,
+                            INK,
+                        )
+                        .font_weight(FontWeight::BOLD),
+                    )
                     .child(div().flex_1())
                     .child(
                         button("close-diagnostics", "×", None, true)
@@ -498,6 +561,14 @@ impl Board {
             let result = executor.spawn(async move { client.diagnostics(&id) }).await;
             let _ = board.update(cx, |b, cx| {
                 if let Some(d) = b.errors.as_mut().filter(|d| d.nonce == nonce) {
+                    if d.summary.is_some()
+                        && let Ok(history) = &result
+                    {
+                        d.current = history
+                            .attempts
+                            .iter()
+                            .position(|r| r.component != "session_open");
+                    }
                     d.result = Some(result);
                     cx.notify();
                 }
@@ -534,6 +605,23 @@ impl Board {
 mod tests {
     use super::{Dialog, History, ScrollHandle};
     use serde_json::json;
+
+    #[test]
+    fn local_path_is_visible_only_on_this_machine() {
+        let report:super::Report=serde_json::from_value(json!({
+          "diagnosticId":"sample","timeMs":100,"component":"session_open","stage":"核对文件",
+          "reason":"找不到原会话文件","next":"找回原文件","code":"resume","elapsedMs":12,"osError":2,
+          "localFile":"PRIVATE-PATH","events":[],
+          "open":{"endpoint":"reopen","httpStatus":409,"code":"journal_missing"}
+        })).unwrap();
+        let text = report.clipboard();
+        assert!(
+            text.contains("HTTP 409")
+                && text.contains("openCode=journal_missing")
+                && text.contains("osError=2")
+        );
+        assert!(!text.contains("PRIVATE-PATH"));
+    }
 
     #[test]
     fn copy_contains_only_the_selected_attempt_and_no_card_text() {

@@ -813,6 +813,19 @@ impl Board {
                     cx.notify();
                     return;
                 }
+                if let Ok(ActionResult::OpenError(report))=result{
+                    if let Some(id)=action.ticket() && board.selected.as_deref()==Some(id){
+                        let title=board.tickets().iter().find(|t|t.id==id).map(|t|t.title.clone()).unwrap_or_default();
+                        let title=match &action{
+                            Action::Reopen{session,..}|Action::Terminal{session,..}|Action::Open{session,..}=>format!("会话 {} · {title}",short_id(session)),
+                            _=>title,
+                        };
+                        if board.flow.quick{board.select(None,cx)}
+                        board.errors=Some(diagnostics::Dialog::for_open(id.into(),title,report));
+                    }
+                    board.sync=SyncState::Refreshing;board.poll(cx);cx.notify();
+                    return;
+                }
                 if let Ok(ActionResult::Capacity(nonce, used, limit)) = &result {
                     let mut confirmed = action.clone();
                     match &mut confirmed {
@@ -862,7 +875,7 @@ impl Board {
                             | ActionResult::Saving)
                     );
                     board.notice = Some(match result {
-                        Ok(ActionResult::Moved { .. } | ActionResult::Capacity(..)) => {
+                        Ok(ActionResult::Moved { .. } | ActionResult::Capacity(..) | ActionResult::OpenError(_)) => {
                             unreachable!()
                         }
                         Ok(ActionResult::Terminal(true)) => {
@@ -909,12 +922,12 @@ impl Board {
                             ) =>
                         {
                             (
-                                "暂时无法打开会话，请检查执行名额、工作目录和启动配置。".into(),
+                                "后台没有返回打开失败的原因。请刷新后核对分派问题。".into(),
                                 true,
                             )
                         }
                         Err(Problem::Stale) if matches!(action, Action::Reopen { .. }) => (
-                            "无法恢复原会话，请检查名额、目录占用、启动配置和会话文件。".into(),
+                            "后台返回 HTTP 409，未提供具体原因。请刷新后重试，并核对 Gateway 版本。".into(),
                             true,
                         ),
                         Ok(ActionResult::Saving) => ("正在保存，请等待会话退出。".into(), false),
@@ -1202,10 +1215,13 @@ impl Board {
     }
 
     fn card(&self, ticket: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
-        let show_usage = ticket
-            .card
-            .as_ref()
-            .is_some_and(|c| c.running + c.unknown > 0);
+        let show_usage = (self.flow.occupied
+            || ticket.ended()
+            || ticket.card.as_ref().is_some_and(|c| c.unknown > 0))
+            && ticket
+                .card
+                .as_ref()
+                .is_some_and(|c| c.running + c.unknown > 0);
         let configure = ticket.needs_config(self.dispatch());
         let pending = ticket.questions().count();
         let key = ticket.id.clone();
@@ -1359,7 +1375,7 @@ impl Board {
                                 r.child(
                                     button(
                                         "card-settings",
-                                        "查看配置步骤",
+                                        "配置 OMP",
                                         None,
                                         self.sync == SyncState::Current,
                                     )
@@ -1454,7 +1470,7 @@ impl Board {
             match question.kind.as_str() {
                 "approval" => "去审批",
                 "ask" => "去填表",
-                _ => "打开会话",
+                _ => "回复",
             }
         };
         let summary = match question.summary.strip_prefix("原生 OMP 工具审批 · ") {
@@ -1474,34 +1490,37 @@ impl Board {
                 ),
             )
             .when(!ticket.can_stop(), |r| r.child(text("已失效", 12., MUTED)))
-            .when(ticket.can_stop() && ticket.saved.is_none(), |r| {
-                r.child(
-                    button("go", label, Some(TEAL), enabled).on_click(cx.listener(
-                        move |board, event: &ClickEvent, _, cx| {
-                            if enabled && event.click_count() == 1 {
-                                board.run(action.clone(), cx);
-                            }
-                        },
-                    )),
-                )
-            })
+            .when(
+                ticket.can_stop()
+                    && session.active
+                    && session.questions.len() > 1
+                    && ticket.saved.is_none(),
+                |r| {
+                    r.child(
+                        button("go", label, Some(TEAL), enabled).on_click(cx.listener(
+                            move |board, event: &ClickEvent, _, cx| {
+                                if enabled && event.click_count() == 1 {
+                                    board.run(action.clone(), cx);
+                                }
+                            },
+                        )),
+                    )
+                },
+            )
     }
 
     fn session(&self, ticket: &Ticket, session: &Session, cx: &Context<Self>) -> Stateful<Div> {
-        let saved = ticket
-            .saved
-            .as_ref()
-            .filter(|item| item.session_id == session.id);
-        let activity = if !session.active && saved.is_some_and(|item| item.status == "saved") {
-            "已保存"
-        } else {
-            match (session.managed, session.active) {
-                (true, true) => "工作台启动 · 在线",
-                (true, false) => "工作台启动 · 已断开",
-                (false, true) => "手动打开 · 在线",
-                (false, false) => "手动打开 · 已断开",
-            }
+        let open = ticket.open_for(session);
+        let primary_label = match open.as_ref() {
+            Some(Action::Open { .. }) => match session.questions[0].kind.as_str() {
+                "ask" => "去填表",
+                "approval" => "去审批",
+                _ => "打开会话",
+            },
+            _ => "打开会话",
         };
+        let no_entry =
+            open.is_none() && !ticket.ended() && !session.questions.is_empty() && !session.active;
         let ready =
             self.sync == SyncState::Current && self.pending.is_none() && self.tag_draft.is_none();
         column()
@@ -1538,76 +1557,55 @@ impl Board {
                         session.waiting_since.filter(|_| ticket.can_stop()),
                         |r, n| r.child(text(library::wait_label(n), 12., AMBER)),
                     )
-                    .child(text(activity, 12., MUTED).flex_shrink_0())
-                    .when_some(
-                        session.terminal.as_ref().filter(|_| {
-                            saved.is_none_or(|p| p.status == "delivering" || p.status == "saved")
-                                && ticket.state != "stopped"
-                        }),
-                        |r, term| {
-                            let action = library::terminal_action(ticket, session, false);
-                            let rev = ticket.revision;
-                            r.when(term.can_save, |r| {
-                                r.child(button("park", "保存并退出", None, ready).on_click(
-                                    cx.listener(move |b, _, _, cx| {
-                                        if ready {
-                                            b.library.sheet = Some(Sheet::Save(rev));
-                                            cx.notify()
-                                        }
-                                    }),
-                                ))
-                            })
-                            .child(
-                                button(
-                                    "terminal",
-                                    if term.viewing {
-                                        "显示终端"
-                                    } else {
-                                        "接入终端"
-                                    },
-                                    None,
-                                    ready,
-                                )
-                                .on_click(cx.listener(
-                                    move |b, e: &ClickEvent, _, cx| {
-                                        if ready && e.click_count() == 1 {
-                                            b.run(action.clone(), cx)
-                                        }
-                                    },
-                                )),
-                            )
-                        },
-                    ),
+                    .when(
+                        open.is_none()
+                            && ticket.sessions.len() > 1
+                            && session.questions.is_empty()
+                            && !session.active,
+                        |r| r.child(text("历史记录", 12., MUTED).flex_shrink_0()),
+                    )
+                    .when_some(open.filter(|_| self.tag_draft.is_none()), |r, action| {
+                        r.child(self.act_button(
+                            ticket,
+                            &format!("open-session-{}", session.id),
+                            primary_label,
+                            action,
+                            true,
+                            cx,
+                        ))
+                    }),
             )
-            .when_some(
-                session.terminal.as_ref().filter(|term| {
-                    saved.is_none()
-                        && !term.can_save
-                        && !session.questions.is_empty()
-                        && ticket.can_stop()
-                }),
-                |group, term| {
-                    let reason = if session
-                        .questions
-                        .iter()
-                        .any(|q| matches!(q.kind.as_str(), "ask" | "approval"))
-                    {
-                        "请在原终端处理表单或审批，不能保存退出。"
-                    } else if term.viewing {
-                        "先断开终端显示，再检查能否保存退出。"
-                    } else if ticket.questions().count() > 1 {
-                        "有多条待答，暂不能保存退出。"
-                    } else {
-                        "仅支持保存可恢复的单个文字讨论。"
-                    };
-                    group.child(text(reason, 12., MUTED).whitespace_normal())
-                },
-            )
+            .when(no_entry, |r| {
+                r.child(
+                    text("暂时无法打开这段对话。请核对原会话和启动配置。", 13., AMBER)
+                        .whitespace_normal(),
+                )
+            })
             .children(
                 session
                     .questions
                     .iter()
                     .map(|question| self.question(ticket, session, question, cx)),
+            )
+            .when(
+                self.flow.occupied
+                    && session
+                        .terminal
+                        .as_ref()
+                        .is_some_and(|terminal| terminal.can_save),
+                |r| {
+                    let rev = ticket.revision;
+                    r.child(row().justify_end().child(
+                        button("park", "保存并退出", None, ready).on_click(cx.listener(
+                            move |b, _, _, cx| {
+                                if ready {
+                                    b.library.sheet = Some(Sheet::Save(rev));
+                                    cx.notify()
+                                }
+                            },
+                        )),
+                    ))
+                },
             )
             .when(
                 ticket.sessions.iter().any(|s| s.cwd != session.cwd),
@@ -1646,6 +1644,93 @@ impl Board {
                     .font_weight(FontWeight::BOLD)
                     .line_height(px(28.)),
             )
+            .when(
+                ticket.ended()
+                    && ticket.on_board()
+                    && self.tag_draft.is_none()
+                    && ticket
+                        .queue
+                        .as_ref()
+                        .is_some_and(|q| !q.next && !q.inspecting)
+                    && ticket
+                        .card
+                        .as_ref()
+                        .is_some_and(|c| !c.can_reconcile && c.unknown == 0)
+                    && (ticket.conversation().is_none() || ticket.working_directory.is_some()),
+                |body| {
+                    body.child(
+                        row()
+                            .gap(px(8.))
+                            .child(text("会话", 15., INK).font_weight(FontWeight::BOLD))
+                            .child(div().flex_1())
+                            .child(self.new_conversation(ticket, cx)),
+                    )
+                },
+            )
+            .when(
+                ticket.can_add_session() && self.dispatch() && self.tag_draft.is_none(),
+                |body| {
+                    let enabled = self.sync == SyncState::Current && self.pending.is_none();
+                    body.child(
+                        row()
+                            .gap(px(8.))
+                            .child(text(
+                                format!("{} 个会话", ticket.sessions.len()),
+                                13.,
+                                MUTED,
+                            ))
+                            .child(div().flex_1())
+                            .child(button("add-session", "另开会话", None, enabled).on_click(
+                                cx.listener(move |b, e: &ClickEvent, w, cx| {
+                                    if enabled && e.click_count() == 1 {
+                                        b.open_composer(false, w, cx);
+                                    }
+                                }),
+                            )),
+                    )
+                },
+            )
+            .when(pending > 0, |body| {
+                let (heading, color) = if ticket.state == "stopped" {
+                    ("历史问题".to_owned(), MUTED)
+                } else {
+                    (
+                        format!("{} 个问题等你处理", ticket.questions().count()),
+                        AMBER,
+                    )
+                };
+                body.when(ticket.saved.is_none(), |b| {
+                    b.child(text(heading, 15., color).font_weight(FontWeight::BOLD))
+                })
+                .children(
+                    ticket
+                        .sessions
+                        .iter()
+                        .filter(|session| !session.questions.is_empty())
+                        .map(|session| self.session(ticket, session, cx)),
+                )
+            })
+            .when(ticket.sessions.len() > pending, |body| {
+                let heading = "其他会话";
+                body.when(pending > 0, |body| {
+                    body.child(text(heading, 15., INK).font_weight(FontWeight::BOLD))
+                })
+                .children(
+                    ticket
+                        .sessions
+                        .iter()
+                        .filter(|session| session.questions.is_empty())
+                        .map(|session| self.session(ticket, session, cx)),
+                )
+            })
+            .when(ticket.can_discuss() && self.tag_draft.is_none(), |b| {
+                b.child(
+                    row()
+                        .gap(px(10.))
+                        .child(text("分派需要你补充信息", 14., INK).flex_1())
+                        .child(self.discuss_button(ticket, cx)),
+                )
+            })
             .when(ticket.queued_sessions > 0, |body| {
                 body.child(
                     text(
@@ -1677,7 +1762,8 @@ impl Board {
                 } else {
                     String::new()
                 };
-                let activity = if c.running + c.unknown > 0 {
+                let activity = if (self.flow.occupied || c.unknown > 0) && c.running + c.unknown > 0
+                {
                     format!("    {}", library::activity(ticket))
                 } else {
                     String::new()
@@ -1690,49 +1776,6 @@ impl Board {
                     ))
                 })
             })
-            .when(pending > 0, |body| {
-                let (heading, color) = if ticket.state == "stopped" {
-                    ("停止前的问题".to_owned(), MUTED)
-                } else {
-                    (
-                        format!("{} 个问题等你处理", ticket.questions().count()),
-                        AMBER,
-                    )
-                };
-                body.when(ticket.saved.is_none(), |b| {
-                    b.child(text(heading, 15., color).font_weight(FontWeight::BOLD))
-                })
-                .children(
-                    ticket
-                        .sessions
-                        .iter()
-                        .filter(|session| !session.questions.is_empty())
-                        .map(|session| self.session(ticket, session, cx)),
-                )
-            })
-            .when(
-                ticket.can_add_session() && self.dispatch() && self.tag_draft.is_none(),
-                |body| {
-                    let enabled = self.sync == SyncState::Current && self.pending.is_none();
-                    body.child(
-                        row()
-                            .gap(px(8.))
-                            .child(text(
-                                format!("{} 个会话", ticket.sessions.len()),
-                                13.,
-                                MUTED,
-                            ))
-                            .child(div().flex_1())
-                            .child(button("add-session", "另开会话", None, enabled).on_click(
-                                cx.listener(move |b, e: &ClickEvent, w, cx| {
-                                    if enabled && e.click_count() == 1 {
-                                        b.open_composer(false, w, cx);
-                                    }
-                                }),
-                            )),
-                    )
-                },
-            )
             .when(ticket.title != ticket.text, |body| {
                 body.child(text("最初的要求", 12., MUTED)).child(
                     self.selectable("original", ticket.text.clone(), 14., INK, cx)
@@ -1829,21 +1872,6 @@ impl Board {
                 } else {
                     body.child(resource_details(resources))
                 }
-            })
-            .when(ticket.sessions.len() > pending, |body| {
-                let heading = if pending == 0 {
-                    "全部会话"
-                } else {
-                    "其他会话"
-                };
-                body.child(text(heading, 15., INK).font_weight(FontWeight::BOLD))
-                    .children(
-                        ticket
-                            .sessions
-                            .iter()
-                            .filter(|session| session.questions.is_empty())
-                            .map(|session| self.session(ticket, session, cx)),
-                    )
             })
     }
 

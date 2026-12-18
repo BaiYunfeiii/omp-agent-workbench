@@ -140,18 +140,54 @@ impl Board {
             return;
         };
         if t.deferred() || t.paused == Some(true) {
-            self.library.feedback = Some(
-                if t.deferred() {
-                    "请先在原会话回复。"
-                } else {
-                    "请先开启自动执行。"
+            let id = t.id.clone();
+            let check = t.card.as_ref().is_some_and(|c| c.can_reconcile);
+            let config =
+                t.needs_config(self.dispatch()) || (t.state == "clarify" && !t.can_discuss());
+            if check || config || t.has_failure() || t.deferred() {
+                self.select(Some(id), cx);
+                if config {
+                    self.show_tab("config", cx);
                 }
-                .into(),
-            );
+            } else {
+                self.library.feedback = Some("请先点「加入排队」。".into());
+            }
             cx.notify();
             return;
         }
         self.immediate(item.change("prioritize", None, false, None), cx);
+    }
+    pub(super) fn new_conversation(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
+        let item = self.drag_info(t);
+        let enabled =
+            self.sync == SyncState::Current && self.pending.is_none() && self.tag_draft.is_none();
+        let can_open = t.conversation().is_some();
+        let label = "另开会话";
+        let cwd = t
+            .working_directory
+            .clone()
+            .or_else(|| t.sessions.last().map(|s| s.cwd.clone()))
+            .unwrap_or_else(|| "默认工作目录".into());
+
+        button(
+            SharedString::from(format!("new-{}", item.id)),
+            label,
+            if can_open { None } else { Some(TEAL) },
+            enabled,
+        )
+        .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
+            cx.stop_propagation();
+            if enabled && e.click_count() == 1 {
+                if b.draft_for.as_ref() != Some(&item.id) {
+                    b.next_text
+                        .update(cx, |v, cx| v.replace_all(String::new(), cx));
+                    b.draft_for = Some(item.id.clone());
+                }
+                b.queue_dialog = Some(Prompt::Continue(item.clone(), cwd.clone()));
+                b.next_text.read(cx).focus(w);
+                cx.notify()
+            }
+        }))
     }
     pub(super) fn queue_buttons(&self, t: &Ticket, detail: bool, cx: &Context<Self>) -> Div {
         let item = self.drag_info(t);
@@ -172,51 +208,36 @@ impl Board {
         };
         if t.ended() {
             if q.next {
-                return line.child(action("cancelNext", "撤回排队", false));
+                line = line.child(action("cancelNext", "撤回排队", false))
             }
             if t.card
                 .as_ref()
                 .is_some_and(|c| c.can_reconcile || c.unknown > 0)
             {
-                return line.child(self.live_actions(t, cx));
+                if !detail || t.card.as_ref().is_some_and(|c| c.can_reconcile) {
+                    line = line.child(self.live_actions(t, cx))
+                }
+                return line;
+            }
+            if q.next {
+                return line;
             }
             let can_open = t.reopen.is_some() || q.inspecting || t.accepted();
-            let mut label = "继续";
             if let Some(open) = t.conversation()
                 && can_open
             {
-                line = line.child(self.act_button(t, "continue", "继续", open, true, cx));
-                if !detail || q.inspecting || t.working_directory.is_none() {
+                if !detail {
+                    return line.child(self.act_button(t, "continue", "打开会话", open, true, cx));
+                }
+                if q.inspecting || t.working_directory.is_none() {
                     return line;
                 }
-                label = "另开会话";
             }
-            let cwd = t
-                .working_directory
-                .clone()
-                .or_else(|| t.sessions.last().map(|s| s.cwd.clone()))
-                .unwrap_or_else(|| "默认工作目录".into());
-            return line.child(
-                button(
-                    SharedString::from(format!("new-{}", item.id)),
-                    label,
-                    if can_open { None } else { Some(TEAL) },
-                    enabled,
-                )
-                .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
-                    cx.stop_propagation();
-                    if enabled && e.click_count() == 1 {
-                        if b.draft_for.as_ref() != Some(&item.id) {
-                            b.next_text
-                                .update(cx, |v, cx| v.replace_all(String::new(), cx));
-                            b.draft_for = Some(item.id.clone());
-                        }
-                        b.queue_dialog = Some(Prompt::Continue(item.clone(), cwd.clone()));
-                        b.next_text.read(cx).focus(w);
-                        cx.notify()
-                    }
-                })),
-            );
+            return if detail {
+                line
+            } else {
+                line.child(self.new_conversation(t, cx))
+            };
         }
         if t.lane() == 3 {
             if detail {
@@ -253,7 +274,24 @@ impl Board {
             )
         }
         line = line.child(div().flex_1());
-        if t.lane() != 3 || t.deferred() || t.paused == Some(true) {
+        if detail {
+            if t.card.as_ref().is_some_and(|c| c.can_reconcile) {
+                line = line.child(self.task_button(t, "check", "检查占用", true, cx))
+            } else if t.paused == Some(true) && !t.needs_config(self.dispatch()) && self.dispatch()
+            {
+                line = line.child(self.act_button(
+                    t,
+                    "resume",
+                    "加入排队",
+                    Action::Resume {
+                        ticket: t.id.clone(),
+                        revision: t.revision,
+                    },
+                    true,
+                    cx,
+                ))
+            }
+        } else if t.lane() != 3 || t.deferred() || t.paused == Some(true) {
             line = line.child(self.live_actions(t, cx))
         }
         line.child(action("finish", "完成", t.pending_review()))
@@ -329,6 +367,11 @@ impl Board {
                     .find(|t| Some(t.id.as_str()) == action.ticket())
                     .map(|t| t.title.clone())
                     .unwrap_or_default();
+                let title = if let Action::Reopen { session, .. } = action {
+                    format!("会话 {} · {title}", short_id(session))
+                } else {
+                    title
+                };
                 box_ = box_
                     .child(heading("会话数量已达上限"))
                     .child(text(title, 14., INK).truncate())

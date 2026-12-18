@@ -1,6 +1,7 @@
 //! Owner-opened conversations keep the existing ticket and delivery unchanged
 //! until the extension confirms an interactive message on the bound branch.
 use super::*;
+use crate::diagnostics::open::{Issue, Outcome};
 use handoff::SessionAction;
 use serde_json::{Value, json};
 
@@ -102,27 +103,45 @@ pub struct Original {
     pub digest: Option<String>,
     delivery: Option<i64>,
     ending: Option<i64>,
+    // A closed, unanswered Router session may have no assistant message or session_exit.
+    // Use its verified marker to open the journal, never to reopen the old question.
+    closed_marker: Option<String>,
 }
 impl Original {
-    pub fn verify(&self) -> Result<String> {
-        let marker = self.park.clone().unwrap_or_else(|| "@delivery".into());
-        let (_, digest) = handoff::proof((marker, self.file.clone())).ok_or(Failure::Conflict)?;
+    pub fn verify(&self) -> Outcome<String> {
+        let marker = self
+            .park
+            .clone()
+            .or(self.closed_marker.clone())
+            .unwrap_or_else(|| "@delivery".into());
+        let (_, digest) = handoff::checked_proof((marker, self.file.clone()))?;
         if self.digest.as_ref().is_some_and(|s| s != &digest) {
-            return Err(Failure::Conflict);
+            return Err(Issue::journal(
+                "journal_changed",
+                "会话文件与上次保存时不一致",
+                "请检查是否在其他窗口继续过这段对话。原文件和任务记录均保留。",
+            )
+            .fact("sha256Match=false".into()));
         }
         Ok(digest)
     }
 }
 
-fn original(db: &Connection, l: &Launch, a: &SessionAction) -> Result<Original> {
-    if !l.hosted_worker(Scope::Agent, None)
-        || candidate(db, &a.ticket_id, Some(l))?.as_deref() != Some(a.session_id.as_str())
-    {
-        return Err(Failure::Conflict);
+fn original(db: &Connection, l: &Launch, a: &SessionAction) -> Outcome<Original> {
+    if !l.hosted_worker(Scope::Agent, None) {
+        return Err(Issue::config());
+    }
+    if candidate(db, &a.ticket_id, Some(l))?.as_deref() != Some(a.session_id.as_str()) {
+        return Err(explain_target(db, l, a)?);
     }
     db.query_row("SELECT s.file,s.run,p.id,coalesce(p.digest,w.journal_digest),
         CASE WHEN t.state='delivered' AND finished_at IS NULL THEN (SELECT max(id) FROM deliveries WHERE ticket=t.id) END,
-        CASE WHEN finished_at IS NOT NULL THEN (SELECT max(seq) FROM ticket_endings WHERE ticket=t.id) END
+        CASE WHEN finished_at IS NOT NULL THEN (SELECT max(seq) FROM ticket_endings WHERE ticket=t.id) END,
+        CASE WHEN finished_at IS NOT NULL AND t.state='stopped' AND length(w.journal_digest)=64 THEN
+          (SELECT old.id FROM session_parks old JOIN questions q ON q.id=old.question
+           WHERE old.ticket_id=t.id AND old.session_id=s.id AND old.file=s.file AND old.status='cancelled'
+           AND old.digest IS NOT NULL AND old.saved_at IS NOT NULL AND q.outcome='closed'
+           ORDER BY old.rowid DESC LIMIT 1) END
         FROM sessions s JOIN tickets t ON t.id=s.ticket_id JOIN worker_info w ON w.run=s.run
         LEFT JOIN session_parks p ON p.run=s.run AND p.status='saved'
         WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND t.revision=?4
@@ -134,7 +153,102 @@ fn original(db: &Connection, l: &Launch, a: &SessionAction) -> Result<Original> 
             (p.id IS NULL OR q.id<>p.question OR q.session_id<>s.id OR q.version<>p.version OR q.node IS NOT p.node))
         AND (p.id IS NULL OR EXISTS(SELECT 1 FROM questions WHERE id=p.question AND pending))",
         params![a.ticket_id,a.session_id,a.instance_id,a.revision],
-        |r|Ok(Original{file:r.get(0)?,prior:r.get(1)?,park:r.get(2)?,digest:r.get(3)?,delivery:r.get(4)?,ending:r.get(5)?})).optional()?.ok_or(Failure::Conflict)
+        |r|Ok(Original{file:r.get(0)?,prior:r.get(1)?,park:r.get(2)?,digest:r.get(3)?,delivery:r.get(4)?,ending:r.get(5)?,closed_marker:r.get(6)?})).optional()?.map_or_else(||Err(explain_target(db,l,a).unwrap_or_else(Issue::from)),Ok)
+}
+
+fn explain_target(db: &Connection, l: &Launch, a: &SessionAction) -> Outcome<Issue> {
+    // Called under the same lock/transaction as the refused selection. This is
+    // explanatory only. Authorization still comes exclusively from original().
+    let row=db.query_row("SELECT t.revision,s.instance=?3,
+        b.config_key IS ?4 AND w.config_key IS ?4,t.paused,t.visibility='board',
+        EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done'),
+        EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs rr ON c.run_token=rr.token WHERE rr.ticket_id=t.id),
+        EXISTS(SELECT 1 FROM next_requests WHERE ticket=t.id), t.state,
+        EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending),s.file IS NOT NULL,
+        EXISTS(SELECT 1 FROM deliveries WHERE ticket=t.id AND needs_check)
+        FROM tickets t JOIN sessions s ON s.ticket_id=t.id LEFT JOIN board_targets b ON b.ticket_id=t.id
+        LEFT JOIN worker_info w ON w.run=s.run WHERE t.id=?1 AND s.id=?2",
+        params![a.ticket_id,a.session_id,a.instance_id,l.config_key],|r|Ok((
+           r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,
+           r.get::<_,bool>(5)?,r.get::<_,bool>(6)?,r.get::<_,bool>(7)?,r.get::<_,String>(8)?,r.get::<_,bool>(9)?,r.get::<_,bool>(10)?,r.get::<_,bool>(11)?
+        ))).optional()?;
+    let Some((
+        revision,
+        same,
+        config,
+        paused,
+        visible,
+        active,
+        held,
+        queued,
+        state,
+        pending,
+        file,
+        check,
+    )) = row
+    else {
+        return Ok(Issue::stale());
+    };
+    Ok(if revision != a.revision || !same || !visible {
+        Issue::stale().fact(format!(
+            "expectedRevision={} currentRevision={} sameInstance={}",
+            a.revision, revision, same
+        ))
+    } else if !config {
+        Issue::config()
+    } else if paused {
+        Issue::new(
+            "paused",
+            "检查工单",
+            "任务尚未恢复执行",
+            "请先在原卡加入排队。",
+        )
+    } else if active {
+        Issue::new(
+            "run_pending",
+            "检查占用",
+            "上一次执行还未确认退出",
+            "请在「查看占用」核对这张卡，稍后再打开。",
+        )
+    } else if held || check {
+        Issue::new(
+            "check_required",
+            "检查占用",
+            "上一次操作仍需核对",
+            "请在原卡检查占用和已有文件改动。",
+        )
+    } else if !file {
+        Issue::journal(
+            "no_journal",
+            "原会话没有可用的日志记录",
+            "如需继续，请在原卡另开会话。",
+        )
+    } else if queued || routing::queued(db, &a.ticket_id)? > 0 {
+        Issue::new(
+            "queued",
+            "检查工单",
+            "此工单还有待启动的新要求",
+            "请在分派记录中核对这次排队。",
+        )
+    } else if pending {
+        Issue::new(
+            "question_changed",
+            "检查待答",
+            "待答问题与原保存点不匹配",
+            "请刷新后核对原问题和对应会话。",
+        )
+    } else {
+        Issue::new(
+            "ineligible",
+            "检查会话",
+            "当前无法确认这段会话可以安全恢复",
+            "请核对它是否仍是这张卡本轮的主会话。",
+        )
+        .fact(format!(
+            "eligibleState={}",
+            matches!(state.as_str(), "stopped" | "delivered" | "parked")
+        ))
+    })
 }
 
 pub fn effects(
@@ -172,7 +286,7 @@ impl Store {
            params![a.ticket_id,a.session_id,a.instance_id,a.revision],|r|Ok(json!({"operation":"focus","ticketId":a.ticket_id,"sessionId":a.session_id,"instanceId":a.instance_id,
               "activation":r.get::<_,String>(0)?,"cwd":r.get::<_,String>(1)?,"sessionFile":r.get::<_,Option<String>>(2)?}))).optional()?.ok_or(Failure::Conflict)?))
     }
-    pub fn original(&self, l: &Launch, a: &SessionAction) -> Result<Original> {
+    pub fn original(&self, l: &Launch, a: &SessionAction) -> Outcome<Original> {
         original(&self.db, l, a)
     }
     pub fn reserve_view(
@@ -181,41 +295,70 @@ impl Store {
         a: &SessionAction,
         proof: &Original,
         digest: &str,
-    ) -> Result<Run> {
+    ) -> Outcome<Run> {
         if self.draining {
-            return Err(Failure::Conflict);
+            return Err(Issue::new(
+                "draining",
+                "准备打开",
+                "工作台正在退出",
+                "请稍后重新打开工作台。",
+            ));
         }
         let tx = self.db.transaction()?;
         let ticket = &a.ticket_id;
         // The owner-only caller checked capacity while holding this same Store lock.
-        if original(&tx, l, a)? != *proof || child_work::has_unsettled_children(&tx, ticket)? {
-            return Err(Failure::Conflict);
+        if original(&tx, l, a)? != *proof {
+            return Err(Issue::stale());
+        }
+        if child_work::has_unsettled_children(&tx, ticket)? {
+            return Err(Issue::new(
+                "children_pending",
+                "检查占用",
+                "还有子任务未结束",
+                "请在原卡查看子任务的进展。",
+            ));
         }
         let (pid, pin, decision_revision): (Option<String>, Option<String>, u64) = tx.query_row(
             "SELECT profile_id,profile_pin,decision_revision FROM tickets WHERE id=?1",
             [ticket],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let project = l.pinned_profile(pid.as_deref(), pin.as_deref())?.cloned();
-        let mut target = board::target(&tx, ticket, l)?.ok_or(Failure::Conflict)?;
-        if l.board_profile(&target.cwd)?.as_ref().map(|p| &p.id) != pid.as_ref() {
-            return Err(Failure::Conflict);
+        let project = l
+            .pinned_profile(pid.as_deref(), pin.as_deref())
+            .map_err(|f| Issue::config().cause(f))?
+            .cloned();
+        let mut target = board::target(&tx, ticket, l)
+            .map_err(|f| Issue::folder().cause(f))?
+            .ok_or_else(Issue::config)?;
+        if l.board_profile(&target.cwd)
+            .map_err(|f| Issue::folder().cause(f))?
+            .as_ref()
+            .map(|p| &p.id)
+            != pid.as_ref()
+        {
+            return Err(Issue::config());
         }
-        let effects = effects(l, &target, project.as_ref())?;
+        let effects =
+            effects(l, &target, project.as_ref()).map_err(|f| Issue::folder().cause(f))?;
         let transferable = if proof.park.is_some() {
             vec![proof.prior.clone()]
         } else {
             vec![]
         };
-        if resources::blocked_except(&tx, &effects, &transferable)? {
-            return Err(Failure::Conflict);
+        if let Some(issue) = resources::open_conflict(&tx, &effects, &transferable)? {
+            return Err(issue);
         }
         let token = id();
         let job = id();
         tx.execute("INSERT INTO runs(token,ticket_id,role,state,console_job) VALUES(?1,?2,'worker','active',?3)",params![token,ticket,job])?;
         resources::transfer_yielded(&tx, &transferable, &token, &effects)?;
         if !resources::try_claim(&tx, &token, &effects)? {
-            return Err(Failure::Conflict);
+            return Err(Issue::new(
+                "claim_changed",
+                "预约工作目录",
+                "目录占用刚刚变化",
+                "请刷新后检查占用。",
+            ));
         }
         l.remember_worker(&tx, &token, Scope::Agent, project.as_ref())?;
         let claim = id();
@@ -232,7 +375,11 @@ impl Store {
         target.claim = Some(claim);
         target.resume_id = Some(a.session_id.clone());
         target.stamp = Some(format!("sha256:{digest}"));
-        target.checkpoint = proof.park.as_ref().map(|p| (p.clone(), proof.file.clone()));
+        target.checkpoint = proof
+            .park
+            .as_ref()
+            .or(proof.closed_marker.as_ref())
+            .map(|p| (p.clone(), proof.file.clone()));
         target.view_file = Some(proof.file.clone());
         let run = Run {
             board: Some(target),

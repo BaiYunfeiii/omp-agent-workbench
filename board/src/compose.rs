@@ -360,8 +360,8 @@ impl Board {
                         draft.idle.update(cx, |v, cx| {
                             v.replace_all(options.idle_minutes.to_string(), cx)
                         });
-                        if !settings {
-                            draft.manual = retry.as_ref().is_some_and(|r| r.manual);
+                        if !settings && let Some(request) = &retry {
+                            draft.manual = request.manual;
                         }
                         draft.folder_picked = false;
                         if !settings {
@@ -834,6 +834,9 @@ impl Board {
                         draft.retry = Some(request);
                     }
                     Ok(gateway::SubmitResult::Accepted(receipt)) => {
+                        if draft.target.is_none() {
+                            draft.manual = false
+                        }
                         draft.panel = None;
                         draft.session = None;
                         draft.retry = None;
@@ -1004,7 +1007,7 @@ impl Board {
                             if pref.dispatch {
                                 "现在已开启自动执行。重新配置前，请先等任务结束。"
                             } else {
-                                "任务可以先保存。配置完成后，在任务里点「开始任务」。"
+                                "任务可以先保存。配置完成后，在原卡点「加入排队」。"
                             },
                             14.,
                             INK,

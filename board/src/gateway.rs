@@ -342,6 +342,58 @@ impl Ticket {
             )
     }
 
+    /// Resolve only this row. A sibling's terminal, question or saved journal
+    /// must never be substituted for a session picked by the owner.
+    pub fn open_for(&self, s: &Session) -> Option<Action> {
+        if !self.on_board()
+            || self.queue.as_ref().is_some_and(|q| q.next)
+            || (self.ended()
+                && self
+                    .card
+                    .as_ref()
+                    .is_some_and(|c| c.unknown > 0 || c.can_reconcile))
+        {
+            return None;
+        }
+        let action = if self.reopen.as_deref() == Some(&s.id) && (!s.active || !s.managed) {
+            Action::Reopen {
+                ticket: self.id.clone(),
+                session: s.id.clone(),
+                instance: s.instance.clone(),
+                revision: self.revision,
+                confirmed_digest: None,
+                capacity: String::new(),
+            }
+        } else if s.active && self.can_stop() && self.saved.is_none() && s.questions.len() == 1 {
+            let q = &s.questions[0];
+            Action::Open {
+                ticket: self.id.clone(),
+                session: s.id.clone(),
+                question: q.id.clone(),
+                version: q.version,
+            }
+        } else if s.active
+            && s.terminal.is_some()
+            && (!self.ended()
+                || self.accepted()
+                || self.queue.as_ref().is_some_and(|q| q.inspecting))
+            && self.saved.as_ref().is_none_or(|p| {
+                p.session_id != s.id || matches!(p.status.as_str(), "saved" | "delivering")
+            })
+        {
+            Action::Terminal {
+                ticket: self.id.clone(),
+                session: s.id.clone(),
+                instance: s.instance.clone(),
+                revision: self.revision,
+                save: false,
+            }
+        } else {
+            return None;
+        };
+        action.available_for(self).then_some(action)
+    }
+
     pub fn conversation(&self) -> Option<Action> {
         if !self.on_board()
             || (self.state == "stopped" && self.reopen.is_none() && self.queue.is_none())
@@ -349,18 +401,7 @@ impl Ticket {
             return None;
         }
         if let Some(ref id) = self.reopen {
-            let s = self
-                .sessions
-                .iter()
-                .find(|s| &s.id == id && (!s.active || !s.managed))?;
-            return Some(Action::Reopen {
-                ticket: self.id.clone(),
-                session: s.id.clone(),
-                instance: s.instance.clone(),
-                revision: self.revision,
-                confirmed_digest: None,
-                capacity: String::new(),
-            });
+            return self.open_for(self.sessions.iter().find(|s| &s.id == id)?);
         }
         let mut attached = self.sessions.iter().filter(|s| {
             s.terminal.is_some()
@@ -373,13 +414,7 @@ impl Ticket {
         if attached.next().is_some() {
             return None;
         }
-        Some(Action::Terminal {
-            ticket: self.id.clone(),
-            session: session.id.clone(),
-            instance: session.instance.clone(),
-            revision: self.revision,
-            save: false,
-        })
+        self.open_for(session)
     }
     pub fn questions(&self) -> impl Iterator<Item = &Question> {
         self.sessions.iter().flat_map(|session| &session.questions)
@@ -600,6 +635,13 @@ impl Ticket {
     pub fn headline(&self, dispatch: bool) -> &str {
         if let Some(pos) = &self.queue {
             if pos.next {
+                if self
+                    .card
+                    .as_ref()
+                    .is_some_and(|c| c.can_reconcile || c.unknown > 0)
+                {
+                    return "新要求待处理 · 请检查占用";
+                }
                 return "新要求已排队";
             }
             if self.ended() {
@@ -611,7 +653,7 @@ impl Ticket {
                     return "已结束 · 请检查占用";
                 }
                 if pos.inspecting {
-                    return "正在查看历史";
+                    return "已完成";
                 }
                 if self.card.as_ref().is_some_and(|c| c.running > 0) {
                     return "已结束 · 收尾中";
@@ -619,13 +661,22 @@ impl Ticket {
                 return "已完成";
             }
             if self.deferred() {
-                return if self.saved.as_ref().is_some_and(|s| s.status == "saved") {
-                    "待我处理 · 已休眠"
-                } else {
-                    "待我处理 · 不自动执行"
-                };
+                if self
+                    .card
+                    .as_ref()
+                    .is_some_and(|c| c.can_reconcile || c.unknown > 0)
+                {
+                    return "待我处理 · 请检查占用";
+                }
+                if self.has_failure() {
+                    return "待我处理 · 查看错误";
+                }
+                return "待我处理 · 不自动执行";
             }
             if self.lane() == 3 {
+                if self.needs_config(dispatch) {
+                    return "请配置 OMP";
+                }
                 if self.paused == Some(true) {
                     return "暂不执行";
                 }
@@ -648,7 +699,7 @@ impl Ticket {
                 return "自动排队";
             }
             if self.saved.as_ref().is_some_and(|s| s.status == "saved") {
-                return "已休眠 · 等你回复";
+                return "等你回复";
             }
         }
         if self.queued_sessions > 0
@@ -1147,6 +1198,7 @@ impl Problem {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OpenResult {
+    diagnostic: Option<Box<crate::diagnostics::Report>>,
     status: OpenStatus,
     session_id: String,
     reason: Option<String>,
@@ -1161,6 +1213,7 @@ enum OpenStatus {
 
 #[derive(Debug)]
 pub enum ActionResult {
+    OpenError(Box<crate::diagnostics::Report>),
     Capacity(String, u64, u64),
     Unconfirmed,
     Terminal(bool),
@@ -1336,20 +1389,45 @@ impl Client {
         Ok(current)
     }
 
-    fn post_board<T: serde::de::DeserializeOwned>(
+    fn board_response(
         &self,
         path: &str,
         data: impl Serialize,
-    ) -> Result<T, Problem> {
-        let mut r = self
-            .agent
+    ) -> Result<ureq::http::Response<ureq::Body>, Problem> {
+        self.agent
             .post(format!("{}/v2/board/{path}", self.origin))
             .header("Authorization", &self.authorization)
             .config()
             .timeout_global(Some(Duration::from_secs(18)))
             .build()
             .send_json(data)
-            .map_err(|_| Problem::Offline)?;
+            .map_err(|_| Problem::Offline)
+    }
+    fn action_reply(&self, path: &str, data: impl Serialize) -> Result<serde_json::Value, Problem> {
+        let mut response = self.board_response(path, data)?;
+        let status = response.status().as_u16();
+        let json = response.body_mut().read_json::<serde_json::Value>();
+        if let Err(problem) = Problem::from_http(status) {
+            if !matches!(status, 401 | 403)
+                && let Ok(ref body) = json
+                && body["diagnostic"]["open"]["httpStatus"] == status
+            {
+                return Ok(body.clone());
+            }
+            return Err(if status >= 500 {
+                Problem::Offline
+            } else {
+                problem
+            });
+        }
+        json.map_err(|_| Problem::Protocol)
+    }
+    fn post_board<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        data: impl Serialize,
+    ) -> Result<T, Problem> {
+        let mut r = self.board_response(path, data)?;
         if r.status().as_u16() >= 500 {
             return Err(Problem::Offline);
         }
@@ -1493,7 +1571,10 @@ impl Client {
                 if *operation == "discuss" && body["capacity"].is_null() {
                     body["capacity"] = serde_json::json!("");
                 }
-                let reply: serde_json::Value = self.post_board("review", body)?;
+                let reply: serde_json::Value = self.action_reply("review", body)?;
+                if let Some(r) = open_error(&reply) {
+                    return Ok(r);
+                }
                 if let Some(request) = capacity(&reply) {
                     return Ok(request);
                 }
@@ -1513,7 +1594,10 @@ impl Client {
                 instance,
                 revision,
             } => {
-                let reply:serde_json::Value=self.post_board("reopen",serde_json::json!({"ticketId":ticket,"sessionId":session,"instanceId":instance,"revision":revision,"confirmedDigest":confirmed_digest,"capacity":nonce}))?;
+                let reply:serde_json::Value=self.action_reply("reopen",serde_json::json!({"ticketId":ticket,"sessionId":session,"instanceId":instance,"revision":revision,"confirmedDigest":confirmed_digest,"capacity":nonce}))?;
+                if let Some(r) = open_error(&reply) {
+                    return Ok(r);
+                }
                 if let Some(request) = capacity(&reply) {
                     return Ok(request);
                 }
@@ -1541,9 +1625,12 @@ impl Client {
                 revision,
                 save,
             } => {
-                let result:serde_json::Value=self.post_board(if *save{"save-session"}else{"terminal"},serde_json::json!({
+                let result:serde_json::Value=self.action_reply(if *save{"save-session"}else{"terminal"},serde_json::json!({
                     "ticketId":ticket,"sessionId":session,"instanceId":instance,"revision":revision
                 }))?;
+                if let Some(r) = open_error(&result) {
+                    return Ok(r);
+                }
                 if *save && result["saving"] == true {
                     Ok(ActionResult::Saving)
                 } else if let Some(opened) = result["opened"].as_bool() {
@@ -1568,13 +1655,26 @@ impl Client {
                         version: *version,
                     })
                     .map_err(|_| Problem::Offline)?;
-                Problem::from_http(response.status().as_u16())?;
+                let status = response.status().as_u16();
+                if let Err(problem) = Problem::from_http(status) {
+                    if !matches!(status, 401 | 403)
+                        && let Ok(body) = response.body_mut().read_json::<serde_json::Value>()
+                        && body["diagnostic"]["open"]["httpStatus"] == status
+                        && let Some(r) = open_error(&body)
+                    {
+                        return Ok(r);
+                    }
+                    return Err(problem);
+                }
                 let result = response
                     .body_mut()
                     .read_json::<OpenResult>()
                     .map_err(|_| Problem::Protocol)?;
                 if result.session_id != *session {
                     return Err(Problem::Protocol);
+                }
+                if let Some(report) = result.diagnostic {
+                    return Ok(ActionResult::OpenError(report));
                 }
                 match result.status {
                     OpenStatus::Attached => Ok(ActionResult::Attached),
@@ -1776,6 +1876,23 @@ mod tests {
         assert_eq!(stopped.lane(), 2);
         assert_eq!(stopped.questions().count(), 2);
         assert!(!open("s1", "q1", 1).available_for(&stopped));
+        let mut exact = ticket.clone();
+        exact.sessions[0].questions.truncate(1);
+        assert!(
+            matches!(exact.open_for(&exact.sessions[0]),Some(Action::Open{ref session,ref question,..}) if session=="s1" && question=="q1")
+        );
+        assert!(exact.open_for(&exact.sessions[1]).is_none());
+        exact.reopen = Some("s2".into());
+        exact.sessions[1].active = false;
+        exact.sessions[1].instance = "target-instance".into();
+        assert!(
+            matches!(exact.open_for(&exact.sessions[1]),Some(Action::Reopen{ref session,ref instance,..}) if session=="s2" && instance=="target-instance")
+        );
+        assert!(matches!(
+            exact.open_for(&exact.sessions[0]),
+            Some(Action::Open { .. })
+        ));
+        assert!(ticket.open_for(&ticket.sessions[0]).is_none());
         let mut disconnected = ticket.clone();
         disconnected.sessions[0].active = false;
         assert_eq!(disconnected.questions().count(), 2);
@@ -2080,6 +2197,13 @@ mod tests {
         ticket.waiting = Some("等待本工单依赖的测试环境".into());
         assert_eq!(ticket.waiting_reason(), Some("等待本工单依赖的测试环境"));
     }
+}
+
+fn open_error(reply: &serde_json::Value) -> Option<ActionResult> {
+    let mut report: Box<crate::diagnostics::Report> =
+        serde_json::from_value(reply.get("diagnostic")?.clone()).ok()?;
+    report.local_file = reply["localFile"].as_str().map(str::to_owned);
+    Some(ActionResult::OpenError(report))
 }
 
 fn capacity(reply: &serde_json::Value) -> Option<ActionResult> {

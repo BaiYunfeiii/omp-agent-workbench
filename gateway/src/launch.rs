@@ -688,8 +688,15 @@ pub async fn schedule(app: Arc<App>, launch: Launch, url: String) {
 }
 
 #[cfg(windows)]
-pub fn launch_view(app: Arc<App>, l: &Launch, db: &crate::store::Store, run: Run, url: &str) {
+pub fn launch_view(
+    app: Arc<App>,
+    l: &Launch,
+    db: &crate::store::Store,
+    run: Run,
+    url: &str,
+) -> String {
     let mut trace = Attempt::begin(&run, true);
+    let attempt = trace.attempt_id().to_owned();
     let child = l
         .check_cwd(run.project.as_ref())
         .and_then(|()| spawn_worker(l, &run, url, &mut trace));
@@ -704,6 +711,7 @@ pub fn launch_view(app: Arc<App>, l: &Launch, db: &crate::store::Store, run: Run
         child,
         trace,
     ));
+    attempt
 }
 
 async fn execute(

@@ -551,10 +551,25 @@ await withTerminals(import.meta.path, root => {
             assert.equal(parked.saved.sessionId,original.id);
             assert.equal(parked.sessions[0].questions[0].id,original.questions[0].id);
             assert.equal((await post("reply",{ticketId:first,checkpoint:parked.saved.id,eventId:"stale-answer",revision:parked.revision,answer:"skip"})).status,409);
-            const wake=await post("reopen",{...req,revision:parked.revision});
-            assert.equal(wake.status,200,JSON.stringify({wake,t:await read()}));
+            if(process.argv.includes("--finish-before-answer")){
+              const finish=await post("queue",{ticketId:first,action:"finish",revision:parked.revision});
+              assert.equal(finish.status,200);
+              const done=await read();
+              assert.ok(done.queue.finished);
+              assert.equal(done.sessions[0].questions.length,0);
+              const viewed=await reopen(done);
+              assert.ok(viewed.queue.finished);
+              assert.equal(viewed.sessions[0].questions.length,0);
+              const again=await post("terminal",{...req,instanceId:viewed.sessions[0].instance,revision:viewed.revision});
+              assert.equal(again.status,200,JSON.stringify(again));
+              assert.equal((await snapshot()).executionLimit.occupied,1);
+              console.log("PASS ended unanswered first question opens without restoring the old question or duplicating a process");
+            }else{
+              const wake=await post("reopen",{...req,revision:parked.revision});
+              assert.equal(wake.status,200,JSON.stringify({wake,t:await read()}));
+            }
             assert.equal((await read()).sessions[0].id,original.id);
-            console.log("PASS normal exit before answering preserves the exact question and session");
+            console.log("PASS normal exit before answering preserves the original session");
           }
           if(process.argv.includes("--park-open")) {
             if(routerQuestion && sleepTest){

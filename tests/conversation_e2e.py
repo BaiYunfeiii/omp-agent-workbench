@@ -85,7 +85,7 @@ class Conversation(Review):
         (self.directory / "shutdown").touch()
         self.wait_for("test worker exit", lambda: not self.ticket(tid)["card"]["running"])
 
-    def test_legacy_board_file_needs_owner_confirmation_and_matching_digest(self):
+    def legacy_card(self):
         import hashlib
         import json
 
@@ -126,7 +126,11 @@ class Conversation(Review):
         self.start_gateway(launch=True)
         card = self.ticket(tid)
         self.assertEqual(card["reopen"], ref["sessionId"])
-        args = dict(ref, revision=card["revision"])
+        return tid,dict(ref,revision=card["revision"]),journal,exit_row
+
+    def test_legacy_board_file_needs_owner_confirmation_and_matching_digest(self):
+        import hashlib
+        tid,args,journal,exit_row=self.legacy_card()
         self.assertEqual(self.post("reopen", args, self.source).status, 403)
         result = self.ok(self.post("reopen", args))
         self.assertEqual(result["confirmDigest"], hashlib.sha256(journal.read_bytes()).hexdigest())
@@ -143,6 +147,89 @@ class Conversation(Review):
             db.commit()
         self.assertEqual(self.post("reopen", args).status, 409)
         self.assertEqual(self.ticket(tid)["delivery"]["decision"], "accept")
+
+    def test_exact_open_diagnostic_and_redacted_history(self):
+        import json,hashlib
+        tid,args,journal,exit_row=self.legacy_card()
+        def history():
+            return self.ok(request(self.url, "/v2/tickets/"+tid+"/diagnostics", self.control))["attempts"]
+        def refused(code,**extra):
+            res=self.post("reopen",dict(args,**extra))
+            self.assertEqual(res.status,409,res.body)
+            report=res.body["diagnostic"]
+            if code in ("journal_missing","journal_changed"):
+                self.assertEqual(res.body["localFile"],str(journal))
+            self.assertNotIn("localFile",report)
+            self.assertEqual(report["open"]["code"],code)
+            self.assertEqual(report["open"]["httpStatus"],409)
+            self.assertEqual(report["component"],"session_open")
+            self.assertNotIn(str(self.project),json.dumps(report,ensure_ascii=False))
+            self.assertNotIn("DO_NOT_LOG",str(report))
+            return report
+        self.assertEqual(self.post("reopen",args,self.source).status,403)
+        self.assertNotIn("diagnostic",self.post("reopen",dict(args,sessionId="wrong")).body)
+        self.assertEqual(history(),[])
+        first=refused("ticket_changed",revision=0)
+        self.assertIn("currentRevision=",first["open"]["fact"])
+        journal.write_text("DO_NOT_LOG",encoding="utf8")
+        broken=refused("journal_json")
+        journal.write_text('{"type":"message","text":"DO_NOT_LOG"}',encoding="utf8")
+        refused("exit_unverified")
+        journal.write_text('{"customType":"session_exit","data":{"kind":"normal","pendingToolCalls":[1]}}',encoding="utf8")
+        refused("pending_tools")
+        journal.write_bytes(exit_row.encode())
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("UPDATE worker_info SET journal_digest=? WHERE run='legacy'",["3"*64])
+            db.commit()
+        mismatch=refused("journal_changed")
+        self.assertNotIn("3"*64,str(mismatch))
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("UPDATE worker_info SET journal_digest=? WHERE run='legacy'",[hashlib.sha256(journal.read_bytes()).hexdigest()])
+            db.commit()
+        refused("directory_changed")
+        journal.rename(self.project/"moved.jsonl")
+        latest=refused("journal_missing")
+        self.assertEqual(latest["osError"],2)
+        self.assertEqual(history()[0],latest)
+        self.assertIn(first,history())
+        self.assertIn(broken,history())
+        self.assertEqual(len({item["diagnosticId"] for item in history()}),len(history()))
+        self.assertFalse(self.ticket(tid).get("currentError"))
+        self.assertEqual(self.ticket(tid)["revision"],args["revision"])
+        self.assertFalse(self.ticket(tid)["card"]["running"])
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("CREATE TRIGGER no_history BEFORE INSERT ON run_diagnostics BEGIN SELECT RAISE(ABORT, 'DO_NOT_LOG'); END;")
+            db.commit()
+        failed_write=refused("journal_missing")
+        self.assertNotEqual(failed_write["diagnosticId"],history()[0]["diagnosticId"])
+        path=self.directory/"logs"/"workbench.jsonl"
+        self.wait_for("exact fallback error",lambda:path.is_file() and failed_write["diagnosticId"] in path.read_text(encoding="utf8"))
+        content=path.read_text(encoding="utf8")
+        for secret in ("DO_NOT_LOG", self.control, args["sessionId"], "session.jsonl", "3"*64):
+            self.assertNotIn(secret,content)
+
+    def test_question_target_changes_during_open(self):
+        # Simulate replacement after target resolution, before the launcher's
+        # success reply. Only the test-owned temporary database is accessible.
+        config=self.launch_config()
+        config["activation"]=[sys.executable, "-c", """
+import sqlite3,sys,json
+json.load(sys.stdin)
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE sessions SET instance='replacement'")
+print(json.dumps({"status":"attached"}))
+""",str(self.db_path)]
+        self.launch_config=lambda:config
+        self.start_gateway(launch=True)
+        ref=self.bind(activation="synthetic")
+        self.ok(self.report(ref,"question",questionId="sample",nodeId="branch",kind="discussion",summary="sample"))
+        question=self.ticket(ref["ticketId"])["sessions"][0]["questions"][0]
+        changed=self.open_question(question,ref)
+        self.assertEqual(changed.status,409,changed.body)
+        report=changed.body["diagnostic"]
+        self.assertEqual(report["open"]["code"],"ticket_changed")
+        self.assertEqual(report["open"]["endpoint"],"question")
+        self.assertEqual(len(self.ticket(ref["ticketId"])["sessions"][0]["questions"]),1)
 
     def test_migrate_v18_without_reopening_completed_work(self):
         self.start_gateway(gateway=self.previous)

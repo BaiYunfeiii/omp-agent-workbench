@@ -17,6 +17,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 
+use crate::diagnostics::open::{Issue, Outcome};
 use crate::store::{board, conversation, handoff, review, visibility};
 use crate::{
     deployment_events::{DeploymentEvent, DeploymentReceipt},
@@ -32,7 +33,8 @@ use crate::{
 type Shared = Arc<App>;
 type Result<T> = std::result::Result<T, Failure>;
 type OpenKey = (String, String, i64);
-type OpenAttempt = Arc<OnceCell<std::result::Result<OpenReply, StatusCode>>>;
+type OpenAttempt =
+    Arc<OnceCell<std::result::Result<OpenReply, (StatusCode, Option<serde_json::Value>)>>>;
 
 pub struct App {
     store: Mutex<Store>,
@@ -382,114 +384,194 @@ struct Reopen {
     confirmed_digest: Option<String>,
     capacity: Option<String>,
 }
+type OpenReplyBody = Json<serde_json::Value>;
+fn open_reply(
+    app: &App,
+    ticket: &str,
+    session: Option<&str>,
+    endpoint: &'static str,
+    start: std::time::Instant,
+    result: Outcome<OpenReplyBody>,
+) -> Response {
+    match result {
+        Ok(body) => body.into_response(),
+        Err(issue) => {
+            let status = issue.failure.status();
+            if !matches!(issue.failure, Failure::Forbidden | Failure::Unauthorized)
+                && let Some(diagnostic) =
+                    app.db()
+                        .open_error(ticket, session, endpoint, &issue, status.as_u16(), start)
+            {
+                // Only this authorized live response can contain the local path.
+                // It never enters the stored, logged or copied report.
+                return (status,Json(json!({"error":status.canonical_reason(),"diagnostic":diagnostic,"localFile":issue.local_file}))).into_response();
+            }
+            issue.failure.into_response()
+        }
+    }
+}
+
 async fn reopen(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<Reopen>,
-) -> Result<Json<serde_json::Value>> {
+) -> Result<Response> {
     app.control(&headers)?;
     #[cfg(not(windows))]
     return Err(Failure::Conflict);
     #[cfg(windows)]
-    tokio::spawn(async move {
-        let req = handoff::SessionAction {
-            ticket_id: input.ticket_id,
-            session_id: input.session_id,
-            instance_id: input.instance_id,
-            revision: input.revision,
-        };
-        let manual = app.db().manual_focus(&req)?;
-        if let Some(endpoint) = manual {
-            let result = tokio::time::timeout(
-                Duration::from_secs(2),
-                crate::loopback::contact(endpoint.clone()),
-            )
+    {
+        let start = std::time::Instant::now();
+        let (ticket, session) = (input.ticket_id.clone(), input.session_id.clone());
+        let result = tokio::spawn(reopen_inner(app.clone(), input))
             .await
-            .map_err(|_| Failure::Conflict)?
-            .map_err(|_| Failure::Conflict)?;
-            if app.db().manual_focus(&req)?.as_ref() != Some(&endpoint) {
-                return Err(Failure::Conflict);
-            }
-            return Ok(Json(
-                json!({"manual":true,"opened":result["status"]=="attached"}),
-            ));
+            .unwrap_or_else(|_| Err(Issue::viewer()));
+        Ok(open_reply(
+            &app,
+            &ticket,
+            Some(&session),
+            "reopen",
+            start,
+            result,
+        ))
+    }
+}
+
+#[cfg(windows)]
+async fn reopen_inner(app: Shared, input: Reopen) -> Outcome<OpenReplyBody> {
+    let req = handoff::SessionAction {
+        ticket_id: input.ticket_id,
+        session_id: input.session_id,
+        instance_id: input.instance_id,
+        revision: input.revision,
+    };
+    let manual = app.db().manual_focus(&req)?;
+    if let Some(endpoint) = manual {
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            crate::loopback::contact(endpoint.clone()),
+        )
+        .await
+        .map_err(|_| Issue::timeout().fact("waitMs=2000".into()))?
+        .map_err(|_| Issue::viewer())?;
+        if app.db().manual_focus(&req)?.as_ref() != Some(&endpoint) {
+            return Err(Issue::stale());
         }
-        let l = app.launch.as_ref().ok_or(Failure::Conflict)?;
-        let source = app.db().original(l, &req)?;
-        let (source, digest) =
-            tokio::task::spawn_blocking(move || source.verify().map(|digest| (source, digest)))
-                .await
-                .map_err(|_| Failure::Conflict)??;
-        if source.digest.is_none() && input.confirmed_digest.as_ref() != Some(&digest) {
-            return Ok(Json(json!({"confirmDigest":digest,"file":source.file})));
-        }
-        let token = {
-            let mut db = app.db();
-            if let Some(prompt) = db.manual_capacity(
-                &req.ticket_id,
-                req.revision,
-                &format!("{}:{}:{}", req.session_id, req.instance_id, digest),
-                input.capacity.as_deref(),
-            )? {
-                return Ok(Json(prompt));
-            }
-            let run = db.reserve_view(l, &req, &source, &digest)?;
-            let token = run.token.clone();
-            crate::launch::launch_view(app.clone(), l, &db, run, &app.url);
-            token
-        };
-        let result = async {
-            for _ in 0..120 {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                if app.db().viewer_ready(&token)? {
-                    let host = crate::terminal::find(&token).ok_or(Failure::Conflict)?;
-                    let opened = tokio::task::spawn_blocking(move || host.show(&req.session_id))
-                        .await
-                        .map_err(|_| Failure::Conflict)??;
-                    return Ok(Json(json!({"opened":opened})));
-                }
-                if !app.db().opening(&token)? {
-                    break;
-                }
-            }
-            Err(Failure::Conflict)
-        }
-        .await;
-        app.db().viewed(&token, result.is_ok())?;
-        result
+        return Ok(Json(
+            json!({"manual":true,"opened":result["status"]=="attached"}),
+        ));
+    }
+    let l = app.launch.as_ref().ok_or_else(Issue::config)?;
+    let source = app.db().original(l, &req)?;
+    let (source, digest) = tokio::task::spawn_blocking(move || {
+        let digest = source.verify().map_err(|mut issue| {
+            issue.local_file = Some(source.file.clone());
+            issue
+        })?;
+        Ok::<_, Issue>((source, digest))
     })
     .await
-    .map_err(|_| Failure::Conflict)?
+    .map_err(|_| {
+        Issue::new(
+            "journal_task",
+            "读取会话文件",
+            "核对会话文件时意外中断",
+            "请重试并查看工作台日志。",
+        )
+    })??;
+    if source.digest.is_none() && input.confirmed_digest.as_ref() != Some(&digest) {
+        return Ok(Json(json!({"confirmDigest":digest,"file":source.file})));
+    }
+    let (token, attempt) = {
+        let mut db = app.db();
+        if let Some(prompt) = db.manual_capacity(
+            &req.ticket_id,
+            req.revision,
+            &format!("{}:{}:{}", req.session_id, req.instance_id, digest),
+            input.capacity.as_deref(),
+        )? {
+            return Ok(Json(prompt));
+        }
+        let run = db.reserve_view(l, &req, &source, &digest)?;
+        let token = run.token.clone();
+        let attempt = crate::launch::launch_view(app.clone(), l, &db, run, &app.url);
+        (token, attempt)
+    };
+    let result: Outcome<_> = async {
+        for _ in 0..120 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if app.db().viewer_ready(&token)? {
+                let host = crate::terminal::find(&token).ok_or_else(Issue::viewer)?;
+                let opened = tokio::task::spawn_blocking(move || host.show(&req.session_id))
+                    .await
+                    .map_err(|_| Issue::viewer())?
+                    .map_err(|f| Issue::viewer().cause(f))?;
+                return Ok(Json(json!({"opened":opened})));
+            }
+            if !app.db().opening(&token)? {
+                return Err(Issue::early_exit());
+            }
+        }
+        Err(Issue::timeout().fact("waitMs=12000".into()))
+    }
+    .await;
+    app.db().viewed(&token, result.is_ok())?;
+    result.map_err(|issue| issue.launch(&attempt))
 }
 
 async fn terminal(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(req): Json<handoff::SessionAction>,
-) -> Result<Json<serde_json::Value>> {
+) -> Result<Response> {
     app.control(&headers)?;
+    #[cfg(not(windows))]
+    return Err(Failure::Conflict);
     #[cfg(windows)]
     {
-        let _action = app.question_action.lock().await;
-        let endpoint = app.db().endpoint(&req)?;
-        let host = crate::terminal::find(&endpoint.run).ok_or(Failure::Conflict)?;
-        let mut target = endpoint.identity;
-        target["operation"] = json!("terminal");
-        target["activation"] = json!(endpoint.activation);
-        let reply = tokio::time::timeout(Duration::from_secs(2), crate::loopback::contact(target))
-            .await
-            .map_err(|_| Failure::Conflict)?
-            .map_err(|_| Failure::Conflict)?;
-        if reply["verified"] != true || app.db().endpoint(&req)?.run != endpoint.run {
-            return Err(Failure::Conflict);
-        }
-        let opened = tokio::task::spawn_blocking(move || host.show(&req.session_id))
-            .await
-            .map_err(|_| Failure::Conflict)??;
-        return Ok(Json(json!({"opened":opened})));
+        let start = std::time::Instant::now();
+        let (ticket, session) = (req.ticket_id.clone(), req.session_id.clone());
+        let result = terminal_inner(&app, req).await;
+        Ok(open_reply(
+            &app,
+            &ticket,
+            Some(&session),
+            "terminal",
+            start,
+            result,
+        ))
     }
-    #[cfg(not(windows))]
-    Err(Failure::Conflict)
+}
+#[cfg(windows)]
+async fn terminal_inner(app: &App, req: handoff::SessionAction) -> Outcome<OpenReplyBody> {
+    let _action = app.question_action.lock().await;
+    let endpoint = app
+        .db()
+        .endpoint(&req)
+        .map_err(|e| Issue::stale().cause(e))?;
+    let host = crate::terminal::find(&endpoint.run).ok_or_else(Issue::viewer)?;
+    let mut target = endpoint.identity;
+    target["operation"] = json!("terminal");
+    target["activation"] = json!(endpoint.activation);
+    let reply = tokio::time::timeout(Duration::from_secs(2), crate::loopback::contact(target))
+        .await
+        .map_err(|_| Issue::timeout().fact("waitMs=2000".into()))?
+        .map_err(|_| Issue::viewer())?;
+    if reply["verified"] != true
+        || app
+            .db()
+            .endpoint(&req)
+            .map_err(|e| Issue::stale().cause(e))?
+            .run
+            != endpoint.run
+    {
+        return Err(Issue::stale());
+    }
+    let opened = tokio::task::spawn_blocking(move || host.show(&req.session_id))
+        .await
+        .map_err(|_| Issue::viewer())?
+        .map_err(|e| Issue::viewer().cause(e))?;
+    return Ok(Json(json!({"opened":opened})));
 }
 
 async fn answer_delivered(
@@ -791,7 +873,7 @@ async fn review_action(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(req): Json<review::Request>,
-) -> Result<Json<serde_json::Value>> {
+) -> Result<Response> {
     app.control(&headers)?;
     if !key(&req.ticket_id)
         || !key(&req.event_id)
@@ -805,49 +887,18 @@ async fn review_action(
         #[cfg(not(windows))]
         return Err(Failure::Conflict);
         #[cfg(windows)]
-        return tokio::spawn(async move {
-            let launch = app.launch.as_ref().ok_or(Failure::Conflict)?;
-            let (token, hosted) = {
-                let mut db = app.db();
-                if let Some(prompt) = db.manual_capacity(
-                    &req.ticket_id,
-                    req.revision,
-                    "first",
-                    req.capacity.as_deref(),
-                )? {
-                    return Ok(Json(prompt));
-                }
-                let run = db.discuss(launch, &req.ticket_id, req.revision)?;
-                let token = run.token.clone();
-                let hosted = launch.hosted_worker(run.scope, run.project.as_ref());
-                crate::launch::launch_view(app.clone(), launch, &db, run, &app.url);
-                (token, hosted)
-            };
-            // Wait for the exact process and question marker. A failed display
-            // leaves a claimed session reachable through the usual Open action.
-            for _ in 0..120 {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                let session = app.db().discussion_session(&token)?;
-                if let Some(s) = session {
-                    if !hosted {
-                        return Ok(Json(json!({"opened":true})));
-                    }
-                    let host = crate::terminal::find(&token).ok_or(Failure::Conflict)?;
-                    let opened = tokio::task::spawn_blocking(move || host.show(&s))
-                        .await
-                        .map_err(|_| Failure::Conflict)??;
-                    return Ok(Json(json!({"opened":opened})));
-                }
-            }
-            app.db().expire_discussion(&token)?;
-            Err(Failure::Conflict)
-        })
-        .await
-        .map_err(|_| Failure::Conflict)?;
+        {
+            let start = std::time::Instant::now();
+            let ticket = req.ticket_id.clone();
+            let result = tokio::spawn(discuss_inner(app.clone(), req))
+                .await
+                .unwrap_or_else(|_| Err(Issue::viewer()));
+            return Ok(open_reply(&app, &ticket, None, "review", start, result));
+        }
     }
     if req.action == "recheck" {
         let confirmed = app.db().recheck(&req.ticket_id)?;
-        return Ok(Json(json!({"cleared":confirmed})));
+        return Ok(Json(json!({"cleared":confirmed})).into_response());
     }
     let wait = app.db().review(&req, app.launch.as_ref(), false)?;
     if wait {
@@ -857,12 +908,67 @@ async fn review_action(
             tokio::time::sleep(Duration::from_millis(150)).await;
             if app.db().settled_for_review(&req)? {
                 app.db().review(&req, app.launch.as_ref(), true)?;
-                return Ok(Json(json!({"ok":true})));
+                return Ok(Json(json!({"ok":true})).into_response());
             }
         }
         return Err(Failure::Conflict);
     }
-    Ok(Json(json!({"ok":true})))
+    Ok(Json(json!({"ok":true})).into_response())
+}
+
+#[cfg(windows)]
+async fn discuss_inner(app: Shared, req: review::Request) -> Outcome<OpenReplyBody> {
+    let launch = app.launch.as_ref().ok_or_else(Issue::config)?;
+    let (token, hosted, attempt) = {
+        let mut db = app.db();
+        if let Some(prompt) = db.manual_capacity(
+            &req.ticket_id,
+            req.revision,
+            "first",
+            req.capacity.as_deref(),
+        )? {
+            return Ok(Json(prompt));
+        }
+        let run = db
+            .discuss(launch, &req.ticket_id, req.revision)
+            .map_err(|e| {
+                Issue::new(
+                    "question_changed",
+                    "打开分派问题",
+                    "无法启动这次分派的会话",
+                    "请核对原问题是否仍需回答，工作目录是否可用。",
+                )
+                .cause(e)
+            })?;
+        let token = run.token.clone();
+        let hosted = launch.hosted_worker(run.scope, run.project.as_ref());
+        let attempt = crate::launch::launch_view(app.clone(), launch, &db, run, &app.url);
+        (token, hosted, attempt)
+    };
+    // Wait for the exact process and question marker. A failed display
+    // leaves a claimed session reachable through the usual Open action.
+    for _ in 0..120 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let session = app
+            .db()
+            .discussion_session(&token)
+            .map_err(|e| Issue::early_exit().launch(&attempt).cause(e))?;
+        if let Some(s) = session {
+            if !hosted {
+                return Ok(Json(json!({"opened":true})));
+            }
+            let host = crate::terminal::find(&token).ok_or_else(Issue::viewer)?;
+            let opened = tokio::task::spawn_blocking(move || host.show(&s))
+                .await
+                .map_err(|_| Issue::viewer())?
+                .map_err(|e| Issue::viewer().cause(e))?;
+            return Ok(Json(json!({"opened":opened})));
+        }
+    }
+    app.db().expire_discussion(&token)?;
+    Err(Issue::timeout()
+        .fact("waitMs=12000".into())
+        .launch(&attempt))
 }
 
 async fn diagnostics(
@@ -1188,6 +1294,8 @@ struct OpenReply {
     session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<serde_json::Value>,
 }
 
 async fn open(
@@ -1207,10 +1315,34 @@ async fn open(
     let result = attempt
         .get_or_init(|| async {
             let _action = app.question_action.lock().await;
-            let current = app.db().target(&id, &target).map_err(|err| err.status())?;
+            let current = app
+                .db()
+                .target(&id, &target)
+                .map_err(|err| (err.status(), None))?;
+            let started = std::time::Instant::now();
+            let diagnostic = |status: u16, issue: Issue| {
+                app.db().open_error(
+                    &current.ticket_id,
+                    Some(&current.session_id),
+                    "question",
+                    &issue,
+                    status,
+                    started,
+                )
+            };
+            let rejected = |issue: Issue| {
+                let status = issue.failure.status();
+                let report = if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                    None
+                } else {
+                    diagnostic(status.as_u16(), issue)
+                };
+                (status, report)
+            };
             let mut reply = OpenReply {
                 status: "unavailable",
                 session_id: current.session_id.clone(),
+                diagnostic: None,
                 reason: None,
             };
             let reason = if !current.active {
@@ -1223,12 +1355,14 @@ async fn open(
                         reply.status = "attached";
                     }
                     reply.reason = outcome.reason;
-                    let checked = app.db().target(&id, &target).map_err(|err| err.status())?;
+                    // Drop the database lock before recording a failed second check.
+                    let rechecked = app.db().target(&id, &target);
+                    let checked = rechecked.map_err(|err| rejected(Issue::stale().cause(err)))?;
                     if checked.instance_id != current.instance_id
                         || checked.run != current.run
                         || !checked.active
                     {
-                        return Err(StatusCode::CONFLICT);
+                        return Err(rejected(Issue::stale()));
                     }
                     #[cfg(windows)]
                     if reply.status == "attached"
@@ -1237,8 +1371,19 @@ async fn open(
                     {
                         tokio::task::spawn_blocking(move || host.show(&checked.session_id))
                             .await
-                            .map_err(|_| StatusCode::CONFLICT)?
-                            .map_err(|e| e.status())?;
+                            .map_err(|_| rejected(Issue::viewer()))?
+                            .map_err(|e| rejected(Issue::viewer().cause(e)))?;
+                    }
+                    if reply.status == "unavailable" {
+                        reply.diagnostic = diagnostic(
+                            200,
+                            Issue::new(
+                                "focus_unconfirmed",
+                                "定位问题",
+                                "未能定位到对应问题",
+                                "请核对原会话中的待答是否已变化。",
+                            ),
+                        );
                     }
                     return Ok(reply);
                 }
@@ -1247,6 +1392,15 @@ async fn open(
                 "尚未配置原生窗口唤起"
             };
             reply.reason = Some(reason.into());
+            reply.diagnostic = diagnostic(
+                200,
+                Issue::new(
+                    "question_unavailable",
+                    "打开问题",
+                    reason,
+                    "打开原会话确认问题是否仍在等待回复。",
+                ),
+            );
             Ok(reply)
         })
         .await;
@@ -1259,7 +1413,12 @@ async fn open(
     }
     match result {
         Ok(reply) => Json(reply.clone()).into_response(),
-        Err(status) => status_response(*status),
+        Err((status, Some(report))) => (
+            *status,
+            Json(json!({"error":status.canonical_reason(),"diagnostic":report})),
+        )
+            .into_response(),
+        Err((status, None)) => status_response(*status),
     }
 }
 

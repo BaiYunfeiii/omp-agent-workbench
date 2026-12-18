@@ -109,7 +109,9 @@ impl Store {
             JOIN runs r ON r.token=s.run AND r.ticket_id=s.ticket_id JOIN tickets t ON t.id=r.ticket_id
             WHERE s.ticket_id=?1 AND s.id=?2 AND s.instance=?3 AND t.revision=?4
             AND s.seen>=?5 AND s.activation IS NOT NULL AND r.state='active'
-            AND t.visibility='board' AND t.state<>'stopped'",
+            AND t.visibility='board' AND (t.state<>'stopped' OR EXISTS(
+                SELECT 1 FROM conversation_opens o WHERE o.run=s.run AND o.session_id=s.id AND o.attached
+                  AND o.ending=(SELECT max(seq) FROM ticket_endings WHERE ticket=t.id)))",
             params![req.ticket_id,req.session_id,req.instance_id,req.revision,now()-LEASE_SECONDS],
             |r|Ok(Endpoint{run:r.get(0)?,activation:r.get(1)?,identity:json!({
                 "ticketId":req.ticket_id,"sessionId":req.session_id,"instanceId":req.instance_id,
@@ -245,26 +247,59 @@ impl Store {
 
 /// Check the actual file left by OMP, not just the extension's acknowledgement.
 /// Stream the digest off the database thread and retain only the journal tail.
-pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
+pub fn proof(args: (String, String)) -> Option<(String, String)> {
+    checked_proof(args).ok()
+}
+
+pub fn checked_proof(
+    (marker, file): (String, String),
+) -> crate::diagnostics::open::Outcome<(String, String)> {
+    use crate::diagnostics::open::Issue;
+    let invalid = || {
+        Issue::journal(
+            "journal_invalid",
+            "原会话文件格式不正确",
+            "需要原来的 OMP JSONL 文件，请检查文件类型。",
+        )
+    };
+    let incomplete = || {
+        Issue::journal(
+            "exit_unverified",
+            "无法确认上次会话正常退出",
+            "请先检查原终端和未完成的操作。需要新对话时，可在原卡另开会话。",
+        )
+    };
     use std::io::{Read, Seek, SeekFrom};
     let path = Path::new(&file);
     if !path.is_absolute()
         || path
             .extension()
             .is_none_or(|s| !s.eq_ignore_ascii_case("jsonl"))
-        || !path.symlink_metadata().ok()?.file_type().is_file()
+        || !path
+            .symlink_metadata()
+            .map_err(Issue::io)?
+            .file_type()
+            .is_file()
     {
-        return None;
+        return Err(invalid());
     }
-    let mut journal = File::open(path).ok()?;
-    let meta = journal.metadata().ok()?;
-    if !meta.is_file() || meta.len() > 512 * 1024 * 1024 {
-        return None;
+    let mut journal = File::open(path).map_err(Issue::io)?;
+    let meta = journal.metadata().map_err(Issue::io)?;
+    if !meta.is_file() {
+        return Err(invalid());
+    }
+    if meta.len() > 512 * 1024 * 1024 {
+        return Err(Issue::journal(
+            "journal_too_large",
+            "原会话文件超过 512 MiB",
+            "请保留原文件，在原工单另开会话。",
+        )
+        .fact(format!("bytes={} limitBytes=536870912", meta.len())));
     }
     let mut hash = Sha256::new();
     let mut buf = [0; 65536];
     loop {
-        let n = journal.read(&mut buf).ok()?;
+        let n = journal.read(&mut buf).map_err(Issue::io)?;
         if n == 0 {
             break;
         }
@@ -272,16 +307,22 @@ pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
     }
     journal
         .seek(SeekFrom::Start(meta.len().saturating_sub(256 * 1024)))
-        .ok()?;
+        .map_err(Issue::io)?;
     let mut tail = Vec::new();
     journal
         .by_ref()
         .take(256 * 1024)
         .read_to_end(&mut tail)
-        .ok()?;
-    let after = journal.metadata().ok()?;
-    if meta.len() != after.len() || meta.modified().ok()? != after.modified().ok()? {
-        return None;
+        .map_err(Issue::io)?;
+    let after = journal.metadata().map_err(Issue::io)?;
+    if meta.len() != after.len()
+        || meta.modified().map_err(Issue::io)? != after.modified().map_err(Issue::io)?
+    {
+        return Err(Issue::journal(
+            "journal_writing",
+            "校验期间会话文件仍在变化",
+            "请等原会话保存完毕，再打开。",
+        ));
     }
     let mut exit = false;
     // OMP 19.2.1 intentionally omits session_exit before the first assistant
@@ -290,18 +331,32 @@ pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
     let mut fresh_question = false;
     let mut view_claim = false;
     for line in tail.rsplit(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-        let entry: Value = serde_json::from_slice(line).ok()?;
+        let entry: Value = serde_json::from_slice(line).map_err(|e| {
+            Issue::journal(
+                "journal_json",
+                "会话日志末尾无法解析",
+                "请检查日志是否写完或已截断。",
+            )
+            .fact(format!("column={} bytes={}", e.column(), meta.len()))
+        })?;
         match entry["customType"].as_str() {
             Some("session_exit") if !exit => {
-                if entry["data"]["kind"] != "normal"
-                    || entry["data"]["pendingToolCalls"]
-                        .as_array()
-                        .is_some_and(|v| !v.is_empty())
+                if entry["data"]["kind"] != "normal" {
+                    return Err(incomplete());
+                }
+                if let Some(pending) = entry["data"]["pendingToolCalls"]
+                    .as_array()
+                    .filter(|p| !p.is_empty())
                 {
-                    return None;
+                    return Err(Issue::journal(
+                        "pending_tools",
+                        "上次退出时仍有工具调用未结束",
+                        "请先检查原会话的工具执行结果。",
+                    )
+                    .fact(format!("pendingTools={}", pending.len())));
                 }
                 if marker == "@delivery" {
-                    return Some((marker, format!("{:x}", hash.finalize())));
+                    return Ok((marker, format!("{:x}", hash.finalize())));
                 }
                 exit = true;
             }
@@ -316,19 +371,27 @@ pub fn proof((marker, file): (String, String)) -> Option<(String, String)> {
                 fresh_question = true;
             }
             Some("omp-workbench-claim") if exit && marker == "@view" => {
-                return Some((marker, format!("{:x}", hash.finalize())));
+                return Ok((marker, format!("{:x}", hash.finalize())));
             }
             Some("omp-workbench-saved") if exit && entry["data"]["id"] == marker => {
-                return Some((marker, format!("{:x}", hash.finalize())));
+                return Ok((marker, format!("{:x}", hash.finalize())));
             }
-            _ if entry["type"] == "message" => return None,
+            _ if entry["type"] == "message" => return Err(incomplete()),
             _ => {}
         }
     }
     if fresh_question && !exit && meta.len() == tail.len() as u64 && marker != "@delivery" {
-        return Some((marker, format!("{:x}", hash.finalize())));
+        return Ok((marker, format!("{:x}", hash.finalize())));
     }
-    None
+    if exit {
+        Err(Issue::journal(
+            "checkpoint_missing",
+            "原会话里找不到对应的保存点",
+            "请核对是否切换过会话分支或还原过日志。",
+        ))
+    } else {
+        Err(incomplete())
+    }
 }
 
 pub fn settle_save(db: &Connection, run: &Run, proof: Option<&(String, String)>) -> Result<bool> {

@@ -1,5 +1,6 @@
 //! Only allowlisted facts cross the process boundary. Never persist a command,
 //! a Worker credential, raw child output, a serde error string or a terminal screen.
+pub mod open;
 use crate::{
     reminders::now_ms,
     store::{Failure, Role, Run},
@@ -248,7 +249,19 @@ pub struct Event {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OpenFacts {
+    endpoint: String,
+    http_status: u16,
+    code: String,
+    fact: Option<String>,
+    launch_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open: Option<OpenFacts>,
     diagnostic_id: String,
     time_ms: i64,
     component: String,
@@ -301,6 +314,7 @@ impl Attempt {
             launched: false,
             native,
             report: Report {
+                open: None,
                 diagnostic_id: uuid::Uuid::new_v4().simple().to_string(),
                 time_ms: now_ms(),
                 component: component.into(),
@@ -330,6 +344,9 @@ impl Attempt {
     }
     pub fn was_stopped(&self) -> bool {
         self.stopped
+    }
+    pub fn attempt_id(&self) -> &str {
+        &self.report.diagnostic_id
     }
     pub fn diagnostic_id(&self) -> Option<&str> {
         self.report.code.map(|_| self.report.diagnostic_id.as_str())

@@ -493,19 +493,6 @@ impl Board {
             }
             return bar.child(self.task_button(t, "route", "分派记录", false, cx));
         }
-        if c.first_start && c.resume_blocked.is_none() && self.dispatch() {
-            return bar.child(self.act_button(
-                t,
-                "start",
-                "开始任务",
-                Action::Resume {
-                    ticket: t.id.clone(),
-                    revision: t.revision,
-                },
-                true,
-                cx,
-            ));
-        }
         if t.state == "routing" {
             return bar.child(self.task_button(t, "route", "分派记录", false, cx));
         }
@@ -753,51 +740,27 @@ impl Board {
                     .whitespace_normal(),
             );
         }
-        if t.accepted() {
-            body = body.child(
-                text(
-                    if t.conversation().is_some() {
-                        "查看历史不会重开任务，发出新消息后继续处理。"
-                    } else {
-                        "未确认可恢复的原会话，请核对会话文件和启动配置。"
-                    },
-                    13.,
-                    MUTED,
-                )
-                .whitespace_normal(),
-            );
-        }
         if t.pending_review() {
             let running = t.card.as_ref().is_some_and(|c| c.running > 0);
-            let label = if t.card.as_ref().is_some_and(|c| c.unknown > 0) {
-                "进程状态未知，名额仍保留。请核对原会话。"
-            } else if d.needs_check {
-                "进程异常退出，请先检查改动。"
-            } else if let Some(sample) = target(t).and_then(|s| s.tools.as_ref()) {
-                match (sample.request.as_deref(), sample.activity.as_deref()) {
-                    (Some("interrupt"), _) => "正在中断本次会话，结果会保留。",
-                    (Some("leave"), _) => "正在等待会话安全退出。",
-                    (_, Some("idle")) => "有修改意见可在原会话回复。",
-                    (_, Some("draft")) => "终端还有草稿，请接入终端处理。",
-                    (_, Some("approval")) => "还有审批或原生交互，请接入终端。",
-                    (_, Some("job" | "tool")) => "仍有后台工作或工具运行。",
-                    (_, Some(_)) => "会话仍在运行，等待安全退出。",
-                    _ => "扩展没有上报当前状态。可接入对应终端，空闲时输入 /exit。",
-                }
-            } else if running {
-                "仍有受管进程未退出。请核对原终端。"
-            } else if t.scope.as_deref() == Some("manual") {
-                "手动打开的终端由你管理，不占工作台名额。"
+            let note = if d.needs_check {
+                Some("请先检查已有改动。")
             } else {
-                if t.reopen.is_some() {
-                    "打开原会话可继续讨论。"
-                } else {
-                    "会话已退出，未确认可恢复的原会话。"
+                match target(t)
+                    .and_then(|s| s.tools.as_ref())
+                    .and_then(|s| s.activity.as_deref())
+                {
+                    Some("draft") => Some("还有未发送的草稿。"),
+                    Some("approval") => Some("请打开会话处理审批。"),
+                    _ => None,
                 }
             };
-            body = body
-                .child(text(label, 13., if running { AMBER } else { MUTED }).whitespace_normal());
-            if running && let Some(sample) = target(t).and_then(|s| s.tools.as_ref()) {
+            if let Some(note) = note {
+                body = body.child(text(note, 13., AMBER))
+            }
+            if self.flow.occupied
+                && running
+                && let Some(sample) = target(t).and_then(|s| s.tools.as_ref())
+            {
                 let mut controls = row().gap(px(7.)).flex_wrap();
                 if sample.activity.as_deref() == Some("idle")
                     && sample.request.as_deref() != Some("leave")

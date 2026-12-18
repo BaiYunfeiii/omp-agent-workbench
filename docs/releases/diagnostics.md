@@ -4,6 +4,22 @@
 
 **先备份再升级。** 等受管任务结束，退出托盘及单独运行的 Gateway，备份数据库。默认文件是 `%LOCALAPPDATA%\OMP-Agent-Workbench\workbench.sqlite`。首次启动会将旧库升级至 V17。回退 v0.1.4 需要原版程序、原配置和升级前的备份。
 
+## 打开会话失败
+
+**v0.1.14 本地构建。** 直接看弹出的本次错误。需要排查时展开「技术细节」，点「复制诊断信息」带走当前这一条。打开失败不会把已有成果改成执行失败。任务本身出错时，仍可在详情的错误记录里切换。
+
+| 打开错误码 | 下一步 |
+| --- | --- |
+| `ticket_changed` | 刷新，看工单是否已换轮次，重新选择那一行 |
+| `worktree_busy`、`environment_busy`、`integration_busy` | 从 `ownerTicket` 定位占用它的任务。`uncertain` 表示需要先核对占用 |
+| `journal_missing`、`journal_denied`、`journal_io` | 看本次弹窗里的原文件位置和 `osError`，检查移动、删除和读权限 |
+| `journal_changed`、`journal_writing` | 核对是否还有其他窗口在写同一日志，保留原件，先不要覆盖 |
+| `exit_unverified`、`pending_tools`、`checkpoint_missing` | 检查上次退出、未完成的工具和保存点，避免重发原委托 |
+| `config_changed`、`directory_changed` | 核对原配置和工作目录 |
+| `viewer_timeout`、`launch_incomplete` | 检查是否已有对应执行。若有关联启动诊断，可按 `launchDiagnosticId` 继续查日志 |
+
+文件日志以 `diagnosticId` 关联，单独的打开记录使用 `component=session_open`。校验原日志失败时，个人文件路径仅显示在当次本机技术细节中，不进入复制内容、历史或文件日志。已登录本地控制端才可读取。旧版在创建进程前可能只返回 `409 Conflict`，不会留下诊断。不能根据同一张卡的其他失败推断当次原因。
+
 ## 在看板上查
 
 失败卡片或任务详情 → **查看错误**。先看第一行和下面的建议，再看红色的错误行。比如「分派结果缺少 action 字段」说明本次尚未到执行阶段。若显示「执行进程退出，退出码 17」，先检查会话和项目里已有的文件变更。数字本身不能说明账号或网络出了问题。

@@ -4,6 +4,10 @@
 
 **当前阶段**　已进入本机 MVP 试点。电子钱包示例走通接单、原生作答、独立验证、修复复测、同单并行与 Gateway 进程重启。详见[试用与验收](docs/releases/mvp.md)。
 
+## v0.1.14 本地构建
+
+在任务标题下点对应行的「打开会话」。工作台会自动接回或恢复，卡片保留直接入口。「另开会话」明确表示发起新对话。打开失败时显示本次原因，可以展开排错细节或复制诊断。与 v0.1.13 共用 V21。[打开会话](docs/releases/board-tasks.md#打开会话) · [本机排错](docs/releases/diagnostics.md#打开会话失败) · [UX 走查与验证](docs/poc/018-session-open/README.md)
+
 ## Windows x64 · v0.1.13
 
 [下载 Windows x64 压缩包](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.13/omp-agent-workbench-v0.1.13-windows-x64.zip) · [SHA-256 校验文件](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.13/omp-agent-workbench-v0.1.13-windows-x64.zip.sha256) · [版本说明](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.13)

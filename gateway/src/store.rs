@@ -1766,6 +1766,20 @@ impl Store {
         Ok(())
     }
 
+    pub fn open_error(
+        &self,
+        ticket: &str,
+        session: Option<&str>,
+        endpoint: &'static str,
+        issue: &crate::diagnostics::open::Issue,
+        status: u16,
+        start: std::time::Instant,
+    ) -> Option<serde_json::Value> {
+        crate::diagnostics::open::record_open_error(
+            &self.db, ticket, session, endpoint, issue, status, start,
+        )
+    }
+
     pub fn diagnostics(&self, ticket: &str) -> Result<crate::diagnostics::History> {
         crate::diagnostics::history(&self.db, ticket)
     }
@@ -1792,10 +1806,10 @@ impl Store {
         let mut cursor = None;
         let mut tickets = self.db.prepare(
             "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,coalesce(b.request_text,(SELECT json_extract(x.request,'$.text') FROM ticket_routes x WHERE x.ticket=t.id AND x.state='current')),t.move_seq,
-             diag.summary, diag.ticket_revision=t.revision AND t.state IN ('failed','review','unknown')
+             COALESCE(diag.summary,(SELECT summary FROM run_diagnostics WHERE ticket_id=t.id ORDER BY seq DESC LIMIT 1)), diag.ticket_revision=t.revision AND t.state IN ('failed','review','unknown')
              FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id
              LEFT JOIN run_diagnostics diag ON diag.seq=(
-                SELECT d.seq FROM run_diagnostics d WHERE d.ticket_id=t.id ORDER BY d.seq DESC LIMIT 1)
+                SELECT d.seq FROM run_diagnostics d WHERE d.ticket_id=t.id AND json_extract(d.report,'$.component') IS NOT 'session_open' ORDER BY d.seq DESC LIMIT 1)
              WHERE ((?1 IS NULL AND t.visibility=?2) OR t.id=?1)
              AND (?3 IS NULL OR t.move_seq<?3)
              AND (?4='' OR instr(lower(t.title),lower(?4)) OR instr(lower(t.id),lower(?4)) OR EXISTS(

@@ -141,7 +141,7 @@ def host(folder, package, standalone, gui):
         "--signals=" + str(folder),
     ]
     args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
-    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round"))
+    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
     args.extend(a for a in sys.argv if a.startswith("--previous-gateway="))
     if standalone:
         args += ["--omp=" + str(standalone)]
@@ -198,14 +198,15 @@ def drive_board(folder, package, name, desk, ready, signal, parent):
             time.sleep(0.5)
 
         time.sleep(1.6)
-        press(120, 174)
+        press(277,82)  # view occupied tasks to access optional resource controls
+        press(807,174)
         try:
-            press(1195, button("idle", 1300) - 45)
+            press(1268, button("idle", 1298) + 76)
             press(1232, button("confirm-save", 1232))
             signal("parked.json")
             time.sleep(1.6)
             capture("saved")
-            press(1216, 736)
+            press(1298, button("reopen-saved",1298))
             signal("viewer.json")
             def owned_viewer():
                 import psutil
@@ -241,7 +242,7 @@ def exercise(folder, package, standalone, gui):
         for value in sys.argv:
             if value.startswith("--previous-gateway="):
                 command.append("--previous-gateway=" + str(Path(value.split("=",1)[1]).resolve(strict=True)))
-    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round"))
+    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
     with desktop.desktop() as (name, desk), desktop.launch(name, command, folder, False) as (_, pid, _):
 
         def signal(key):

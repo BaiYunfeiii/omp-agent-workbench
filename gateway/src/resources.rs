@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 /// Keys selected through trusted operator configuration, independent of ticket text and labels.
@@ -69,18 +69,58 @@ pub fn blocked_except(
     resources: &[Resource],
     transferable: &[String],
 ) -> rusqlite::Result<bool> {
-    connection.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM json_each(?1) requested JOIN run_effect_claims held
+    Ok(conflict(connection, resources, transferable)?.is_some())
+}
+
+fn conflict(
+    db: &Connection,
+    resources: &[Resource],
+    transferable: &[String],
+) -> rusqlite::Result<Option<(String, String, bool)>> {
+    db.query_row(
+        "SELECT held.namespace, coalesce(r.ticket_id,''), held.state='uncertain'
+             FROM json_each(?1) requested JOIN run_effect_claims held
              ON held.namespace=json_extract(requested.value,'$.namespace')
              AND held.resource_key=json_extract(requested.value,'$.key')
+             LEFT JOIN runs r ON r.token=held.run_token
              WHERE held.state='uncertain' OR held.run_token NOT IN (SELECT value FROM json_each(?2))
-         )",
+             ORDER BY held.state='uncertain' DESC LIMIT 1",
         params![
             encode(resources),
             serde_json::to_string(transferable).expect("owners serialize")
         ],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+}
+
+pub fn open_conflict(
+    db: &Connection,
+    resources: &[Resource],
+    transferable: &[String],
+) -> rusqlite::Result<Option<crate::diagnostics::open::Issue>> {
+    use crate::diagnostics::open::Issue;
+    Ok(
+        conflict(db, resources, transferable)?.map(|(kind, owner, uncertain)| {
+            let (code, reason) = match kind.as_str() {
+                "worktree" => ("worktree_busy", "工作目录正被占用"),
+                "integration" => ("integration_busy", "集成环境正被占用"),
+                _ => ("environment_busy", "测试环境正被占用"),
+            };
+            let next = if uncertain {
+                "占用状态待核对。请在对应工单点「检查占用」。"
+            } else {
+                "请在「查看占用」里找到对应工单，等目录或环境释放后再试。"
+            };
+            let label = uuid::Uuid::parse_str(&owner)
+                .map(|id| id.to_string())
+                .unwrap_or_else(|_| "unknown".into());
+            Issue::new(code, "检查资源占用", reason, next).fact(format!(
+                "ownerTicket={}  claim={}",
+                label,
+                if uncertain { "uncertain" } else { "held" }
+            ))
+        }),
     )
 }
 
