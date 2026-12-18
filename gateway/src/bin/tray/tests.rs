@@ -31,12 +31,8 @@ fn right_click_menu_contains_both_states_and_the_single_exit() {
             labels.push(String::from_utf16_lossy(&title[..count as usize]));
         }
         assert_eq!(labels[0], state.gateway);
-        assert!(labels.iter().any(|s| s
-            == if running {
-                "打开看板"
-            } else {
-                "启动 Gateway 并打开看板"
-            }));
+        assert!(labels.iter().any(|s| s == "打开看板"));
+        assert!(!labels.iter().any(|s| s.contains("启动 Gateway 并打开")));
         let busy = Menu::new(
             &View {
                 occupied: Some(1),

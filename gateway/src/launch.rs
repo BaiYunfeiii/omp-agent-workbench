@@ -116,6 +116,14 @@ struct Proposal {
     action: Action,
     reason: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeProposal {
+    action: Action,
+    reason: String,
+    #[serde(default)]
+    display: serde_json::Value,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -981,6 +989,7 @@ async fn route(
     });
     // Keep the custom Router JSON protocol. Native OMP reads its prompt from stdin,
     // so the supervised child is the actual model process, even on stop or timeout.
+    let suggest = native && app.db().wants_display(run);
     let (payload, limit) = if native {
         input.as_object_mut().unwrap().remove("ticketId");
         input["allowed"] = allowed_actions(run.scope);
@@ -992,12 +1001,23 @@ async fn route(
         if run.scope == Scope::Agent {
             prompt.push_str("\n按本人原话判断工作步骤。一般工作含文档写作用 dispatch。明确要求修改代码并验证用 implement，不能仅凭引文或历史推断许可。缺少必要决定时用 clarify，reason 直接写给本人的问题。");
         }
+        if suggest {
+            prompt.push_str("\n可选字段 display 为对象，title 写 8 至 16 字的任务短标题，goal 用一句话概括要求。保留编号和限制，不含链接、密钥、命令或结果推测。无需额外操作。");
+        }
         (prompt, 8192)
     } else {
         (input.to_string(), 32 * 1024)
     };
     let proposal = tokio::select! {
-        result = timeout(Duration::from_secs(90), exchange::<Proposal>(child, payload.as_bytes(), limit,Some(trace))) => result,
+        result = timeout(Duration::from_secs(90),async{
+            if native{
+                let p=exchange::<NativeProposal>(child,payload.as_bytes(),limit,Some(trace)).await?;
+                if suggest{trace.display=crate::store::presentation::suggestion(&p.display,&run.text);}
+                Ok(Proposal{action:p.action,reason:p.reason})
+            }else{
+                exchange::<Proposal>(child, payload.as_bytes(), limit,Some(trace)).await
+            }
+        }) => result,
         () = wait_stop(app, run) => return terminate(child).await,
     };
     match proposal {

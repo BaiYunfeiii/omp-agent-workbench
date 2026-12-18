@@ -324,15 +324,7 @@ impl Menu {
             add("正在安装，完成后自动重启", None, false)?;
         }
         add("", None, false)?;
-        add(
-            if view.gateway_owned {
-                "打开看板"
-            } else {
-                "启动 Gateway 并打开看板"
-            },
-            Some(Action::Open),
-            !view.external_gateway,
-        )?;
+        add("打开看板", Some(Action::Open), !view.external_gateway)?;
         add(
             "重启看板",
             Some(Action::RestartBoard),
@@ -554,9 +546,9 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
         saved: false,
         missing: false,
     };
-    let mut pending = Some(Action::Open);
+    let mut pending = Some(Action::Startup);
     commands
-        .send((Action::Open, None))
+        .send((Action::Startup, None))
         .map_err(|_| io::Error::other("无法启动工作台"))?;
     let mut msg = MSG::default();
     loop {
@@ -583,7 +575,7 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
                     if let Err(error) = result {
                         if completed == Action::Install {
                             versions.failure(error);
-                        } else if exiting {
+                        } else if exiting && !view.board_owned {
                             if confirm(
                                 hwnd,
                                 &format!("{error}\n仍有程序未正常退出。强制结束本次启动的进程？"),
@@ -691,22 +683,13 @@ fn run_with(root: std::path::PathBuf, shell: Notify) -> io::Result<()> {
         }
         let prompt = match action {
             Action::Exit => Some(format!(
-                "退出将关闭看板并停止 Gateway。\n{}\n未提交的草稿会丢失，排队工单保留，手开终端不受影响。确定退出？",
+                "退出将关闭看板并停止 Gateway。\n{}\n看板草稿和排队工单会保留。请先保存终端输入，手开终端不受影响。确定退出？",
                 view.occupied
                     .map(|n| format!(
                         "最近一次状态有 {n} 个受管名额被占用，本次启动组内的执行将中断。"
                     ))
                     .unwrap_or_else(|| "受管占用尚未确认，本次启动组内的执行将中断。".into())
             )),
-            Action::Open if !view.gateway_owned && !view.external_gateway => Some(
-                "Gateway 已停止。重新启动并打开看板可能立即派发排队任务。确定继续？".to_owned(),
-            ),
-            Action::CloseBoard => {
-                Some("关闭看板会丢失未提交的草稿，后台继续运行。确定关闭？".to_owned())
-            }
-            Action::RestartBoard => {
-                Some("将关闭并重新打开看板，未提交的草稿会丢失。确定重启？".to_owned())
-            }
             _ => None,
         };
         if prompt.is_some_and(|text| !confirm(hwnd, &text)) {

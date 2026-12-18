@@ -61,7 +61,7 @@ impl Board {
             order: self.snapshot.as_ref().map_or(0, |s| s.order_revision),
             lane: t.lane(),
             pos: t.queue.as_ref().map_or(0, |p| p.pos),
-            title: t.title.clone(),
+            title: t.name().to_owned(),
         }
     }
     pub(super) fn handle(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
@@ -157,6 +157,51 @@ impl Board {
         }
         self.immediate(item.change("prioritize", None, false, None), cx);
     }
+    pub(super) fn open_ended_editor(&mut self, t: &Ticket, w: &mut Window, cx: &mut Context<Self>) {
+        let cwd = t
+            .working_directory
+            .clone()
+            .or_else(|| t.sessions.last().map(|v| v.cwd.clone()))
+            .unwrap_or_else(|| "默认工作目录".into());
+        let text = self
+            .vault
+            .get(&t.id)
+            .map(|v| v.text.clone())
+            .unwrap_or_default();
+        self.next_text.update(cx, |v, cx| v.resume_text(text, cx));
+        self.queue_dialog = Some(Prompt::Continue(self.drag_info(t), cwd));
+        self.next_text.read(cx).focus(w);
+        cx.notify()
+    }
+
+    pub(super) fn queue_edit(
+        &self,
+        cx: &App,
+    ) -> Result<Option<(String, Option<drafts::Draft>)>, &'static str> {
+        let Some(Prompt::Continue(item, cwd)) = &self.queue_dialog else {
+            return Ok(None);
+        };
+        let text = self
+            .next_text
+            .read(cx)
+            .value()
+            .ok_or("请先完成输入法选字。")?;
+        let value = (!text.trim().is_empty()).then(|| {
+            let mut value = self
+                .vault
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_else(|| drafts::Draft {
+                    cwd: Some(cwd.clone()),
+                    ended: true,
+                    revision: Some(item.revision),
+                    ..Default::default()
+                });
+            value.text = text.to_owned();
+            value
+        });
+        Ok(Some((item.id.clone(), value)))
+    }
     pub(super) fn new_conversation(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
         let item = self.drag_info(t);
         let enabled =
@@ -178,11 +223,17 @@ impl Board {
         .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
             cx.stop_propagation();
             if enabled && e.click_count() == 1 {
-                if b.draft_for.as_ref() != Some(&item.id) {
-                    b.next_text
-                        .update(cx, |v, cx| v.replace_all(String::new(), cx));
-                    b.draft_for = Some(item.id.clone());
+                if b.vault.instance().is_none() || b.vault.get(&item.id).is_some_and(|d| d.in_doubt)
+                {
+                    b.show_drafts(cx);
+                    return;
                 }
+                let body = b
+                    .vault
+                    .get(&item.id)
+                    .map(|d| d.text.clone())
+                    .unwrap_or_default();
+                b.next_text.update(cx, |v, cx| v.resume_text(body, cx));
                 b.queue_dialog = Some(Prompt::Continue(item.clone(), cwd.clone()));
                 b.next_text.read(cx).focus(w);
                 cx.notify()
@@ -297,6 +348,10 @@ impl Board {
         line.child(action("finish", "完成", t.pending_review()))
     }
     pub(super) fn dismiss_queue(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.save_edit(cx).is_err() {
+            cx.notify();
+            return;
+        }
         self.queue_dialog = None;
         self.focus.focus(w);
         if self.flow.quick {
@@ -314,8 +369,17 @@ impl Board {
             .w(px(446.))
             .max_w_full();
         let mut actions = row().justify_end().gap(px(8.)).flex_wrap().child(
-            button("back-cancel", "取消", None, true)
-                .on_click(cx.listener(|b, _, w, cx| b.dismiss_queue(w, cx))),
+            button(
+                "back-cancel",
+                if matches!(prompt, Prompt::Continue(..)) {
+                    "收起"
+                } else {
+                    "取消"
+                },
+                None,
+                true,
+            )
+            .on_click(cx.listener(|b, _, w, cx| b.dismiss_queue(w, cx))),
         );
         let confirm = |key, label, action: Action, primary| {
             let ready = self.pending.is_none()
@@ -324,6 +388,17 @@ impl Board {
             button(key, label, if primary { Some(TEAL) } else { None }, ready).on_click(
                 cx.listener(move |b, e: &ClickEvent, w, cx| {
                     if ready && e.click_count() == 1 {
+                        if let Action::Queue {
+                            op: "continue",
+                            ticket,
+                            ..
+                        } = &action
+                        {
+                            if b.save_edit(cx).is_err() || b.vault.mark(ticket, None).is_err() {
+                                cx.notify();
+                                return;
+                            }
+                        }
                         b.queue_dialog = None;
                         b.focus.focus(w);
                         b.immediate(action.clone(), cx);
@@ -365,7 +440,7 @@ impl Board {
                     .tickets()
                     .iter()
                     .find(|t| Some(t.id.as_str()) == action.ticket())
-                    .map(|t| t.title.clone())
+                    .map(|t| t.name().to_owned())
                     .unwrap_or_default();
                 let title = if let Action::Reopen { session, .. } = action {
                     format!("会话 {} · {title}", short_id(session))
@@ -391,6 +466,29 @@ impl Board {
                     .child(text(cwd.clone(), 13., MUTED).whitespace_normal())
                     .child(self.next_text.clone());
                 let draft = self.next_text.read(cx).value().unwrap_or_default().trim();
+                if let Some(error) = self.vault.error {
+                    box_ = box_
+                        .child(text(error, 13., AMBER).whitespace_normal())
+                        .when(self.vault.dirty(), |b| b.child(self.rescue(cx)))
+                }
+                if let Some(saved) = self.vault.get(&item.id) {
+                    if !saved.ended
+                        || saved.revision != Some(item.revision)
+                        || saved.cwd.as_ref() != Some(cwd)
+                    {
+                        box_ = box_.child(text("原工单有变化，确认后才会加入排队。", 13., AMBER));
+                    }
+                    let key = item.id.clone();
+                    actions = actions.child(button("drop-local", "放弃草稿", None, true).on_click(
+                        cx.listener(move |b, _, _, cx| {
+                            b.forget_draft(key.clone(), cx);
+                            if b.vault.get(&key).is_none() {
+                                b.queue_dialog = None;
+                                b.show_drafts(cx)
+                            }
+                        }),
+                    ));
+                }
                 let enabled = !draft.is_empty() && draft.len() <= 32000;
                 if enabled {
                     actions = actions.child(confirm(

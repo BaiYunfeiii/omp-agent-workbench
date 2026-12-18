@@ -198,7 +198,7 @@ def run(driver, app, folder, scenario):
             old_board = wait(board, "old board")
             assert p == pid
             # Size the actual GPUI client before the first background render.
-            geometry=desktop.fit(old_board[1],"gpui") if scenario in ("success","draft") else None
+            geometry=desktop.fit(old_board[1],"gpui") if scenario in ("success","draft","saved-draft") else None
             time.sleep(1.2 if geometry else 2.6)
             ticket = request(
                 prefix,
@@ -341,7 +341,7 @@ def run(driver, app, folder, scenario):
                 wait(lambda:not desktop.info(job,1,desktop.Accounting).active,"exit after download",18)
                 return
 
-            if scenario in ("success", "draft"):
+            if scenario in ("success", "draft", "saved-draft"):
                 dpi = geometry["dpi"]
                 time.sleep(0.9)
 
@@ -377,10 +377,16 @@ def run(driver, app, folder, scenario):
                         press_board(529, bottom-64)
                         wait(lambda: preferences().get("skipped") == expected, "skip toggle")
                 else:
-                    press_board(312, 28)
+                    if scenario=="draft":
+                        (data/"drafts").write_bytes(b"prevent directory creation")
+                    press_board(285, 28)
                     for char in "保留草稿":
                         desktop.check(post(old_board[1], 0x102, ord(char), 1))
-                    time.sleep(0.6)
+                    time.sleep(1.3)
+                    if scenario=="saved-draft":
+                        protected=next((data/"drafts").glob("*.bin"))
+                        sealed=protected.read_bytes()
+                        assert sealed and "保留草稿".encode() not in sealed
             if scenario=="busy":
                 import sqlite3
                 with sqlite3.connect(db) as con:
@@ -441,6 +447,8 @@ def run(driver, app, folder, scenario):
                     press(q,318)
                     time.sleep(1)
                     assert board()==old_board and not (data/"backups").exists()
+                    (data/"drafts").unlink()
+                    wait(lambda: list((data/"drafts").glob("*.bin")), "automatic retry after storage recovers")
                     exit_fixture()
                     return
                 wait(lambda:has(316),"install action")
@@ -479,7 +487,7 @@ def run(driver, app, folder, scenario):
                 press(q,312)
                 wait(lambda:not has(204),"collapse details")
             press(q,316)
-            if scenario in ("success", "schema","flow"):
+            if scenario in ("success", "schema","flow","saved-draft"):
 
                 def switched():
                     if dialog(pid):
@@ -489,6 +497,8 @@ def run(driver, app, folder, scenario):
 
                 p, handle = wait(switched, "new tray, job transfer and board", 53)
                 assert (live / "QUICKSTART.md").read_text().endswith(new_version)
+                if scenario=="saved-draft":
+                    assert protected.read_bytes()==sealed
                 backups = list(live.glob(".workbench-*/old"))
                 assert len(backups) == 1
                 with ZipFile(BytesIO(before)) as archive:
@@ -550,5 +560,5 @@ if __name__ == "__main__":
     desktop.api(desktop.U, "SetProcessDpiAwarenessContext", W.BOOL, desktop.H)(-4)
     driver = Path(sys.argv[1]).resolve(strict=True)
     package = Path(sys.argv[2]).resolve(strict=True)
-    for mode in sys.argv[3:] or ["flow","rate","board-rate","busy","change","success", "migration", "rollback", "custom", "draft", "schema", "locked"]:
+    for mode in sys.argv[3:] or ["flow","rate","board-rate","busy","change","success", "migration", "rollback", "custom", "draft", "saved-draft", "schema", "locked"]:
         verify(driver, package, mode)

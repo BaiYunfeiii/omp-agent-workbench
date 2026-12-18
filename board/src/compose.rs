@@ -1,7 +1,8 @@
 //! Settings and the single board intake form. All RPC runs off the UI thread.
+use super::drafts::Draft;
 use super::*;
 use crate::gateway::{Candidate, Settings, Submission};
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
@@ -17,11 +18,13 @@ pub(super) struct Composer {
     idle: Entity<TagInput>,
     draft_dir: Option<String>,
     folder_picked: bool,
+    newer: Option<Settings>,
     once: Option<String>,
     request: Entity<TagInput>,
     search: Entity<TagInput>,
     session: Option<Candidate>,
-    saved_draft: Option<(String, Option<Candidate>, Option<String>)>,
+    base_revision: Option<u64>,
+    reconfirm: bool,
     choices: Option<Vec<Candidate>>,
     next: Option<String>,
     busy: bool,
@@ -72,9 +75,11 @@ impl Composer {
             settings: None,
             draft_dir: None,
             folder_picked: false,
+            newer: None,
             once: None,
             session: None,
-            saved_draft: None,
+            base_revision: None,
+            reconfirm: false,
             choices: None,
             next: None,
             busy: false,
@@ -94,12 +99,51 @@ impl Composer {
 
     fn restore(&mut self, cx: &mut Context<Board>) {
         self.target = None;
-        if let Some((body, session, once)) = self.saved_draft.take() {
-            self.request
-                .update(cx, |input, cx| input.replace_all(body, cx));
-            self.session = session;
-            self.once = once;
+        self.once = None;
+        self.session = None;
+        self.retry = None;
+        self.manual = false;
+        self.base_revision = None;
+        self.reconfirm = false;
+        self.request
+            .update(cx, |v, cx| v.replace_all(String::new(), cx));
+    }
+    pub(super) fn current(
+        &self,
+        cx: &App,
+    ) -> Result<Option<(String, Option<Draft>)>, &'static str> {
+        if !matches!(self.panel, Some(Panel::Task | Panel::FirstRun))
+            || self.retry.is_some()
+            || self.settings.is_none()
+        {
+            return Ok(None);
         }
+        let text = self
+            .request
+            .read(cx)
+            .value()
+            .ok_or("请先完成输入法选字。")?;
+        let values = (!text.trim().is_empty()
+            || self.session.is_some()
+            || self.manual
+            || (self.once.is_some() && self.target.is_none()))
+        .then(|| Draft {
+            text: text.into(),
+            cwd: self.cwd().map(str::to_owned),
+            manual: self.manual,
+            session: self.session.clone(),
+            config: self.settings.as_ref().map(|s| s.config_stamp.clone()),
+            revision: self.base_revision,
+            ..Draft::default()
+        });
+        Ok(Some((self.target.clone().unwrap_or_default(), values)))
+    }
+    pub(super) fn reset_editor(&mut self, cx: &mut Context<Board>) {
+        self.generation += 1;
+        self.panel = None;
+        self.loading = false;
+        self.choices = None;
+        self.restore(cx);
     }
     fn cwd(&self) -> Option<&str> {
         self.session
@@ -140,7 +184,12 @@ impl Composer {
             && self.retry.is_none())
         .then_some(self.generation)
     }
-    pub(super) fn refresh(&mut self, generation: u64, options: Settings) -> bool {
+    pub(super) fn refresh(
+        &mut self,
+        generation: u64,
+        options: Settings,
+        cx: &mut Context<Board>,
+    ) -> bool {
         if self.watch() != Some(generation) {
             return false;
         }
@@ -148,7 +197,14 @@ impl Composer {
         if current.instance != options.instance {
             return false;
         }
-        if current.worker == options.worker
+        let changed =
+            current.revision != options.revision || current.config_stamp != options.config_stamp;
+        if changed && self.dirty_preferences(cx) {
+            self.newer = Some(options);
+            return true;
+        }
+        if !changed
+            && current.worker == options.worker
             && current.config == options.config
             && current.launch_file == options.launch_file
         {
@@ -158,6 +214,26 @@ impl Composer {
             self.settings.as_mut().unwrap().remembered = options.remembered;
             self.error = None;
             return true;
+        }
+        if self.panel == Some(Panel::Task)
+            && self.session.is_none()
+            && self.once.is_none()
+            && self
+                .request
+                .read(cx)
+                .value()
+                .is_some_and(|text| !text.trim().is_empty())
+            && current.cwd != options.cwd
+        {
+            self.once = current.cwd.clone();
+        }
+        if self.panel == Some(Panel::Task) && changed {
+            self.reconfirm = true;
+        }
+        if self.panel != Some(Panel::Task) {
+            self.idle.update(cx, |v, cx| {
+                v.replace_all(options.idle_minutes.to_string(), cx)
+            });
         }
         if !self.folder_picked {
             self.draft_dir = options.cwd.clone();
@@ -197,19 +273,29 @@ impl Composer {
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 30000)
     }
 
+    fn minutes(&self, cx: &App) -> Option<u32> {
+        let raw = self.idle.read(cx).value()?.trim();
+        if !raw.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        raw.parse::<u32>().ok().filter(|v| *v <= 1440)
+    }
+    fn dirty_preferences(&self, cx: &App) -> bool {
+        self.panel.is_some_and(|p| p != Panel::Task)
+            && self.settings.as_ref().is_some_and(|s| {
+                (self.folder_picked && self.draft_dir != s.cwd)
+                    || (self.panel == Some(Panel::Settings)
+                        && self.minutes(cx) != Some(s.idle_minutes))
+            })
+    }
     #[cfg(windows)]
     pub(super) fn has_draft(&self, cx: &App) -> bool {
-        self.busy
-            || self.folder_picked && self.panel == Some(Panel::Settings)
-            || self
-                .request
-                .read(cx)
-                .value()
-                .is_none_or(|v| !v.trim().is_empty())
-            || self
-                .saved_draft
-                .as_ref()
-                .is_some_and(|d| !d.0.trim().is_empty())
+        self.busy || self.dirty_preferences(cx)
+    }
+    pub(super) fn close_problem(&mut self, msg: &str) {
+        if self.opened() {
+            self.error = Some(msg.into())
+        }
     }
     pub(super) fn opened(&self) -> bool {
         self.panel.is_some()
@@ -235,7 +321,7 @@ fn pending_path(request: &Submission) -> Option<PathBuf> {
     let id = uuid::Uuid::parse_str(&request.event_id).ok()?;
     Some(pending_root(&request.instance)?.join(format!("{id}.json")))
 }
-fn pending(instance: &str) -> Result<Option<Submission>, Problem> {
+fn pending(instance: &str, key: &str) -> Result<Option<Submission>, Problem> {
     let error = Problem::Configuration("未能读取本机待核对记录");
     let root = pending_root(instance).ok_or(error)?;
     let entries = match fs::read_dir(root) {
@@ -258,22 +344,14 @@ fn pending(instance: &str) -> Result<Option<Submission>, Problem> {
         if pending_path(&request).as_ref() != Some(&path) {
             return Err(Problem::Protocol);
         }
-        return Ok(Some(request));
+        if key.is_empty()
+            || request.route.as_ref().and_then(|r| r.ticket_id.as_deref()) == Some(key)
+        {
+            return Ok(Some(request));
+        }
     }
     Ok(None)
 }
-fn remember(request: &Submission) -> std::io::Result<()> {
-    let path =
-        pending_path(request).ok_or_else(|| std::io::Error::other("missing pending directory"))?;
-    fs::create_dir_all(path.parent().unwrap())?;
-    let tmp = path.with_extension("tmp");
-    let mut f = fs::File::create_new(&tmp)?;
-    f.write_all(&serde_json::to_vec(request)?)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(tmp, path)
-}
-
 impl Board {
     pub(super) fn open_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_composer(true, window, cx);
@@ -301,21 +379,38 @@ impl Board {
         if !settings && self.selected.is_some() && target.is_none() {
             return;
         }
+        let target_revision = target.as_ref().and_then(|(id, _)| {
+            self.tickets()
+                .iter()
+                .find(|t| &t.id == id)
+                .map(|t| t.revision)
+        });
+        let key = target
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default();
+        if !settings
+            && self.vault.instance().is_none()
+            && self.snapshot.as_ref().is_some_and(|s| s.instance.is_some())
+        {
+            self.show_drafts(cx);
+            return;
+        }
+        if !settings
+            && self
+                .vault
+                .get(&key)
+                .is_some_and(|d| d.in_doubt && d.pending.is_none())
+        {
+            self.show_drafts(cx);
+            return;
+        }
         let draft = &mut self.composer;
+        if !settings {
+            draft.restore(cx);
+        }
         if let Some((id, cwd)) = target {
-            draft.saved_draft = Some((
-                draft
-                    .request
-                    .read(cx)
-                    .value()
-                    .unwrap_or_default()
-                    .to_owned(),
-                draft.session.take(),
-                draft.once.take(),
-            ));
-            draft
-                .request
-                .update(cx, |input, cx| input.replace_all(String::new(), cx));
+            draft.base_revision = target_revision;
             draft.target = Some(id);
             draft.once = Some(cwd);
         }
@@ -325,6 +420,7 @@ impl Board {
             Panel::Task
         });
         draft.settings = None;
+        draft.newer = None;
         draft.guide = false;
         draft.copied = false;
         draft.discard = false;
@@ -337,13 +433,14 @@ impl Board {
         }
         let executor = cx.background_executor().clone();
         cx.spawn(async move |board, cx| {
+            let requested_key = key.clone();
             let reply = executor
                 .spawn(async move {
                     let options = client.settings()?;
                     let retry = if settings {
                         None
                     } else {
-                        pending(&options.instance)?
+                        pending(&options.instance, &requested_key)?
                     };
                     Ok::<_, Problem>((options, retry))
                 })
@@ -360,45 +457,66 @@ impl Board {
                         draft.idle.update(cx, |v, cx| {
                             v.replace_all(options.idle_minutes.to_string(), cx)
                         });
-                        if !settings && let Some(request) = &retry {
-                            draft.manual = request.manual;
-                        }
                         draft.folder_picked = false;
                         if !settings {
-                            if let Some(request) = &retry {
-                                let target =
-                                    request.route.as_ref().and_then(|r| r.ticket_id.clone());
-                                if draft.target.is_some() && draft.target != target {
-                                    draft.error = Some("请先到「新建任务」检查上次提交。".into());
-                                    cx.notify();
-                                    return;
-                                }
-                                if draft.saved_draft.is_none()
-                                    && (draft
-                                        .request
-                                        .read(cx)
-                                        .value()
-                                        .is_some_and(|v| !v.is_empty())
-                                        || draft.session.is_some()
-                                        || draft.once.is_some())
-                                {
-                                    draft.saved_draft = Some((
-                                        draft
-                                            .request
-                                            .read(cx)
-                                            .value()
-                                            .unwrap_or_default()
-                                            .to_owned(),
-                                        draft.session.take(),
-                                        draft.once.take(),
-                                    ));
-                                }
-                                draft.request.update(cx, |edit, cx| {
-                                    edit.replace_all(request.text.clone(), cx)
+                            if board.vault.instance().is_none()
+                                && board.vault.load(&options.instance).is_err()
+                            {
+                                draft.error =
+                                    Some("无法载入本机草稿，请核对原 Windows 账户。".into());
+                                cx.notify();
+                                return;
+                            }
+                            if board.vault.instance() != Some(&options.instance) {
+                                draft.error = Some("当前工作库与草稿不一致。请刷新看板。".into());
+                                return;
+                            }
+                            let saved = board.vault.get(&key).cloned();
+                            // Prior versions kept unacknowledged submissions in pending.
+                            // A legacy request must not displace a separate unsent draft.
+                            let retry =
+                                saved.as_ref().and_then(|d| d.pending.clone()).or_else(|| {
+                                    retry.filter(|r| {
+                                        saved.is_none()
+                                            && board
+                                                .vault
+                                                .get(
+                                                    r.route
+                                                        .as_ref()
+                                                        .and_then(|x| x.ticket_id.as_deref())
+                                                        .unwrap_or(""),
+                                                )
+                                                .is_none()
+                                    })
                                 });
-                                draft.target = target;
+                            if let Some(request) = &retry {
+                                draft.target =
+                                    request.route.as_ref().and_then(|r| r.ticket_id.clone());
+                                draft.manual = request.manual;
+                                draft
+                                    .request
+                                    .update(cx, |v, cx| v.replace_all(request.text.clone(), cx));
                                 draft.session = request.session.clone();
                                 draft.once = Some(request.cwd.clone());
+                            } else if let Some(old) = saved {
+                                draft.reconfirm = old.revision != target_revision
+                                    || old
+                                        .config
+                                        .as_deref()
+                                        .is_some_and(|s| s != options.config_stamp)
+                                    || (old.cwd.is_some()
+                                        && old.cwd
+                                            != draft.once.clone().or_else(|| options.cwd.clone()))
+                                    || old.ended;
+                                draft.manual = old.manual;
+                                draft.session = old.session;
+                                if old.cwd.is_some() && (old.cwd != options.cwd || !key.is_empty())
+                                {
+                                    draft.once = old.cwd;
+                                }
+                                draft
+                                    .request
+                                    .update(cx, |v, cx| v.resume_text(old.text, cx));
                             }
                             draft.retry = retry;
                         }
@@ -418,17 +536,26 @@ impl Board {
         if draft.busy {
             return;
         }
-        if draft.target.is_some()
-            && draft.panel == Some(Panel::Task)
-            && draft.retry.is_none()
-            && !draft.discard
-            && draft
-                .request
-                .read(cx)
-                .value()
-                .is_none_or(|v| !v.trim().is_empty())
+        if draft.panel == Some(Panel::Task)
+            && draft.choices.is_none()
+            && self.save_edit(cx).is_err()
         {
+            self.composer.error = self
+                .vault
+                .error
+                .map(str::to_owned)
+                .or(Some("请先完成输入再收起。".into()));
+            cx.notify();
+            return;
+        }
+        let draft = &mut self.composer;
+        if draft.dirty_preferences(cx) && !draft.discard && !draft.guide {
             draft.discard = true;
+            cx.notify();
+            return;
+        }
+        if draft.guide && draft.dirty_preferences(cx) {
+            draft.guide = false;
             cx.notify();
             return;
         }
@@ -441,6 +568,9 @@ impl Board {
                 .search
                 .update(cx, |edit, cx| edit.replace_all(String::new(), cx));
         } else if draft.panel == Some(Panel::FirstRun) {
+            draft.draft_dir = draft.settings.as_ref().and_then(|s| s.cwd.clone());
+            draft.folder_picked = false;
+            draft.newer = None;
             draft.panel = Some(Panel::Task)
         } else {
             draft.panel = None;
@@ -561,79 +691,102 @@ impl Board {
         cx.notify();
     }
 
-    fn save_idle(&mut self, minutes: u32, cx: &mut Context<Self>) {
-        let (Some(client), Some(settings)) = (self.client.clone(), self.composer.settings.clone())
-        else {
-            return;
-        };
-        if self.composer.busy {
+    fn save_preferences(&mut self, cx: &mut Context<Self>) {
+        let draft = &mut self.composer;
+        if draft.busy || self.sync != SyncState::Current || !draft.dirty_preferences(cx) {
             return;
         }
-        self.composer.busy = true;
-        self.composer.error = None;
-        let generation = self.composer.generation;
+        let (Some(client), Some(settings)) = (self.client.clone(), draft.settings.clone()) else {
+            return;
+        };
+        let folder = draft.folder_picked && draft.draft_dir != settings.cwd;
+        let path = if folder {
+            draft.draft_dir.clone()
+        } else {
+            None
+        };
+        let minutes = if draft.panel == Some(Panel::Settings) {
+            let Some(n) = draft.minutes(cx) else {
+                draft.error = Some("请输入 0 到 1440 的整数。".into());
+                cx.notify();
+                return;
+            };
+            (n != settings.idle_minutes).then_some(n)
+        } else {
+            None
+        };
+        if let Some(latest) = draft.newer.take() {
+            if !folder {
+                draft.draft_dir = latest.cwd.clone();
+            }
+            if minutes.is_none() {
+                draft.idle.update(cx, |v, cx| {
+                    v.replace_all(latest.idle_minutes.to_string(), cx)
+                })
+            }
+            draft.settings = Some(latest);
+            draft.error = Some("已载入最新设置并保留你的修改，核对后再保存。".into());
+            cx.notify();
+            return;
+        }
+        draft.busy = true;
+        draft.error = None;
+        let generation = draft.generation;
         let executor = cx.background_executor().clone();
-        cx.spawn(async move |b, cx| {
-            let result = executor
-                .spawn(async move { client.save_idle(&settings, minutes) })
+        cx.spawn(async move |board, cx| {
+            let (result, current) = executor
+                .spawn(async move {
+                    let result = client.save_settings(&settings, path.as_deref(), minutes);
+                    let current = if matches!(
+                        result,
+                        Err(Problem::Offline | Problem::Stale | Problem::Protocol)
+                    ) {
+                        client.settings().ok()
+                    } else {
+                        None
+                    };
+                    (result, current)
+                })
                 .await;
-            let _ = b.update(cx, |b, cx| {
+            let _ = board.update(cx, |b, cx| {
                 let d = &mut b.composer;
                 if d.generation != generation {
                     return;
                 }
                 d.busy = false;
                 match result {
-                    Ok(v) => {
-                        d.settings = Some(v);
+                    Ok(s) => {
+                        d.settings = Some(s);
+                        d.folder_picked = false;
+                        d.discard = false;
+                        b.dismiss(cx);
                     }
-                    Err(e) => d.error = Some(e.message().into()),
+                    Err(e) => {
+                        d.newer = current.filter(|v| {
+                            d.settings
+                                .as_ref()
+                                .is_some_and(|s| v.instance == s.instance)
+                        });
+                        d.error = Some(
+                            match e {
+                                Problem::Stale => "设置或启动配置已变化，请核对最新值。",
+                                Problem::Permission | Problem::Rejected => {
+                                    "请检查目录是否存在且在允许范围内。两项设置均未保存。"
+                                }
+                                Problem::Offline | Problem::Protocol => {
+                                    "保存结果未确认，请先核对最新值。"
+                                }
+                                _ => e.message(),
+                            }
+                            .into(),
+                        )
+                    }
                 }
                 cx.notify()
             });
         })
         .detach();
         cx.notify()
-    }
-    fn save_directory(&mut self, cx: &mut Context<Self>) {
-        let draft = &mut self.composer;
-        if draft.busy || self.sync != SyncState::Current || !draft.folder_picked {
-            return;
-        }
-        let (Some(client), Some(settings), Some(path)) = (
-            self.client.clone(),
-            draft.settings.clone(),
-            draft.draft_dir.clone(),
-        ) else {
-            return;
-        };
-        draft.busy = true;
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |board, cx| {
-            let result = executor
-                .spawn(async move { client.save_directory(&settings, &path) })
-                .await;
-            let _ = board.update(cx, |board, cx| {
-                let draft = &mut board.composer;
-                draft.busy = false;
-                match result {
-                    Ok(saved) => {
-                        draft.settings = Some(saved);
-                        board.dismiss(cx);
-                    }
-                    Err(Problem::Stale) => {
-                        draft.error = Some("设置已更新，请关闭后重新打开".into())
-                    }
-                    Err(Problem::Permission | Problem::Rejected) => {
-                        draft.error = Some("请选一个允许使用的目录。".into())
-                    }
-                    Err(e) => draft.error = Some(e.message().into()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn list_sessions(&mut self, more: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -746,6 +899,16 @@ impl Board {
             if !request.one_time {
                 self.composer.once = None;
             }
+            let key = self.composer.target.clone().unwrap_or_default();
+            if let Some(mut d) = self.vault.get(&key).cloned() {
+                d.pending = None;
+                d.in_doubt = false;
+                if let Err(e) = self.vault.set(&key, Some(d)) {
+                    self.composer.error = Some(e.into());
+                    cx.notify();
+                    return;
+                }
+            }
             self.composer.retry = None;
             self.composer.error = None;
         }
@@ -753,13 +916,38 @@ impl Board {
     }
 
     fn submit_task(&mut self, cx: &mut Context<Self>) {
+        let target = self.composer.target.clone();
+        let current = target
+            .as_ref()
+            .and_then(|id| self.tickets().iter().find(|t| &t.id == id))
+            .cloned();
         let draft = &mut self.composer;
+        if target.is_some() && draft.retry.is_none() {
+            if !current.as_ref().is_some_and(|t| {
+                t.can_add_session() && t.working_directory.as_deref() == draft.cwd()
+            }) {
+                draft.error = Some("原卡或目录已变化。请收起后从原卡核对，草稿已保留。".into());
+                cx.notify();
+                return;
+            }
+            let revision = current.map(|t| t.revision);
+            if revision != draft.base_revision {
+                draft.reconfirm = true;
+                draft.base_revision = revision;
+            }
+        }
         if self.sync != SyncState::Current || draft.discard || !draft.valid(cx) {
             return;
         }
         let (Some(client), Some(settings)) = (self.client.clone(), draft.settings.as_ref()) else {
             return;
         };
+        if draft.reconfirm {
+            draft.reconfirm = false;
+            draft.error = Some("请核对当前工单、会话和目录。再点提交将使用当前配置。".into());
+            cx.notify();
+            return;
+        }
         let retry = draft.retry.is_some();
         let input = draft.retry.clone().unwrap_or_else(|| Submission {
             manual: draft.manual && draft.target.is_none(),
@@ -779,30 +967,37 @@ impl Board {
             }),
             preview: None,
         });
-        draft.error = None;
-        draft.busy = true;
+        let key = draft.target.clone().unwrap_or_default();
+        if self.vault.instance() != Some(&input.instance) || self.save_edit(cx).is_err() {
+            self.composer.error = Some("草稿没有安全保存，请核对原工作库和存储位置。".into());
+            cx.notify();
+            return;
+        }
+        if self.vault.get(&key).is_none() {
+            self.vault.change(
+                &key,
+                Some(Draft {
+                    text: input.text.clone(),
+                    cwd: Some(input.cwd.clone()),
+                    manual: input.manual,
+                    session: input.session.clone(),
+                    ..Default::default()
+                }),
+            );
+        }
+        if let Err(e) = self.vault.mark(&key, Some(input.clone())) {
+            self.composer.error = Some(e.into());
+            cx.notify();
+            return;
+        }
+        self.composer.error = None;
+        self.composer.busy = true;
         let executor = cx.background_executor().clone();
         cx.spawn(async move |board, cx| {
             let (result, unknown, request, current) = executor
                 .spawn(async move {
-                    if (!retry || input.route.as_ref().is_some_and(|r| r.choice.is_some()))
-                        && remember(&input).is_err()
-                    {
-                        return (
-                            Err(Problem::Configuration("提交记录未保存，请重新打开任务。")),
-                            false,
-                            input,
-                            None,
-                        );
-                    }
                     let response = client.submit(&input);
                     let unknown = matches!(response, Err(Problem::Offline | Problem::Protocol));
-                    if !unknown
-                        && !matches!(&response, Ok(gateway::SubmitResult::Choose { .. }))
-                        && let Some(path) = pending_path(&input)
-                    {
-                        let _ = fs::remove_file(path);
-                    }
                     let current = if retry {
                         response.as_ref().ok().and_then(|result| {
                             let gateway::SubmitResult::Accepted(receipt) = result else {
@@ -823,11 +1018,32 @@ impl Board {
             let _ = board.update(cx, |board, cx| {
                 let draft = &mut board.composer;
                 draft.busy = false;
+                if board.vault.instance() != Some(&request.instance) {
+                    draft.error = Some("已切换工作库，请核对原卡。".into());
+                    cx.notify();
+                    return;
+                }
+                if !unknown && !matches!(&result, Ok(gateway::SubmitResult::Choose { .. })) {
+                    let next = if result.is_ok() {
+                        None
+                    } else {
+                        board.vault.get(&key).cloned().map(|mut d| {
+                            d.pending = None;
+                            d.in_doubt = false;
+                            d
+                        })
+                    };
+                    if board.vault.set(&key, next).is_ok()
+                        && let Some(path) = pending_path(&request)
+                    {
+                        let _ = fs::remove_file(path);
+                    }
+                }
                 match result {
                     Ok(gateway::SubmitResult::Choose { recommendation }) => {
                         let mut request = request;
                         request.preview = Some(recommendation);
-                        if remember(&request).is_err() {
+                        if board.vault.mark(&key, Some(request.clone())).is_err() {
                             draft.error =
                                 Some("推荐未保存在本机。重新打开后请检查上次提交。".into());
                         }
@@ -957,6 +1173,8 @@ impl Board {
                                 "返回"
                             } else if draft.discard {
                                 "返回"
+                            } else if !settings {
+                                "收起"
                             } else {
                                 "关闭"
                             },
@@ -975,12 +1193,12 @@ impl Board {
             );
         if draft.discard {
             panel = panel
-                .child(text("内容尚未提交，确定放弃吗？", 14., AMBER))
+                .child(text("设置有改动，放弃这次修改？", 14., AMBER))
                 .child(
                     row()
                         .gap(px(9.))
                         .child(
-                            button("keep-supplement", "继续填写", Some(TEAL), true).on_click(
+                            button("keep-supplement", "继续编辑", Some(TEAL), true).on_click(
                                 cx.listener(|b, _, _, cx| {
                                     b.composer.discard = false;
                                     cx.notify()
@@ -1205,39 +1423,16 @@ impl Board {
                             cx,
                         ))
                     });
-                    controls
-                        .child(button("launch-guide", "查看配置步骤", None, true).on_click(
-                            cx.listener(|b, _, _, cx| {
-                                b.composer.guide = true;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(div().flex_1())
-                        .child(
-                            button(
-                                "save-directory",
-                                if draft.panel == Some(Panel::FirstRun) {
-                                    "保存并返回"
-                                } else {
-                                    "保存"
-                                },
-                                Some(TEAL),
-                                enabled && draft.draft_dir.is_some() && draft.folder_picked,
-                            )
-                            .on_click(cx.listener(|b, _, _, cx| b.save_directory(cx))),
-                        )
+                    controls.child(button("launch-guide", "查看配置步骤", None, true).on_click(
+                        cx.listener(|b, _, _, cx| {
+                            b.composer.guide = true;
+                            cx.notify()
+                        }),
+                    ))
                 });
-                if draft.panel == Some(Panel::Settings) {
-                    let minutes = draft
-                        .idle
-                        .read(cx)
-                        .value()
-                        .unwrap_or_default()
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|v| *v <= 1440);
-                    let ready = enabled && minutes.is_some_and(|m| m != pref.idle_minutes);
+                let first = draft.panel == Some(Panel::FirstRun);
+                let minutes = draft.minutes(cx);
+                if !first {
                     panel = panel.child(
                         column()
                             .gap(px(5.))
@@ -1247,31 +1442,66 @@ impl Board {
                                     .gap(px(8.))
                                     .child(text("待答会话空闲", 14., INK))
                                     .child(div().w(px(81.)).child(draft.idle.clone()))
-                                    .child(text("分钟后休眠", 14., INK))
-                                    .child(button("save-idle", "应用", None, ready).on_click(
-                                        cx.listener(move |b, _, _, cx| {
-                                            if ready {
-                                                b.save_idle(minutes.unwrap(), cx)
-                                            }
-                                        }),
-                                    )),
+                                    .child(text("分钟后休眠", 14., INK)),
                             )
-                            .child(
-                                text(
-                                    if minutes.is_none() {
-                                        "请输入 0 到 1440 的整数。"
-                                    } else {
-                                        "仅在无人查看、可以安全保存时退出。填 0 关闭自动休眠。"
-                                    },
-                                    13.,
-                                    if minutes.is_none() { AMBER } else { MUTED },
-                                )
-                                .whitespace_normal(),
-                            ),
-                    )
+                            .child(text(
+                                if minutes.is_none() {
+                                    "请输入 0 到 1440 的整数。"
+                                } else {
+                                    "默认 10 分钟，填 0 关闭自动休眠。"
+                                },
+                                13.,
+                                if minutes.is_none() { AMBER } else { MUTED },
+                            )),
+                    );
                 }
+                if let Some(v) = &draft.newer {
+                    panel = panel.child(
+                        text(
+                            format!(
+                                "当前设置　{}　·　{} 分钟。请核对后保留修改。",
+                                v.cwd.as_deref().unwrap_or("未指定目录"),
+                                v.idle_minutes
+                            ),
+                            13.,
+                            AMBER,
+                        )
+                        .whitespace_normal(),
+                    );
+                }
+                panel = panel.child(
+                    row()
+                        .justify_end()
+                        .gap(px(8.))
+                        .flex_shrink_0()
+                        .child(button("cancel-settings", "取消", None, enabled).on_click(
+                            cx.listener(move |b, _, _, cx| {
+                                if enabled {
+                                    b.composer.discard = true;
+                                    b.dismiss(cx)
+                                }
+                            }),
+                        ))
+                        .child(
+                            button(
+                                "save-settings",
+                                if draft.newer.is_some() {
+                                    "核对修改"
+                                } else if first {
+                                    "保存并返回"
+                                } else {
+                                    "保存"
+                                },
+                                Some(TEAL),
+                                enabled
+                                    && draft.dirty_preferences(cx)
+                                    && (first || minutes.is_some()),
+                            )
+                            .on_click(cx.listener(|b, _, _, cx| b.save_preferences(cx))),
+                        ),
+                );
                 #[cfg(windows)]
-                if draft.panel == Some(Panel::Settings) {
+                if !first {
                     panel = panel
                         .overflow_y_scroll()
                         .child(self.version_settings(cx).flex_shrink_0());
@@ -1698,6 +1928,44 @@ impl Board {
             }
         } else if draft.loading {
             panel = panel.child(text("正在读取工作目录…", 14., MUTED));
+        }
+        if !settings && draft.retry.is_none() && draft.choices.is_none() && !draft.loading {
+            let key = draft.target.clone().unwrap_or_default();
+            if draft.reconfirm {
+                panel = panel.child(text(
+                    "原卡或配置有变化，提交前请核对目录和要求。",
+                    13.,
+                    AMBER,
+                ));
+            }
+            if let Some(e) = self.vault.error {
+                panel = panel
+                    .child(text(e, 13., AMBER).whitespace_normal())
+                    .when(self.vault.dirty() && !draft.busy, |p| {
+                        p.child(self.rescue(cx))
+                    })
+            }
+            if self.vault.get(&key).is_some() {
+                panel = panel.child(
+                    row()
+                        .gap(px(10.))
+                        .child(button("discard-local", "放弃草稿", None, enabled).on_click(
+                            cx.listener(move |b, _, _, cx| {
+                                if b.composer.busy {
+                                    return;
+                                }
+                                b.forget_draft(key.clone(), cx);
+                                if b.vault.get(&key).is_none() {
+                                    b.composer.restore(cx);
+                                    b.composer.panel = None;
+                                    b.composer.generation += 1;
+                                    b.show_drafts(cx);
+                                }
+                            }),
+                        ))
+                        .child(text("自动加密保存在本机", 12., MUTED)),
+                );
+            }
         }
         if self.sync != SyncState::Current {
             panel = panel.child(text("等待后台重新连接", 13., AMBER));

@@ -7,6 +7,8 @@ const DEFAULT_ORIGIN: &str = "http://127.0.0.1:41741";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
+    #[serde(rename = "boardInstance")]
+    pub instance: Option<String>,
     #[serde(default, rename = "orderRevision")]
     pub order_revision: i64,
     #[serde(rename = "occupiedHint")]
@@ -109,6 +111,10 @@ pub struct QueuePosition {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
+    #[serde(default, rename = "displayTitle")]
+    pub display_title: Option<String>,
+    #[serde(default, rename = "displayGoal")]
+    pub display_goal: Option<String>,
     pub queue: Option<QueuePosition>,
     pub clarification: Option<String>,
     #[serde(default, rename = "queuedSessions")]
@@ -302,6 +308,138 @@ impl VerificationStatus {
 }
 
 impl Ticket {
+    pub fn name(&self) -> &str {
+        self.display_title
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.title)
+    }
+    pub fn card_text(&self) -> String {
+        let concise = |raw: &str| {
+            let text = raw
+                .lines()
+                .map(|l| {
+                    l.trim()
+                        .trim_start_matches(['#', '*', '-', '>', ' '])
+                        .trim_end_matches('*')
+                })
+                .filter(|s| {
+                    !s.is_empty()
+                        && !s.starts_with("```")
+                        && !matches!(*s, "总结" | "进展" | "结果" | "已完成" | "完成")
+                })
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ");
+            text.chars().take(240).collect::<String>()
+        };
+        let q = self.questions().min_by_key(|q| match q.kind.as_str() {
+            "approval" => 0,
+            "ask" => 1,
+            _ => 2,
+        });
+        if !self.ended() {
+            if let Some(q) = q {
+                return q.summary.clone();
+            }
+            if self.current_error
+                && let Some(err) = &self.error_summary
+            {
+                return err.clone();
+            }
+            if self.state == "clarify"
+                && let Some(text) = &self.execution
+            {
+                return text.clone();
+            }
+        }
+        if self.state == "delivered" {
+            return self
+                .delivery
+                .as_ref()
+                .and_then(|d| d.summary.as_deref())
+                .map(concise)
+                .unwrap_or_default();
+        }
+        if self.ended() {
+            return String::new();
+        }
+        if self.state == "working" || self.state == "active" {
+            if let Some(progress) = self
+                .sessions
+                .iter()
+                .filter(|s| s.active)
+                .filter_map(|s| s.waiting.as_deref().or(s.execution.as_deref()))
+                .find(|v| !matches!(*v, "正在执行" | "OMP Worker 已关联" | ""))
+            {
+                return concise(progress);
+            }
+            if self
+                .sessions
+                .iter()
+                .any(|s| s.active && s.execution.as_deref() == Some("正在执行"))
+            {
+                return String::new();
+            }
+        }
+        if !matches!(
+            self.state.as_str(),
+            "queued" | "ready" | "routing" | "working" | "active"
+        ) {
+            return String::new();
+        }
+        if let Some(goal) = &self.display_goal {
+            return goal.clone();
+        }
+        let raw = self.instruction.as_deref().unwrap_or(&self.text).trim();
+        if raw == self.name() {
+            return String::new();
+        }
+        // Preserve explicit limits even if the first two display lines would hide them.
+        let limits: Vec<_> = raw
+            .split(['。', '，', ',', ';', '；', '\n'])
+            .map(str::trim)
+            .filter(|line| {
+                [
+                    "只调研",
+                    "不改",
+                    "不要改",
+                    "不要修改",
+                    "不修改",
+                    "不要提交",
+                    "不提交",
+                    "不发布",
+                    "不要发布",
+                    "不执行",
+                    "禁止",
+                    "只查",
+                    "只读",
+                    "先确认",
+                ]
+                .iter()
+                .any(|word| line.contains(word))
+            })
+            .take(2)
+            .collect();
+        if !limits.is_empty() {
+            let scope = limits.join("，");
+            if !self.name().contains(&scope) {
+                return concise(&scope);
+            }
+        }
+        if raw.contains(self.name()) {
+            let tail = raw
+                .split_once(self.name())
+                .unwrap()
+                .1
+                .trim_start_matches(['。', '，', ',', ' ', '.', '：', ':', '？', '?']);
+            if !tail.is_empty() && !raw[..raw.find(self.name()).unwrap()].contains('不') {
+                return concise(tail);
+            }
+        }
+        concise(raw)
+    }
+
     pub fn ended(&self) -> bool {
         self.queue.as_ref().is_some_and(|q| q.finished.is_some())
             || self.state == "stopped"
@@ -1268,6 +1406,8 @@ pub struct Client {
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     #[serde(default)]
+    pub config_stamp: String,
+    #[serde(default)]
     pub idle_minutes: u32,
     #[serde(skip)]
     pub remembered: bool,
@@ -1299,7 +1439,7 @@ pub struct Listing {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Submission {
     #[serde(default)]
@@ -1319,19 +1459,19 @@ pub struct Submission {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<Recommendation>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Routing {
     pub ticket_id: Option<String>,
     pub choice: Option<RouteChoice>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteChoice {
     pub offer_id: String,
     pub join: bool,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recommendation {
     pub offer_id: String,
@@ -1347,7 +1487,7 @@ pub enum SubmitResult {
     Accepted(Received),
     Choose { recommendation: Recommendation },
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Clarification {
     pub ticket_id: String,
@@ -1434,11 +1574,20 @@ impl Client {
         Problem::from_http(r.status().as_u16())?;
         r.body_mut().read_json().map_err(|_| Problem::Protocol)
     }
-    pub fn save_idle(&self, settings: &Settings, minutes: u32) -> Result<Settings, Problem> {
-        self.post_board("settings",serde_json::json!({"instance":settings.instance,"revision":settings.revision,"idleMinutes":minutes}))
-    }
-    pub fn save_directory(&self, settings: &Settings, cwd: &str) -> Result<Settings, Problem> {
-        self.post_board("settings",serde_json::json!({"instance":settings.instance,"revision":settings.revision,"cwd":cwd}))
+    pub fn save_settings(
+        &self,
+        settings: &Settings,
+        cwd: Option<&str>,
+        minutes: Option<u32>,
+    ) -> Result<Settings, Problem> {
+        let mut payload = serde_json::json!({"instance":settings.instance,"revision":settings.revision,"expectedConfig":settings.config_stamp});
+        if let Some(path) = cwd {
+            payload["cwd"] = serde_json::json!(path)
+        }
+        if let Some(value) = minutes {
+            payload["idleMinutes"] = serde_json::json!(value)
+        }
+        self.post_board("settings", payload)
     }
     pub fn sessions(&self, cursor: Option<String>, id: Option<String>) -> Result<Listing, Problem> {
         self.post_board("sessions", serde_json::json!({"cursor":cursor,"id":id}))
@@ -1820,6 +1969,8 @@ mod tests {
         let ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            display_title: None,
+            display_goal: None,
             queue: None,
             reopen: None,
             saved: None,
@@ -1973,6 +2124,8 @@ mod tests {
         let ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            display_title: None,
+            display_goal: None,
             queue: None,
             reopen: None,
             saved: None,
@@ -2026,6 +2179,7 @@ mod tests {
             revision: 2,
         };
         let mut snapshot = Snapshot {
+            instance: None,
             order_revision: 1,
             occupied_hint: None,
             views: None,
@@ -2048,6 +2202,8 @@ mod tests {
         let mut ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            display_title: None,
+            display_goal: None,
             queue: None,
             reopen: None,
             saved: None,
@@ -2143,6 +2299,8 @@ mod tests {
         let mut ticket = Ticket {
             clarification: None,
             queued_sessions: 0,
+            display_title: None,
+            display_goal: None,
             queue: None,
             reopen: None,
             saved: None,

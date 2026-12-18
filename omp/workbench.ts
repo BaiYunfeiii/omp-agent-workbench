@@ -589,7 +589,7 @@ export default function workbench(pi: ExtensionAPI) {
         : "You are the Worker for a local workbench ticket. ";
       boardPrompt = role + "Follow the owner's instruction and project rules. Respect stop points and approvals. Do not replay past work. " +
         (implementation ? "Independent verification is required. Use workbench_verify before delivery. " : "") +
-        "Use workbench_report for progress, questions and delivery.\n" + linked.request;
+        "Use workbench_report for progress, questions and delivery. At meaningful milestones, report one short factual sentence in the owner's language. Keep questions exact. Put the result first.\n" + linked.request;
       if (linked.reply) expectedAnswer = boardPrompt;
       }
     }

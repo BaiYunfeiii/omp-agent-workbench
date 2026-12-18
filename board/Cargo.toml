@@ -19,7 +19,7 @@ winreg = "0.56"
 fs2 = "0.4"
 httpdate = "1"
 sha2 = "0.10"
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 strip = "debuginfo"

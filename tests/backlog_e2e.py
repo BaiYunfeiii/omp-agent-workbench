@@ -155,6 +155,50 @@ class Backlog(Conversation):
         (self.directory/"release").touch()
         self.wait_for("exit",lambda: not self.ticket(ticket)["card"]["running"])
 
+    def test_settings_are_atomic_and_check_launch_identity(self):
+        self.start_gateway(launch=True)
+        prev=self.options()
+        other=self.project/"other"
+        other.mkdir()
+        base=dict(instance=prev["instance"],revision=prev["revision"],
+                  expectedConfig=prev["configStamp"],cwd=str(other),idleMinutes=0)
+        for bad in (dict(cwd=str(other/"missing")),dict(idleMinutes=1441),dict(expectedConfig="wrong")):
+            self.assertIn(self.post("settings",{**base,**bad}).status,(409,422))
+            self.assertEqual(self.options(),prev)
+        result=self.ok(self.post("settings",base))
+        self.assertEqual((result["cwd"],result["idleMinutes"],result["revision"]),(str(other),0,prev["revision"]+1))
+        self.assertEqual(self.post("settings",base).status,409)
+        self.assertEqual(self.options(),result)
+
+    def test_display_name_survives_long_history_without_rewriting_the_request(self):
+        import json
+        self.start_gateway(launch=True)
+        tid=self.new("帮我处理一下，商城订单导出需要增加退款状态，请保留列顺序")
+        before=self.ticket(tid)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            for i in range(24):
+                facts={"request":before["text"],"display":{"title":"退款字段补全" if not i else "另一次工作","goal":"过期目标"}}
+                run="round-"+str(i)
+                db.execute("INSERT INTO runs(token,ticket_id,role,state) VALUES(?,?,'router','done')",[run,tid])
+                db.execute("INSERT INTO route_rounds(ticket,run,started,finished,facts) VALUES(?,?,0,1,?)",[tid,run,json.dumps(facts)])
+            db.commit()
+        card=self.ticket(tid)
+        self.assertEqual(card["displayTitle"],"退款字段补全")
+        self.assertIsNone(card["displayGoal"])
+        self.assertEqual(card["title"],before["title"])
+        self.assertEqual(self.history("board",search="退款字段补全")["tickets"][0]["id"],tid)
+        self.assertFalse(self.observations("board-router"))
+
+    def test_display_does_not_rewrite_original_or_scope(self):
+        self.start_gateway(launch=True)
+        raw="帮我检查订单导出失败，OPS-51 只调研，不改代码。"
+        t=self.new(raw)
+        row=self.ticket(t)
+        self.assertTrue(row["displayTitle"].startswith("OPS-51 检查订单导出失败"),row)
+        self.assertEqual((row["text"],row["title"],row["instruction"]),(raw,raw,raw))
+        self.assertFalse(self.observations("board-router"))
+        self.assertEqual(row["card"]["running"],0)
+
     def test_idle_timeout_persists_and_is_versioned(self):
         self.start_gateway()
         before=self.options()

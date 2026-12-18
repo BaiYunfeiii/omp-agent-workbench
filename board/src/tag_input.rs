@@ -94,6 +94,10 @@ impl TagInput {
         cx.notify();
     }
 
+    pub fn resume_text(&mut self, value: String, cx: &mut Context<Self>) {
+        self.replace_all(value, cx);
+        self.anchor = self.cursor;
+    }
     fn range(&self) -> Range<usize> {
         self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
     }

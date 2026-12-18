@@ -282,6 +282,7 @@ pub struct Report {
 
 pub struct Attempt {
     // Kept separate from the allowlisted failure report and log channel.
+    pub display: Option<serde_json::Value>,
     pub proposal: Option<(&'static str, String)>,
     ticket: String,
     start: Instant,
@@ -305,6 +306,7 @@ impl Attempt {
             Role::Worker => ("worker", "执行"),
         };
         let mut a = Self {
+            display: None,
             proposal: None,
             ticket: run.ticket_id.clone(),
             start: Instant::now(),

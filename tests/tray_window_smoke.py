@@ -198,7 +198,6 @@ def run(exe, folder, binaries):
             wait(lambda: board() and board() != original and "看板　运行中" in latest(), "reopen")
             second = board()
             invoke("重启看板")
-            answer()
             wait(
                 lambda: board()
                 and board() != second
@@ -225,9 +224,35 @@ def run(exe, folder, binaries):
             notify(1024)  # Opening a stopped service requires a deliberate choice.
             answer(False)
             assert "Gateway　已停止" in latest()
-            invoke("启动 Gateway")
+            invoke("打开看板")
+            answer()
             wait(lambda: "Gateway　运行中" in latest(), "gateway back")
             assert board() == current
+            # An editor with unsaved text must veto exit before the Gateway stops.
+            from board_window_smoke import click
+            test_root=folder/"OMP-Agent-Workbench"
+            test_root.mkdir(exist_ok=True)
+            blocker=test_root/"drafts"
+            assert not blocker.exists()
+            blocker.write_bytes(b"blocked")
+            dpi=desktop.fit(current[1],"gpui")["dpi"]
+            time.sleep(2)
+            click(current[1],281,27,dpi)
+            time.sleep(.8)
+            for char in "cannot discard me":
+                desktop.check(post(current[1],0x102,ord(char),1))
+            time.sleep(1)
+            invoke("退出工作台")
+            answer()
+            refusal=wait(lambda:top("#32770"),"close refused",10)
+            ok=wait(lambda:dialog_item(refusal,1) or next((h for _,h,k,_ in windows(desk,refusal) if k=="Button"),None),"refusal button")
+            assert not dialog_item(refusal,6), "never offer forced exit while edits are unsaved"
+            desktop.check(post(ok,0xF5,0,0))
+            wait(lambda:not top("#32770"),"acknowledge protection")
+            assert board()==current and request(origin,"/v2/execution-limit",control).status==200
+            blocker.unlink()
+            wait(lambda:list(blocker.glob("*.bin")),"resumed encrypted draft write")
+            print("PASS draft write failure kept board and Gateway alive, no force-exit bypass")
             # Simulate the taskbar restart broadcast on this test HWND only.
             register = api(desktop.U, "RegisterWindowMessageW", W.UINT, W.LPCWSTR)
             before = len([s for s in log() if s.startswith("0 ")])

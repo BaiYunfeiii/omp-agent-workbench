@@ -126,6 +126,18 @@ pub fn finish_router(
         .proposal
         .as_ref()
         .map_or((None, None), |(a, b)| (Some(*a), Some(b.as_str())));
+    if let Some(display) = &attempt.display
+        && matches!(outcome, "dispatch" | "research" | "implement" | "clarify")
+        && decision == run.evidence.decision_revision
+    {
+        // A failed optional display write cannot prevent settlement of a valid decision.
+        let _ = db.execute(
+            "UPDATE route_rounds SET facts=json_set(facts,'$.display',json(?2))
+           WHERE run=?1 AND id=(SELECT min(id) FROM route_rounds WHERE ticket=?3)
+             AND EXISTS(SELECT 1 FROM tickets WHERE id=?3 AND text=?4 AND finished_at IS NULL)",
+            params![run.token, display.to_string(), run.ticket_id, run.text],
+        );
+    }
     db.execute("UPDATE route_rounds SET finished=?2,proposal=?3,reason=?4,outcome=?5,explanation=?6,diagnostic_id=?7 WHERE run=?1",
         params![run.token,reminders::now_ms(),proposal,reason,outcome,explanation,attempt.diagnostic_id()])?;
     Ok(())

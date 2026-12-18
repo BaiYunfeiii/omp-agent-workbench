@@ -280,7 +280,7 @@ fn eligible(
 }
 
 fn offer(db: &Connection, input: &board::Submission, location: &str) -> Result<Offer> {
-    let row=db.query_row("SELECT o.nonce,t.id,t.title,o.reason,
+    let mut row=db.query_row("SELECT o.nonce,t.id,t.title,o.reason,
             (SELECT count(*) FROM sessions WHERE ticket_id=t.id),
             t.state='delivered' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id) AND d.disposition='accept')
         FROM route_offers o JOIN tickets t ON t.id=o.ticket WHERE o.event_id=?1 AND o.location_key=?2
@@ -290,6 +290,8 @@ fn offer(db: &Connection, input: &board::Submission, location: &str) -> Result<O
     if !eligible(db, &row.ticket_id, location, input)? {
         return Err(Failure::Conflict);
     }
+    row.title=db.query_row("SELECT t.text,(SELECT json_extract(facts,'$.display.title') FROM route_rounds WHERE ticket=t.id ORDER BY id LIMIT 1) FROM tickets t WHERE t.id=?1",
+        [&row.ticket_id],|r|Ok(r.get::<_,Option<String>>(1)?.unwrap_or_else(||presentation::local_title(&row.title,&r.get::<_,String>(0).unwrap_or_default()))))?;
     Ok(row)
 }
 

@@ -48,6 +48,7 @@ pub enum Action {
     Repair,
     Remember,
     Forget,
+    Startup,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -480,7 +481,22 @@ impl Manager {
             | Action::Download
             | Action::Automatic
             | Action::Install => Err("请通过托盘发起更新。".into()),
-            Action::Open => self.open(),
+            Action::Startup => self.open(),
+            Action::Open => {
+                // Check after reap, not against the possibly stale menu snapshot.
+                if self.gateway.is_none() && external_gateway(self.port) {
+                    return Err("已有独立启动的 Gateway，请先核对原工作台。".into());
+                }
+                if self.gateway.is_none()
+                    && !super::confirm(
+                        self.window_id as _,
+                        "打开看板将启动后台，可能立即执行排队任务。确定打开？",
+                    )
+                {
+                    return Ok(());
+                }
+                self.open()
+            }
             Action::Occupied => {
                 let gateway = self
                     .gateway
@@ -509,10 +525,9 @@ impl Manager {
                 self.start_gateway().map(|_| ())
             }
             Action::Exit => {
-                // Stop dispatch first. Always try both closes even if one times out.
-                let gateway = self.stop_gateway(true);
-                let board = self.close_board();
-                gateway.and(board)
+                // The board can refuse WM_CLOSE if any draft is unsafe.
+                self.close_board()?;
+                self.stop_gateway(true)
             }
         }
     }

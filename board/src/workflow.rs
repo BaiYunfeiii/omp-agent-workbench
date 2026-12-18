@@ -239,9 +239,12 @@ impl Board {
             }))
     }
     pub(super) fn copy_card(&self, t: &Ticket, cx: &Context<Self>) -> Stateful<Div> {
-        let mut lines = vec![t.title.clone(), t.headline(self.dispatch()).to_string()];
+        let mut lines = vec![t.name().to_owned(), t.headline(self.dispatch()).to_string()];
         let request = t.instruction.as_ref().unwrap_or(&t.text);
-        if request != &t.title {
+        if t.name() != t.text {
+            lines.push(t.text.clone());
+        }
+        if request != &t.text && request != t.name() {
             lines.push(request.clone())
         }
         for q in t.questions() {
@@ -897,7 +900,7 @@ impl Board {
         let mut body = column()
             .gap(px(12.))
             .pb(px(10.))
-            .child(text(t.title.clone(), 18., INK).font_weight(FontWeight::BOLD));
+            .child(text(t.name().to_owned(), 18., INK).font_weight(FontWeight::BOLD));
         if self.flow.tab == "tools" {
             for s in t.sessions.iter().rev() {
                 let mut card = column()
@@ -1329,6 +1332,44 @@ mod tests {
         })).unwrap()
     }
 
+    #[test]
+    fn no_historical_failure_on_card_without_a_current_diagnostic() {
+        let mut t = card();
+        t.state = "failed".into();
+        t.error_summary = Some("上一次打开会话失败".into());
+        assert!(t.has_failure());
+        assert!(t.card_text().is_empty());
+        t.current_error = true;
+        t.error_summary = Some("本次执行失败".into());
+        assert_eq!(t.card_text(), "本次执行失败");
+    }
+
+    #[test]
+    fn one_card_keeps_its_name_but_never_reuses_previous_progress() {
+        let mut t = card();
+        t.display_title = Some("订单导出增加退款状态".into());
+        t.display_goal = Some("保留原始列顺序。".into());
+        t.state = "queued".into();
+        assert_eq!(t.card_text(), "保留原始列顺序。");
+        t.sessions.push(
+            serde_json::from_value(json!({"id":"s","cwd":"demo","active":true,
+            "managed":true,"execution":"正在核对部分退款","questions":[]}))
+            .unwrap(),
+        );
+        t.state = "working".into();
+        assert_eq!(t.card_text(), "正在核对部分退款");
+        t.sessions[0].questions = serde_json::from_value(json!([
+             {"id":"a","version":1,"kind":"discussion","summary":"哪几个月？"},
+             {"id":"b","version":1,"kind":"approval","summary":"允许读取？"}]))
+        .unwrap();
+        assert_eq!(t.card_text(), "允许读取？");
+        t.sessions[0].questions.clear();
+        t.state = "delivered".into();
+        assert_eq!(t.card_text(), "result");
+        t.state = "stopped".into();
+        assert_eq!(t.card_text(), "");
+        assert_eq!(t.name(), "订单导出增加退款状态");
+    }
     #[test]
     fn exit_does_not_accept() {
         let mut t = card();

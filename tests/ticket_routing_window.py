@@ -97,7 +97,7 @@ def exercise(app):
                     time.sleep(1)
                     capture(hwnd, "route-separate")
                     # Use the detail button for an unrelated task name with an explicit parent.
-                    press(1290, 303)
+                    press(1290, 152)
                     for ch in "再测一轮":
                         desktop.check(POST(hwnd, 0x102, ord(ch), 1))
                     time.sleep(0.6)

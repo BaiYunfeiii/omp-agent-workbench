@@ -90,11 +90,18 @@ def main(gateway, board):
                     pixels = image.convert("RGB")
                     top = next(y / scale for y in range(pixels.height)
                                if pixels.getpixel((round(440 * scale), y)) == (255, 255, 255))
+                # Edit both fields before saving once.
+                press(539, top + 277)
+                desktop.check(POST(hwnd,0x102,ord("5"),1))
+                time.sleep(.45)
+                assert prefs()["idleMinutes"]==10 and prefs()["cwd"] is None
                 press(928, top + 76)
                 choose_folder(desk,pid,test.project)
                 y = wait_for_save('board-folder', 938)
+                before=prefs()
                 press(941,y)
                 test.wait_for("saved setting",lambda: prefs()['cwd'] == str(test.project))
+                assert prefs()["idleMinutes"]==105 and prefs()["revision"]==before["revision"]+1,prefs()
                 press(285, 27)
                 for ch in '核对这份方案':
                     desktop.check(POST(hwnd,0x102,ord(ch),1))

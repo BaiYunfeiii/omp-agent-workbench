@@ -58,30 +58,25 @@ impl Board {
             || self.composer.has_draft(cx)
             || self.library.sheet.is_some()
             || self.flow.form.is_some()
-            || self.queue_dialog.is_some()
-            || (self.draft_for.is_some()
-                && self
-                    .next_text
-                    .read(cx)
-                    .value()
-                    .is_none_or(|s| !s.trim().is_empty()))
+            || self.vault.dirty()
+            || self
+                .queue_dialog
+                .as_ref()
+                .is_some_and(|q| !matches!(q, queue::Prompt::Continue(..)))
     }
     pub fn watch_version(&self, window: &mut Window, cx: &Context<Self>) {
         let board = cx.weak_entity();
-        let flag = self
-            .version
-            .root
-            .as_ref()
-            .map(|r| r.join(".workbench-installing"));
         window.on_window_should_close(cx, move |_, cx| {
-            if !flag.as_ref().is_some_and(|f| f.exists()) {
-                return true;
-            }
             board
                 .update(cx, |b, cx| {
-                    if b.update_blocked(cx) {
-                        b.library.feedback =
-                            Some("有未提交内容，未关闭看板。请处理后再安装。".into());
+                    let result = b.save_edit(cx);
+                    if result.is_err() || b.update_blocked(cx) {
+                        let reason = result
+                            .err()
+                            .unwrap_or("请先处理未保存的设置、对话框或正在提交的请求。");
+                        b.library.feedback = Some(reason.into());
+                        b.notice = Some((reason.into(), true));
+                        b.composer.close_problem(reason);
                         cx.notify();
                         return false;
                     }

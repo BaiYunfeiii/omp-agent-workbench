@@ -537,7 +537,7 @@ impl Board {
         self.errors = Some(Dialog {
             ticket: id.clone(),
             nonce,
-            title: ticket.title.clone(),
+            title: ticket.name().to_owned(),
             // A history row may predate a failed attempt whose diagnostic write
             // was rejected. Show the gap before allowing an explicit selection.
             summary: ticket

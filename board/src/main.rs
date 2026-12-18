@@ -2,6 +2,7 @@
 
 mod compose;
 mod diagnostics;
+mod drafts;
 mod library;
 mod queue;
 #[cfg(windows)]
@@ -319,7 +320,7 @@ fn resource_details(claims: &[ResourceClaim]) -> Div {
 
 fn button(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     color: Option<u32>,
     enabled: bool,
 ) -> Stateful<Div> {
@@ -347,7 +348,7 @@ fn button(
         .when(enabled, |button| {
             button.cursor_pointer().hover(|style| style.opacity(0.87))
         })
-        .child(label)
+        .child(label.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -374,7 +375,7 @@ struct Board {
     selected: Option<String>,
     lane_scrolls: [ScrollHandle; 4],
     queue_dialog: Option<queue::Prompt>,
-    draft_for: Option<String>,
+    vault: drafts::Vault,
     next_text: Entity<TagInput>,
     detail_scroll: ScrollHandle,
     focus: FocusHandle,
@@ -410,7 +411,7 @@ impl Board {
         let mut board = Self {
             next_text,
             queue_dialog: None,
-            draft_for: None,
+            vault: Default::default(),
             #[cfg(windows)]
             version: version::Version::new(),
             flow: workflow::Workflow::new(),
@@ -437,6 +438,7 @@ impl Board {
             tag_input: cx.new(TagInput::new),
             tag_draft: None,
         };
+        board.autosave(cx);
         board.poll(cx);
         #[cfg(windows)]
         board.watch_version(window, cx);
@@ -481,7 +483,7 @@ impl Board {
                         if board.library.generation == generation {
                             board.apply_snapshot(snapshot, cx);
                             if let Some((g, options)) = launch
-                                && board.composer.refresh(g, options)
+                                && board.composer.refresh(g, options, cx)
                             {
                                 cx.notify();
                             }
@@ -500,6 +502,10 @@ impl Board {
         let previous = self.sync;
         let changed = match result {
             Ok(snapshot) => {
+                if !self.change_book(snapshot.instance.as_deref(), cx) {
+                    self.sync = SyncState::Unavailable(Problem::Stale);
+                    return;
+                }
                 if let Some(hint) = snapshot.occupied_hint
                     && self.flow.last_hint != Some(hint)
                     && self.pending.is_none()
@@ -801,6 +807,15 @@ impl Board {
             let result = executor.spawn(async move { client.act(&request) }).await;
             let _ = board.update(cx, |board, cx| {
                 board.pending = None;
+                if let Action::Queue{op:"continue",ticket,..}=&action{
+                    if result.is_ok(){
+                        let _=board.vault.set(ticket,None);
+                    }else if !matches!(result,Err(Problem::Offline|Problem::Protocol)) &&
+                        let Some(mut d)=board.vault.get(ticket).cloned(){
+                        d.in_doubt=false;
+                        let _=board.vault.set(ticket,Some(d));
+                    }
+                }
                 if epoch != board.connection_epoch {
                     if board.flow.quick {
                         board.select(None, cx);
@@ -815,7 +830,7 @@ impl Board {
                 }
                 if let Ok(ActionResult::OpenError(report))=result{
                     if let Some(id)=action.ticket() && board.selected.as_deref()==Some(id){
-                        let title=board.tickets().iter().find(|t|t.id==id).map(|t|t.title.clone()).unwrap_or_default();
+                        let title=board.tickets().iter().find(|t|t.id==id).map(|t|t.name().to_owned()).unwrap_or_default();
                         let title=match &action{
                             Action::Reopen{session,..}|Action::Terminal{session,..}|Action::Open{session,..}=>format!("会话 {} · {title}",short_id(session)),
                             _=>title,
@@ -960,9 +975,6 @@ impl Board {
                         ),
                         Ok(ActionResult::SettingsApplied) => match action {
                             Action::Queue { op, .. } => {
-                                if op == "continue" {
-                                    board.draft_for = None;
-                                }
                                 if matches!(
                                     op,
                                     "finish"
@@ -1085,6 +1097,18 @@ impl Board {
                             board.open_composer(false, window, cx)
                         })),
                     )
+                    .when(self.vault.count() > 0 || self.vault.error.is_some(), |r| {
+                        let label = if self.vault.error.is_some() {
+                            "草稿未保存".to_owned()
+                        } else {
+                            format!("草稿 {}", self.vault.count())
+                        };
+                        r.child(
+                            button("drafts", SharedString::from(label), None, true)
+                                .text_color(rgb(AMBER))
+                                .on_click(cx.listener(|b, _, _, cx| b.show_drafts(cx))),
+                        )
+                    })
                     .child(div().flex_1())
                     .when_some(
                         self.snapshot
@@ -1227,24 +1251,7 @@ impl Board {
         let key = ticket.id.clone();
         let anchor = (key.clone(), ticket.queue.as_ref().map_or(0, |q| q.pos));
         let pos = anchor.1;
-        let topics = if ticket.state == "clarify"
-            && ticket.questions().next().is_none()
-            && ticket.working_directory.is_some()
-        {
-            ticket.execution.clone().unwrap_or_default()
-        } else if ticket.state == "stopped" {
-            String::new()
-        } else if let Some(d) = &ticket.delivery
-            && ticket.state == "delivered"
-        {
-            d.summary.clone().unwrap_or_default()
-        } else {
-            ticket
-                .questions()
-                .map(|question| question.summary.as_str())
-                .collect::<Vec<_>>()
-                .join("、")
-        };
+        let topics = ticket.card_text();
         let execution_color = match ticket.state.as_str() {
             "failed" => 0xa53024,
             _ if ticket.deferred() || ticket.lane() == 0 => AMBER,
@@ -1287,7 +1294,7 @@ impl Board {
                     .child(
                         self.selectable(
                             format!("title-{}", ticket.id),
-                            ticket.title.clone(),
+                            ticket.name().to_owned(),
                             16.,
                             INK,
                             cx,
@@ -1298,15 +1305,16 @@ impl Board {
                         .min_w_0()
                         .flex_1(),
                     )
+                    .when(self.vault.get(&ticket.id).is_some(),|r|r.child(self.draft_link(ticket,cx)))
                     .when(ticket.card.is_some(), |r| {
                         r.child(self.copy_card(ticket, cx))
                     }),
             )
-            .when(!topics.is_empty(), |card| {
+            .when(!topics.is_empty() && topics!=ticket.headline(self.dispatch()), |card| {
                 card.child(
                     self.selectable(format!("caption-{}", ticket.id), topics, 14., MUTED, cx)
-                        .line_height(px(17.))
-                        .truncate(),
+                        .line_height(px(19.))
+                        .whitespace_normal().line_clamp(2),
                 )
             })
             .child(
@@ -1640,7 +1648,7 @@ impl Board {
         column()
             .gap(px(10.))
             .child(
-                self.selectable("title", ticket.title.clone(), 21., INK, cx)
+                self.selectable("title", ticket.name().to_owned(), 21., INK, cx)
                     .font_weight(FontWeight::BOLD)
                     .line_height(px(28.)),
             )
@@ -1776,7 +1784,7 @@ impl Board {
                     ))
                 })
             })
-            .when(ticket.title != ticket.text, |body| {
+            .when(ticket.name() != ticket.text, |body| {
                 body.child(text("最初的要求", 12., MUTED)).child(
                     self.selectable("original", ticket.text.clone(), 14., INK, cx)
                         .whitespace_normal(),
@@ -2177,6 +2185,14 @@ impl Render for Board {
                     cx.stop_propagation();
                     return;
                 }
+                if board.vault.list {
+                    if key.keystroke.key == "escape" {
+                        board.vault.list = false;
+                        cx.notify()
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if board.queue_dialog.is_some() {
                     if key.keystroke.key == "escape" {
                         board.dismiss_queue(window, cx)
@@ -2269,6 +2285,7 @@ impl Render for Board {
             .when_some(self.queue_dialog.as_ref(), |b, d| {
                 b.child(self.queue_prompt(d, cx))
             })
+            .when(self.vault.list, |b| b.child(self.draft_dialog(cx)))
     }
 }
 

@@ -11,6 +11,7 @@ use uuid::Uuid;
 pub mod board;
 pub mod conversation;
 pub mod handoff;
+pub mod presentation;
 pub mod queue;
 pub mod review;
 pub mod routing;
@@ -204,6 +205,7 @@ pub struct Target {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub board_instance: String,
     pub order_revision: i64,
     pub views: visibility::Views,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +218,8 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketView {
+    display_title: String,
+    display_goal: Option<String>,
     queue: queue::Position,
     #[serde(skip_serializing_if = "Option::is_none")]
     clarification: Option<&'static str>,
@@ -1806,13 +1810,19 @@ impl Store {
         let mut cursor = None;
         let mut tickets = self.db.prepare(
             "SELECT t.id,title,text,state,revision,tags,execution,waiting,tags_revision,scope,paused,decision_revision,profile_id,b.cwd,coalesce(b.request_text,(SELECT json_extract(x.request,'$.text') FROM ticket_routes x WHERE x.ticket=t.id AND x.state='current')),t.move_seq,
-             COALESCE(diag.summary,(SELECT summary FROM run_diagnostics WHERE ticket_id=t.id ORDER BY seq DESC LIMIT 1)), diag.ticket_revision=t.revision AND t.state IN ('failed','review','unknown')
+             COALESCE(diag.summary,(SELECT summary FROM run_diagnostics WHERE ticket_id=t.id ORDER BY seq DESC LIMIT 1)), diag.ticket_revision=t.revision AND t.state IN ('failed','review','unknown'),
+             json_extract(first.facts,'$.display.title'),
+             CASE WHEN json_extract(first.facts,'$.request')=b.request_text AND t.turn_epoch=0
+               AND first.id=(SELECT max(id) FROM route_rounds WHERE ticket=t.id)
+               AND NOT EXISTS(SELECT 1 FROM conversation_turns WHERE ticket=t.id)
+               THEN json_extract(first.facts,'$.display.goal') END
              FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id
+             LEFT JOIN route_rounds first ON first.id=(SELECT min(id) FROM route_rounds WHERE ticket=t.id)
              LEFT JOIN run_diagnostics diag ON diag.seq=(
                 SELECT d.seq FROM run_diagnostics d WHERE d.ticket_id=t.id AND json_extract(d.report,'$.component') IS NOT 'session_open' ORDER BY d.seq DESC LIMIT 1)
              WHERE ((?1 IS NULL AND t.visibility=?2) OR t.id=?1)
              AND (?3 IS NULL OR t.move_seq<?3)
-             AND (?4='' OR instr(lower(t.title),lower(?4)) OR instr(lower(t.id),lower(?4)) OR EXISTS(
+             AND (?4='' OR instr(lower(t.title),lower(?4)) OR instr(lower(json_extract(first.facts,'$.display.title')),lower(?4)) OR instr(lower(substr(t.text,1,300)),lower(?4)) OR instr(lower(t.id),lower(?4)) OR EXISTS(
                  SELECT 1 FROM json_each(t.tags) WHERE instr(lower(value),lower(?4))))
              ORDER BY t.move_seq DESC,t.rowid DESC LIMIT ?5",
         )?;
@@ -1897,7 +1907,13 @@ impl Store {
                 .next_hint
                 .as_ref()
                 .is_some_and(|(v, id, _)| *v == order_revision && id.as_ref() == Some(&ticket));
+            let title: String = row.get(1)?;
+            let request: String = row.get(2)?;
             cards.push(TicketView {
+                display_title: row
+                    .get::<_, Option<String>>(18)?
+                    .unwrap_or_else(|| presentation::local_title(&title, &request)),
+                display_goal: row.get(19)?,
                 queue,
                 clarification: if state == "clarify" {
                     Some(board::clarification(&self.db, &ticket, launch)?)
@@ -1923,8 +1939,8 @@ impl Store {
                 decisions: effective_decisions(&self.db, &ticket)?,
                 verification: verification_store::view(&self.db, &ticket)?,
                 id: ticket,
-                title: row.get(1)?,
-                text: row.get(2)?,
+                title,
+                text: request,
                 state,
                 revision: row.get(4)?,
                 tags: serde_json::from_str(&row.get::<_, String>(5)?).expect("saved tags"),
@@ -1943,6 +1959,11 @@ impl Store {
             });
         }
         Ok(Snapshot {
+            board_instance: self.db.query_row(
+                "SELECT instance FROM board_settings WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )?,
             order_revision,
             occupied_hint: self
                 .occupied_hint

@@ -293,7 +293,7 @@ impl Board {
                             .min_w_0()
                             .flex_1()
                             .child(
-                                text(t.title.clone(), 15., INK)
+                                text(t.name().to_owned(), 15., INK)
                                     .font_weight(FontWeight::BOLD)
                                     .truncate(),
                             )
@@ -487,7 +487,7 @@ impl Board {
             .find(|t| Some(&t.id) == self.selected.as_ref())
         {
             let rev = t.revision;
-            panel = panel.child(text(t.title.clone(), 16., INK).truncate());
+            panel = panel.child(text(t.name().to_owned(), 16., INK).truncate());
             match sheet {
                 Sheet::Save(v) if v == rev => {
                     if let Some(session) = t

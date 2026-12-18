@@ -143,6 +143,9 @@ def host(folder, package, standalone, gui):
     args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
     args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
     args.extend(a for a in sys.argv if a.startswith("--previous-gateway="))
+    if "--card-summary" in sys.argv:
+        args=[arg for arg in args if arg not in ("--session-lifecycle","--viewer-test","--drive-window")]
+        args+=["--board-delivery","--card-summary"]
     if standalone:
         args += ["--omp=" + str(standalone)]
     env = {
@@ -237,6 +240,8 @@ def exercise(folder, package, standalone, gui):
 
     desktop.api(desktop.U, "SetProcessDpiAwarenessContext", W.BOOL, desktop.H)(-4)
     command = [sys.executable, "-B", HERE, "--inner", package, standalone or "-", str(int(gui))]
+    if "--card-summary" in sys.argv:
+        command.append("--card-summary")
     if "--router-question" in sys.argv:
         (folder / "router-question").touch()
         for value in sys.argv:
@@ -254,6 +259,10 @@ def exercise(folder, package, standalone, gui):
 
             wait(poll, key, 105 if "--auto-sleep" in sys.argv else 35)
 
+        if "--card-summary" in sys.argv:
+            signal("result")
+            assert (folder/"result").read_text()=="0"
+            return
         if gui:
             signal("ready.json")
             ready = json.loads((folder / "ready.json").read_text())

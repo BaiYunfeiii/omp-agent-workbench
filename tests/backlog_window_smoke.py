@@ -56,11 +56,14 @@ def show(test,board):
                 press(214,32)
                 mark("settings")
                 assert test.options()["idleMinutes"]==10
-                press(549,427)
+                press(549,405)
                 time.sleep(.3)
                 desktop.check(POST(hwnd,0x102,ord("5"),1))
                 time.sleep(.45)
-                press(674,427)
+                from board_window_smoke import filled_rows,TEAL
+                buttons=filled_rows(capture(hwnd,"queue-before-save"),935,dpi,TEAL)
+                assert buttons
+                press(935,buttons[-1])
                 mark("settings-applied")
                 assert test.options()["idleMinutes"]==105, test.options()["idleMinutes"]
             finally:

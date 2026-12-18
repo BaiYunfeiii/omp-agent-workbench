@@ -7,6 +7,8 @@ use std::{fs, path::PathBuf};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub config_stamp: String,
     pub idle_minutes: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_file: Option<String>,
@@ -23,6 +25,8 @@ pub struct Settings {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingUpdate {
+    // Empty string pins "no launch configuration". Old clients omit this field.
+    pub expected_config: Option<String>,
     pub idle_minutes: Option<u32>,
     pub instance: String,
     pub revision: i64,
@@ -408,6 +412,7 @@ impl Store {
         let launch_file = launch
             .and_then(|l| l.config_path.to_str())
             .map(str::to_owned);
+        let config_stamp = launch.map_or("", |l| l.config_key.as_str()).to_owned();
         let launch = launch.filter(|l| l.dispatch_enabled());
         let ready = launch.filter(|l| l.board_enabled());
         Ok(self.db.query_row(
@@ -415,6 +420,7 @@ impl Store {
             [],
             |row| {
                 Ok(Settings {
+                    config_stamp,
                     idle_minutes: row.get(3)?,
                     launch_file: launch_file.clone(),
                     worker: launch.map(|l| l.worker_settings(super::Scope::Agent, None)),
@@ -436,33 +442,34 @@ impl Store {
         change: SettingUpdate,
         launch: Option<&Launch>,
     ) -> Result<Settings> {
-        if let Some(minutes) = change.idle_minutes {
-            if minutes > 1440 || change.cwd.is_some() {
-                return Err(Failure::Invalid);
-            }
-            if self.db.execute(
-                "UPDATE board_settings SET idle_minutes=?1,revision=revision+(idle_minutes<>?1)
-              WHERE singleton=1 AND instance=?2 AND revision=?3",
-                params![minutes, change.instance, change.revision],
-            )? != 1
-            {
-                return Err(Failure::Conflict);
-            }
-            return self.settings(launch);
+        if change.idle_minutes.is_some_and(|n| n > 1440)
+            || (change.cwd.is_none() && change.idle_minutes.is_none())
+        {
+            return Err(Failure::Invalid);
         }
-        let cwd = change.cwd.ok_or(Failure::Invalid)?;
-        let (_, key) = directory(&cwd)?;
-        if let Some(l) = launch.filter(|l| l.dispatch_enabled()) {
-            l.board_profile(Path::new(&cwd))?;
-        }
-        if self.db.execute(
-            "UPDATE board_settings SET cwd=?1,location_key=?2,revision=revision+(cwd IS NOT ?1 OR location_key IS NOT ?2)
-           WHERE singleton=1 AND instance=?3 AND revision=?4",
-            params![cwd, key, change.instance, change.revision],
-        )? != 1
+        if change
+            .expected_config
+            .as_deref()
+            .is_some_and(|pin| pin != launch.map_or("", |l| l.config_key.as_str()))
         {
             return Err(Failure::Conflict);
         }
+        let key = if let Some(cwd) = change.cwd.as_deref() {
+            let (_, key) = directory(cwd)?;
+            if let Some(l) = launch.filter(|l| l.dispatch_enabled()) {
+                l.board_profile(Path::new(cwd))?;
+            }
+            Some(key)
+        } else {
+            None
+        };
+        // Missing cwd means keep the stored value (including a NULL which
+        // tracks the launch directory), not today's resolved default.
+        if self.db.execute("UPDATE board_settings SET cwd=coalesce(?1,cwd),location_key=coalesce(?2,location_key),
+              idle_minutes=coalesce(?3,idle_minutes),
+              revision=revision+((?1 IS NOT NULL AND (cwd IS NOT ?1 OR location_key IS NOT ?2)) OR (?3 IS NOT NULL AND idle_minutes<>?3))
+              WHERE singleton=1 AND instance=?4 AND revision=?5",
+              params![change.cwd,key,change.idle_minutes,change.instance,change.revision])?!=1{return Err(Failure::Conflict)}
         self.settings(launch)
     }
 

@@ -31,6 +31,7 @@ function eventFile(name,data={}) {
   writeFileSync(out+".tmp",JSON.stringify(data));
   renameSync(out+".tmp",out);
 }
+const cardDisplay=process.argv.includes("--card-summary");
 const boardDelivery = process.argv.includes("--board-delivery");
 const legacyTools = process.argv.includes('--board-legacy-tools');
 const boardSubmit = legacyTools || boardDelivery || lifecycle || boardApproval || process.argv.includes("--board-submit");
@@ -173,6 +174,8 @@ await withTerminals(import.meta.path, root => {
         ...(restartOwned && clarify ? { previousOwnedExited: ownedMonitor?.exited() } : {}),
       });
       return completion({ content: JSON.stringify({
+        ...(cardDisplay ? {display:context.includes("display") ?
+          {title:"检查订单导出失败",goal:"检查订单导出列缺失的原因。"}: {title:"not requested"}}:{}),
         action: routerQuestion ? "clarify" : verifyNative ? "implement" : research ? "research" : "clarify",
         reason: routerQuestion ? "Choose the report format" : research ? "synthetic harness permits private research" : "synthetic harness requires clarification",
       }) }, "stop");
@@ -326,7 +329,7 @@ await withTerminals(import.meta.path, root => {
       });
       assert.equal(saved.status, 200);
       const input = { instance: settings.instance, revision: saved.body.revision, config: settings.config,
-        text: "board-new-unique", oneTime:false, cwd:child, eventId:"new-on-board" };
+        text: cardDisplay ? "帮我检查一下，现在这个商城工作台的订单导出失败，查一下订单导出列缺失的原因。":"board-new-unique", oneTime:false, cwd:child, eventId:"new-on-board" };
       if (legacyTools) {
         assert.equal(settings.worker[0],"missing");
         assert.ok(!settings.dispatch && !settings.sessions && settings.config===null);
@@ -344,6 +347,13 @@ await withTerminals(import.meta.path, root => {
         first=(await receive("/v2/board/submit",input)).body.ticketId;
         const read=async()=> (await snapshot()).tickets.find(x=>x.id===first);
         const t=await until(async()=>{const t=await read();return t.state==="delivered" && t.card.running===0 && t},read,160);
+        if(cardDisplay){
+          assert.equal(t.displayTitle,"检查订单导出失败",JSON.stringify(t));
+          assert.equal(t.displayGoal,"检查订单导出列缺失的原因。");
+          assert.equal(t.text,input.text);
+          assert.equal(modelEvidence.filter(e=>e.router).length,1);
+          console.log("PASS native summary, original preserved and one routing call");
+        }
         assert.equal(t.delivery.decision,null);
         assert.equal(t.resourceClaims.length,0);
         assert.deepEqual(t.sessions[0].tools.tools,["read","glob","grep","bash"]);
