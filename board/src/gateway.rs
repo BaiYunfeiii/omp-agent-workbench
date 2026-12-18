@@ -73,6 +73,8 @@ pub struct Terminal {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Delivery {
+    #[serde(default)]
+    pub kind: String,
     pub id: i64,
     pub submitted: Option<i64>,
     pub summary: Option<String>,
@@ -99,6 +101,8 @@ pub struct ToolSample {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct QueuePosition {
+    #[serde(default, rename = "heldHead")]
+    pub held_head: Option<i64>,
     pub pos: i64,
     pub mode: String,
     pub finished: Option<i64>,
@@ -558,13 +562,16 @@ impl Ticket {
         self.sessions.iter().flat_map(|session| &session.questions)
     }
 
-    pub fn pending_review(&self) -> bool {
+    pub fn held_head(&self) -> Option<i64> {
+        self.queue.as_ref().and_then(|q| q.held_head)
+    }
+    pub fn has_reply(&self) -> bool {
         !self.ended()
             && self.state == "delivered"
             && self.delivery.as_ref().is_some_and(|d| d.decision.is_none())
     }
-    pub fn reviewing_session(&self) -> Option<&Session> {
-        if !self.pending_review()
+    pub fn reply_session(&self) -> Option<&Session> {
+        if !self.has_reply()
             || !self
                 .card
                 .as_ref()
@@ -591,6 +598,7 @@ impl Ticket {
             }
         }
         if self.queued_sessions > 0
+            && self.held_head().is_none()
             && self.state == "delivered"
             && self.questions().next().is_none()
             && self
@@ -601,7 +609,7 @@ impl Ticket {
         {
             return 1;
         }
-        if self.pending_review() {
+        if self.has_reply() {
             return 0;
         }
         if self.saved.as_ref().is_some_and(|p| {
@@ -641,7 +649,7 @@ impl Ticket {
             0
         } else if self.accepted() {
             2
-        } else if self.is_delivered() {
+        } else if self.has_result() {
             if self.card.as_ref().is_some_and(|c| c.running > 0) {
                 1
             } else {
@@ -663,7 +671,7 @@ impl Ticket {
         self.on_board() && !self.ended() && self.state != "delivered"
     }
 
-    pub fn is_delivered(&self) -> bool {
+    pub fn has_result(&self) -> bool {
         if self.state != "delivered" || self.has_unsettled_children() {
             return false;
         }
@@ -847,6 +855,7 @@ impl Ticket {
             }
         }
         if self.queued_sessions > 0
+            && self.held_head().is_none()
             && self.state == "delivered"
             && self
                 .card
@@ -862,13 +871,13 @@ impl Ticket {
                 "新会话排队中"
             };
         }
-        if self.pending_review() {
+        if self.has_reply() {
             if self
                 .card
                 .as_ref()
                 .is_some_and(|c| c.unknown > 0 || c.can_reconcile)
             {
-                return "提交后待核对";
+                return "上次操作待核对";
             }
             if self
                 .delivery
@@ -876,6 +885,16 @@ impl Ticket {
                 .is_some_and(|d| d.submitted.is_none())
             {
                 return "已有结果";
+            }
+            if self.held_head().is_some() {
+                return "有新回复 · 下一项未启动";
+            }
+            if self
+                .delivery
+                .as_ref()
+                .is_some_and(|a| a.kind == "external_chat")
+            {
+                return "会话已在外部更新";
             }
             return "等你查看";
         }
@@ -922,12 +941,8 @@ impl Ticket {
             }
             return "已叫停";
         }
-        if self.is_delivered() {
-            return if running {
-                "成果已提交 · 会话仍在运行"
-            } else {
-                "已交付"
-            };
+        if self.has_result() {
+            return "已回复";
         }
         if let Some(saved) = &self.saved {
             return match saved.status.as_str() {
@@ -1041,7 +1056,7 @@ impl Ticket {
                 };
             }
             if self.state == "delivered" && c.running > 0 {
-                return "已交付，等待会话退出";
+                return "已回复";
             }
         }
         match self.state.as_str() {
@@ -1057,7 +1072,7 @@ impl Ticket {
             "delivered" if self.has_unsettled_children() => {
                 return "子任务尚待核对";
             }
-            "delivered" if self.verification.is_some() || !self.is_delivered() => {
+            "delivered" if self.verification.is_some() || !self.has_result() => {
                 return self
                     .verification_status()
                     .map_or("等待独立验证", VerificationStatus::label);
@@ -1075,7 +1090,7 @@ impl Ticket {
                 "active" => "跟进中",
                 "clarify" => "待明确委托",
                 "failed" => "执行失败，待核对",
-                "delivered" => "已交付",
+                "delivered" => "已回复",
                 "stopped" => "已记录停令",
                 _ => "待核对",
             })
@@ -1225,7 +1240,7 @@ impl Action {
                             "review" | "failed" | "clarify" | "queued"
                         )
                     } else {
-                        ticket.pending_review()
+                        ticket.has_reply()
                     })
             }
             Self::Reopen {
@@ -2252,7 +2267,7 @@ mod tests {
             tags_revision: None,
             paused: None,
             scope: Some("implement".into()),
-            execution: Some("已交付".into()),
+            execution: Some("已回复".into()),
             waiting: None,
             sessions: vec![],
             decision_revision: Some(3),

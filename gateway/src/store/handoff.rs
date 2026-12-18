@@ -249,7 +249,9 @@ impl Store {
 /// Check the actual file left by OMP, not just the extension's acknowledgement.
 /// Stream the digest off the database thread and retain only the journal tail.
 pub fn proof(args: (String, String)) -> Option<(String, String)> {
-    checked_proof(args, None).ok()
+    checked_proof(args, None)
+        .ok()
+        .map(|(marker, digest, _)| (marker, digest))
 }
 
 // Only an explicit open can tolerate an extension of the saved journal.
@@ -257,7 +259,7 @@ pub fn proof(args: (String, String)) -> Option<(String, String)> {
 pub(super) fn checked_proof(
     (marker, file): (String, String),
     saved: Option<(&str, &str)>,
-) -> crate::diagnostics::open::Outcome<(String, String)> {
+) -> crate::diagnostics::open::Outcome<(String, String, bool)> {
     use crate::diagnostics::open::Issue;
     let invalid = || {
         Issue::journal(
@@ -310,11 +312,12 @@ pub(super) fn checked_proof(
         hash.update(&buf[..n]);
     }
     let digest = format!("{:x}", hash.finalize());
+    let mut chat = false;
     if let Some((prior, session)) = saved
         && prior != digest
     {
         journal.rewind().map_err(Issue::io)?;
-        reopen::validate_append(
+        chat = reopen::validate_append(
             &mut journal,
             meta.len(),
             prior,
@@ -323,6 +326,7 @@ pub(super) fn checked_proof(
             marker != "@delivery",
         )?;
     }
+    let marker = if chat { "@delivery".to_owned() } else { marker };
     let mut end = meta.len();
     let mut exit = false;
     let mut fresh_question = false;
@@ -381,7 +385,7 @@ pub(super) fn checked_proof(
                         .fact(format!("pendingTools={}", pending.len())));
                     }
                     if marker == "@delivery" {
-                        return Ok((marker, digest));
+                        return Ok((marker, digest, chat));
                     }
                     exit = true;
                 }
@@ -396,10 +400,10 @@ pub(super) fn checked_proof(
                     fresh_question = true;
                 }
                 Some("omp-workbench-claim") if exit && marker == "@view" => {
-                    return Ok((marker, digest));
+                    return Ok((marker, digest, chat));
                 }
                 Some("omp-workbench-saved") if exit && entry["data"]["id"] == marker => {
-                    return Ok((marker, digest));
+                    return Ok((marker, digest, chat));
                 }
                 _ if entry["type"] == "message" => return Err(incomplete()),
                 _ => {}
@@ -410,7 +414,7 @@ pub(super) fn checked_proof(
         }
     }
     if fresh_question && !exit && end == 0 && marker != "@delivery" {
-        return Ok((marker, digest));
+        return Ok((marker, digest, chat));
     }
     if exit {
         Err(Issue::journal(
@@ -569,7 +573,7 @@ mod tests {
             data.push_str(&format!("{entry}\n"));
         }
         std::fs::write(&file, &data).unwrap();
-        let (_, now) = checked_proof(key.clone(), Some((&prior, "sid")))
+        let (_, now, _) = checked_proof(key.clone(), Some((&prior, "sid")))
             .ok()
             .unwrap();
         assert_ne!(now, prior);

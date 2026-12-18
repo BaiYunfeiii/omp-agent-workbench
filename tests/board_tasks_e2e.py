@@ -172,7 +172,7 @@ class BoardTasks(GatewayE2E):
         base = self.launch_config()
         self.launch_config = lambda: {**base, "boardWorker":base["worker"], "boardInheritApproval":True}
         self.start_gateway(launch=True)
-        data = {**self.submission(self.options()), "text":"Implement and verify"}
+        data = {**self.submission(self.options()), "text":"Implement and verify", "independentVerification":True}
         ticket = self.ok(self.post("submit",data))["ticketId"]
         self.wait_for("missing verifier", lambda: self.ticket(ticket)["state"] == "clarify")
         t = self.ticket(ticket)

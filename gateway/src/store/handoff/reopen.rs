@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek},
 };
 
 fn changed() -> Issue {
@@ -70,7 +70,7 @@ fn check_activity(
     tools: &mut HashSet<String>,
 ) -> Outcome<()> {
     if saved_question
-        && (matches!(entry.kind.as_str(), "message" | "custom_message")
+        && (entry.kind == "custom_message"
             || matches!(
                 entry.custom_type.as_deref(),
                 Some("omp-workbench-answer" | "omp-workbench-question" | "omp-workbench-saved")
@@ -129,14 +129,109 @@ fn check_activity(
     Ok(())
 }
 
+// OMP can rewrite only its fixed-size, padded title line on an otherwise
+// append-only journal. Reconstruct earlier slots from the session header and
+// recent rename records. Each candidate must prove the FULL old digest.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Title {
+    #[serde(rename = "type")]
+    kind: String,
+    v: u8,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    updated_at: String,
+    pad: String,
+}
+impl Title {
+    fn encode(mut self) -> Option<Vec<u8>> {
+        self.pad.clear();
+        self.title = self.title.chars().take(256).collect();
+        loop {
+            let mut slot = serde_json::to_vec(&self).ok()?;
+            slot.push(b'\n');
+            if slot.len() <= 256 {
+                let n = slot.len();
+                slot.splice(n - 3..n - 3, std::iter::repeat_n(b' ', 256 - n));
+                return Some(slot);
+            }
+            self.title.pop()?;
+        }
+    }
+}
+
+fn old_titles(mut f: impl Read) -> Outcome<Vec<Sha256>> {
+    let mut first = [0; 256];
+    if let Err(e) = f.read_exact(&mut first) {
+        return if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            Ok(vec![])
+        } else {
+            Err(Issue::io(e))
+        };
+    }
+    let Ok(slot) = serde_json::from_slice::<Title>(&first) else {
+        return Ok(vec![]);
+    };
+    if slot.kind != "title" || slot.v != 1 || slot.encode().as_deref() != Some(&first[..]) {
+        return Ok(vec![]);
+    }
+    #[derive(Deserialize)]
+    struct Meta {
+        #[serde(rename = "type")]
+        kind: String,
+        timestamp: Option<String>,
+        title: Option<String>,
+        source: Option<String>,
+        #[serde(rename = "titleSource")]
+        title_source: Option<String>,
+    }
+    let mut lines = BufReader::new(f);
+    let mut line = Vec::new();
+    let mut hashes = Vec::new();
+    while lines.read_until(b'\n', &mut line).map_err(Issue::io)? != 0 {
+        if let Ok(m) = serde_json::from_slice::<Meta>(&line)
+            && matches!(m.kind.as_str(), "title_change" | "session")
+            && let Some(stamp) = m.timestamp.filter(|s| s.len() <= 60)
+        {
+            let t = Title {
+                kind: "title".into(),
+                v: 1,
+                title: m.title.unwrap_or_default(),
+                source: if m.kind == "session" {
+                    m.title_source
+                } else {
+                    m.source
+                },
+                updated_at: stamp,
+                pad: String::new(),
+            };
+            if let Some(bytes) = t.encode()
+                && bytes != first
+            {
+                if hashes.len() == 4 {
+                    hashes.remove(1);
+                }
+                hashes.push(Sha256::new_with_prefix(bytes));
+            }
+        }
+        line.clear();
+    }
+    Ok(hashes)
+}
+
 pub(super) fn validate_append(
-    reader: impl Read,
+    mut reader: impl Read + Seek,
     len: u64,
     prior: &str,
     current: &str,
     session: &str,
     saved_question: bool,
-) -> Outcome<()> {
+) -> Outcome<bool> {
+    let mut titles = old_titles((&mut reader).take(len))?;
+    reader.rewind().map_err(Issue::io)?;
+    let mut first = true;
+    let mut chat = false;
     let mut reader = BufReader::new(reader.take(len + 1));
     let mut line = Vec::new();
     let mut hash = Sha256::new();
@@ -154,16 +249,22 @@ pub(super) fn validate_append(
         // Existing V21 databases have the old digest, but not the old
         // length. Test record boundaries, including a missing final LF.
         let body = line.strip_suffix(b"\n").unwrap_or(&line);
-        hash.update(body);
-        if !found && format!("{:x}", hash.clone().finalize()) == prior {
-            found = true;
-        }
-        if body.len() != line.len() {
-            hash.update(b"\n");
-            if !found && format!("{:x}", hash.clone().finalize()) == prior {
-                found = true;
+        for bytes in [body, &line[body.len()..]] {
+            if bytes.is_empty() {
+                continue;
+            }
+            hash.update(bytes);
+            if !found {
+                found = format!("{:x}", hash.clone().finalize()) == prior;
+                if !first {
+                    for h in &mut titles {
+                        h.update(bytes);
+                        found |= format!("{:x}", h.clone().finalize()) == prior;
+                    }
+                }
             }
         }
+        first = false;
         if body.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
@@ -215,6 +316,7 @@ pub(super) fn validate_append(
                 ));
             }
             check_activity(&entry, body, saved_question, &mut tools)?;
+            chat |= entry.kind == "message";
         }
         leaf = entry.active_leaf_id.unwrap_or(entry.id);
         if leaf.as_ref().is_some_and(|id| !seen.contains(id)) {
@@ -234,7 +336,7 @@ pub(super) fn validate_append(
     if !tools.is_empty() {
         return Err(pending());
     }
-    Ok(())
+    Ok(chat)
 }
 
 #[cfg(test)]
@@ -255,7 +357,7 @@ mod tests {
     fn allowed(suffix: &str, question: bool) -> bool {
         let data = format!("{ORIGINAL}{suffix}");
         validate_append(
-            data.as_bytes(),
+            std::io::Cursor::new(data.as_bytes()),
             data.len() as u64,
             &digest(ORIGINAL),
             &digest(&data),
@@ -306,8 +408,52 @@ mod tests {
             "{user}\n{}",
             event("d", "c", "session_exit", json!({"kind":"normal"}))
         );
-        assert!(!allowed(&suffix, true));
+        assert!(allowed(&suffix, true));
+        assert!(!allowed(
+            &event("c", "b", "omp-workbench-answer", json!({})),
+            true
+        ));
         assert!(allowed(&suffix, false));
+    }
+
+    #[test]
+    fn title_refresh_requires_the_complete_original_body() {
+        let title = |text: &str| {
+            String::from_utf8(
+                Title {
+                    kind: "title".into(),
+                    v: 1,
+                    title: text.into(),
+                    source: None,
+                    updated_at: "now".into(),
+                    pad: String::new(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let body = ORIGINAL.split_once('\n').unwrap().1.replace(
+            r#""type":"session""#,
+            r#""type":"session","timestamp":"now""#,
+        );
+        let prior = digest(&(title("") + &body));
+        let data = title("外部标题") + &body;
+        let check = |s: &str| {
+            validate_append(
+                std::io::Cursor::new(s.as_bytes()),
+                s.len() as u64,
+                &prior,
+                &digest(s),
+                "sid",
+                true,
+            )
+        };
+        assert_eq!(check(&data).ok(), Some(false));
+        assert!(check(&data.replace("assistant", "user")).is_err());
+        assert!(check(&data.replacen("   ", "  x", 1)).is_err());
+        let msg = json!({"type":"message","id":"c","parentId":"b","message":{"role":"user"}});
+        assert_eq!(check(&format!("{data}{msg}\n")).ok(), Some(true));
     }
 
     #[test]
@@ -350,7 +496,7 @@ mod tests {
         ] {
             assert!(
                 validate_append(
-                    data.as_bytes(),
+                    std::io::Cursor::new(data.as_bytes()),
                     data.len() as u64,
                     &before,
                     &now,

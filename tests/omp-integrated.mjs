@@ -20,6 +20,7 @@ const restartManual = process.argv.includes("--restart-manual");
 const boardApproval = process.argv.includes("--board-approval");
 const sleepTest=process.argv.includes("--auto-sleep");
 const finishRound=process.argv.includes("--finish-round")||process.argv.includes("--card-flow");
+const externalChat = process.argv.includes("--external-chat");
 const lifecycle = process.argv.includes("--session-lifecycle");
 const sharedDirectory = process.argv.includes("--shared-directory");
 const routerQuestion = process.argv.includes("--router-question");
@@ -122,6 +123,14 @@ await withTerminals(import.meta.path, root => {
     const last = messages.at(-1);
     const content = JSON.stringify(last?.content ?? "");
     const names = tools.map(t => t.function.name);
+    if(externalChat && last.role==="user" && !names.includes("workbench_report")){
+      for(const word of ["outsideone","outsidetwo"]){
+        if(content.includes(word) && content.length<160){
+          if(word==="outsidetwo")assert.ok(context.includes("response-outsideone"));
+          return completion({content:"response-"+word},"stop");
+        }
+      }
+    }
     if(lifecycle && guiProof && last.role==="user" && content.includes("resumetest") && names.includes("workbench_report")){
       modelEvidence.push({guiReply:true,history:context.includes("board-new-unique")});
       return completion({content:"Reply received in original conversation"},"stop");
@@ -138,6 +147,10 @@ await withTerminals(import.meta.path, root => {
             assert.equal(images.length,2,"missing or duplicated images after Router question");
             console.log("PASS two images delivered with the first real answer to the Router question");
           }
+        }
+        if(externalChat && follow==="firstanswer"){
+          assert.ok(context.includes("response-outsideone") && context.includes("response-outsidetwo"));
+          console.log("PASS both outside responses visible in the next real turn");
         }
         modelEvidence.push({follow});
         await Bun.sleep(1700);
@@ -384,9 +397,10 @@ await withTerminals(import.meta.path, root => {
         assert.ok(t.card.blocked);
         const action={ticketId:first,revision:t.revision,delivery:t.delivery.id,action:"accept",eventId:"approval-1"};
         const ok=await receive("/v2/board/review",action);
-        assert.equal(ok.status,200);
-        assert.equal((await read()).delivery.decision,"accept");
-        console.log("PASS native delivery auto-exit, four tools sampled and owner acceptance");
+        assert.equal(ok.status,409);
+        assert.equal((await read()).delivery.decision,null);
+        assert.equal(t.delivery.kind,"release");
+        console.log("PASS explicit queue release, four tools sampled, no verdict");
         if (process.argv.includes("--ticket-routing")) {
           const original = t.sessions[0];
           const submit = req => receive("/v2/board/submit",req);
@@ -394,7 +408,7 @@ await withTerminals(import.meta.path, root => {
           delete next.images;
           const offer = (await submit(next)).body.recommendation;
           assert.equal(offer.ticketId,first);
-          assert.ok(offer.completed);
+          assert.equal(offer.completed,false);
           assert.equal(modelEvidence.filter(e=>e.worker).length,1);
           const confirm = {...next,route:{choice:{offerId:offer.offerId,join:true}}};
           const reply = await submit(confirm);
@@ -425,7 +439,7 @@ await withTerminals(import.meta.path, root => {
           assert.equal(third.reopen,original.id);
           assert.notEqual(third.sessions[0].instance,original.instance);
           const info=(await receive("/v2/tickets/"+first+"/inspection")).body;
-          assert.deepEqual(info.history.map(d=>d.decision),[null,null,"accept"]);
+          assert.deepEqual(info.history.map(d=>d.decision),[null,null,null]);
           assert.equal(info.rounds.length,3);
           assert.equal(modelEvidence.filter(e=>e.worker).length,3);
           assert.equal((await snapshot()).tickets.length,1);
@@ -576,12 +590,33 @@ await withTerminals(import.meta.path, root => {
           const assertStep=async (fn,label)=>until(async()=>{const t=await read();return fn(t)&&t},async()=>({label,t:await read()}),115);
           // Only edit the fixture's private, closed JSONL. A sibling appends
           // the same two entry types and bytes, but points to an earlier node.
-          const appendFixture = async (before, savedQuestion) => {
+          const journal = () => {
             const folder=process.env.PI_CODING_AGENT_DIR;
             assert.ok(folder.startsWith(root));
             const paths=Array.from(new Bun.Glob("sessions/**/*"+original.id+".jsonl").scanSync({cwd:folder,absolute:true}));
             assert.equal(paths.length,1);
-            const [file]=paths;
+            return paths[0];
+          };
+          const outside = async () => {
+            const file=journal();
+            const before=Buffer.from(await Bun.file(file).arrayBuffer());
+            const other=await open(join("project","session fixture"),original.id);
+            assert.equal(other.initial.id,original.id);
+            for(const word of ["outsideone","outsidetwo"]){
+              other.write(word);
+              await until(async()=> (await Bun.file(file).text()).includes("response-"+word),read);
+              await Bun.sleep(550);
+            }
+            await other.close();
+            const bytes=Buffer.from(await Bun.file(file).arrayBuffer());
+            assert.ok(!bytes.subarray(0,256).equals(before.subarray(0,256)),"expected OMP to update its title");
+            assert.ok(bytes.subarray(256,before.length).equals(before.subarray(256)));
+            const suffix=bytes.subarray(before.length).toString().trim().split("\n").map(s=>JSON.parse(s));
+            assert.equal(suffix.at(-1).data.kind,"normal");
+            assert.equal(suffix.filter(r=>r.message?.role==="user").length,2);
+          };
+          const appendFixture = async (before, savedQuestion) => {
+            const file=journal();
             const bytes=Buffer.from(await Bun.file(file).arrayBuffer());
             const rows=bytes.toString().split("\n").filter(s=>s.trim()).map(s=>JSON.parse(s));
             const leaf=rows.at(-1);
@@ -613,7 +648,8 @@ await withTerminals(import.meta.path, root => {
               await refused(Buffer.concat([Buffer.from('{"type":\n'),tail({...extra,data:"x".repeat(270*1024)})]),"journal_json");
               await refused(tail({...extra,customType:"tool_execution_start",data:{toolCallId:"pending"}}),"pending_tools");
               if(savedQuestion) {
-                await refused(tail({type:"message",id:extra.id,parentId:leaf.id,timestamp,message:{role:"user",content:"external reply"}}),"question_changed");
+                await refused(tail({...extra,customType:"omp-workbench-answer"}),"question_changed");
+                await refused(tail({type:"message",id:extra.id,parentId:leaf.id,timestamp,message:{role:"user",content:"external reply"}}).subarray(0,-1),"journal_incomplete");
               }
             } finally {writeFileSync(file,bytes);}
             // Missing session_exit before the first assistant turn is valid
@@ -654,8 +690,13 @@ await withTerminals(import.meta.path, root => {
             }
             const active=await assertStep(t=>t.sessions[0].terminal?.viewing,"reopen");
             assert.equal((await post("reopen",action)).status,409);
-            assert.equal(active.state,before.state);
-            assert.equal(active.delivery?.decision,before.delivery?.decision);
+            if(externalChat && before.saved){
+              assert.equal(active.delivery.kind,"external_chat");
+              assert.equal(active.sessions[0].questions.length,0);
+              assert.ok(!active.saved);
+              assert.equal(modelEvidence.filter(e=>e.follow).length,0);
+            }else assert.equal(active.state,before.state);
+            assert.equal(active.delivery?.decision??null,before.delivery?.decision??null);
             assert.equal(active.sessions.length,1);
             assert.equal(active.sessions[0].id,original.id);
             assert.notEqual(active.sessions[0].instance,action.instanceId);
@@ -722,16 +763,25 @@ await withTerminals(import.meta.path, root => {
               assert.equal(initial.sessions[0].questions[0].id,original.questions[0].id);
               console.log("PASS automatic sleep in",Math.round((Date.now()-start)/1000),"seconds");
             }
-            await appendFixture(initial,true);
+            if(externalChat)await outside();
+            else await appendFixture(initial,true);
             await reopen(initial);
             await step(0,"");
             const again=await closed();
-            assert.equal(again.state,"parked",JSON.stringify(again));
-            assert.equal(again.saved.id,initial.saved.id);
+            if(externalChat){
+              assert.equal(again.state,"delivered");
+              assert.ok(!again.saved);
+              assert.equal((await post("reply",{ticketId:first,checkpoint:initial.saved.id,eventId:"expired",
+                revision:again.revision,answer:"do not send"})).status,409);
+              console.log("PASS title change, old question expired on attach and stale answer refused");
+            }else {
+              assert.equal(again.state,"parked",JSON.stringify(again));
+              assert.equal(again.saved.id,initial.saved.id);
+            }
             assert.deepEqual(again.resourceClaims, []);
             assert.equal(again.card.canReconcile, false);
             await reopen(again);
-            console.log("PASS saved, read only, released and re-opened");
+            console.log("PASS saved, viewed without sending, released and re-opened");
           }else if (!routerQuestion) {
             const q=original.questions[0];
             if(viaBoard){
@@ -744,25 +794,23 @@ await withTerminals(import.meta.path, root => {
           }
           await sent(1,"firstanswer");
           const second=await sent(2,"myreview");
-          const owner={ticketId:first,revision:second.revision,instance:second.sessions[0].instance,
-            delivery:second.delivery.id,action:"acceptExit",eventId:"accepted-v2"};
           if(viaBoard)await card("complete");
           else {
-            const response=finishRound ? await post("queue",{action:"finish",ticketId:first,revision:second.revision}) : await post("review",owner);
+            const response=await post("queue",{action:"finish",ticketId:first,revision:second.revision});
             assert.equal(response.status,200,JSON.stringify({response,t:await read()}));
           }
           await closed();
-          await assertStep(t=>finishRound?t.queue.finished:t.delivery?.decision==="accept","owner ended");
+          await assertStep(t=>t.queue.finished,"owner ended");
           const done=await read();
           await appendFixture(done,false);
-          assert.equal((await read()).delivery.decision,finishRound?null:"accept");
+          assert.equal((await read()).delivery.decision,null);
           await reopen(done);
           await step(3,"");
           const same=await closed();
           assert.equal(same.delivery.id,done.delivery.id);
-          assert.equal(same.delivery.decision,finishRound?null:"accept");
+          assert.equal(same.delivery.decision,null);
           assert.equal(modelEvidence.filter(m=>m.follow).length,2);
-          console.log("PASS completed, read only, same delivery, no new model call");
+          console.log("PASS finished, viewed, same activity, no new model call");
           await reopen(same);
           await sent(4,"morework");
           await step(5,"");
@@ -770,8 +818,9 @@ await withTerminals(import.meta.path, root => {
           assert.notEqual(last.delivery.id,done.delivery.id);
           assert.equal(last.delivery.decision,null);
           const audit=(await receive("/v2/tickets/"+first+"/inspection")).body;
-          assert.deepEqual(audit.history.map(d=>d.decision),[null,finishRound?null:"accept","revise"]);
-          if(finishRound)assert.equal(last.queue.finished,null);
+          assert.deepEqual(audit.history.map(d=>d.decision),Array(externalChat?4:3).fill(null));
+          if(externalChat)assert.equal(audit.history.at(-1).kind,"external_chat");
+          assert.equal(last.queue.finished,null);
           assert.equal(modelEvidence.filter(m=>m.router).length,1);
           assert.equal(modelEvidence.filter(m=>m.worker).length,routerQuestion?0:1);
           assert.deepEqual(modelEvidence.filter(m=>m.follow).map(m=>m.follow),["firstanswer","myreview","morework"]);

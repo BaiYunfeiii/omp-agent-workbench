@@ -71,7 +71,7 @@ export async function withTerminals(script, setup, test) {
         env: { ...process.env, ...env },
         args: ["--preload", guard, cli,
           ...(origin ? (nativeDiscovery ? [] : ["--tools", ask ? "ask" : "write"]) : ["--offline"]),
-          "--no-title", ...(!nativeDiscovery ? ["--no-skills", "--no-rules", "--no-context-files"] : []), "--no-lsp",
+          ...(process.argv.includes("--external-chat") ? [] : ["--no-title"]), ...(!nativeDiscovery ? ["--no-skills", "--no-rules", "--no-context-files"] : []), "--no-lsp",
           "--model", "fixture/unused", "--extension", extension,
           ...extraExtensions.flatMap(path => ["--extension", path]), ...extraArgs,
           ...(resume ? ["--resume",resume] : [])],

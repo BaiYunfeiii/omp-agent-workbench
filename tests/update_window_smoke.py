@@ -25,7 +25,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def bundle(entries, tag, schema=21):
+def bundle(entries, tag, schema=22):
     out = BytesIO()
     data = dict(entries)
     data["QUICKSTART.md"] = ("Update fixture " + tag).encode()
@@ -70,16 +70,16 @@ def run(driver, app, folder, scenario):
     files["omp-workbench.exe"] = driver.read_bytes()
     files["THIRD-PARTY-NOTICES.txt"] = b"fixture"
     previous = files
-    legacy_schema = 19 if os.environ.get("WORKBENCH_TEST_V19") else 18
+    legacy_schema = next((v for v in (21,19) if os.environ.get(f"WORKBENCH_TEST_V{v}")),18)
     old_gateway = os.environ.get(f"WORKBENCH_TEST_V{legacy_schema}")
     if scenario == "schema" and old_gateway:
         previous = dict(files)
         previous["app/omp-workbench-gateway.exe"] = Path(old_gateway).read_bytes()
-    before = bundle(previous, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", legacy_schema if scenario == "schema" else 21)
+    before = bundle(previous, "v0.1.5" if scenario in ("online","tray-online") else "v1.2.9", legacy_schema if scenario == "schema" else 22)
     with ZipFile(BytesIO(before)) as z:
         z.extractall(live)
     (live / "unrelated.txt").write_text("preserve me")
-    official = bundle(files, new_version, 999 if scenario == "migration" else 21)
+    official = bundle(files, new_version, 999 if scenario == "migration" else 22)
     data = folder / "OMP-Agent-Workbench"
     (data / "updates").mkdir(parents=True)
     sha = digest(official)
@@ -506,8 +506,11 @@ def run(driver, app, folder, scenario):
                         assert (backups[0] / key).read_bytes() == archive.read(key)
                 time.sleep(2)
             else:
-                wait(lambda:panel()==q and "未完成安装" in message(q),"inline error",55)
-                why = message(q)
+                # Windows publishes the banner and its detail in separate controls.
+                def failure_text():
+                    text=message(q) if panel()==q else ""
+                    return text if "未完成安装" in text and "正在备份" not in text else None
+                why=wait(failure_text,"inline error and reason",55)
                 print("Expected refusal", scenario, why[:90])
                 if locked:
                     locked.close()
@@ -545,7 +548,7 @@ def run(driver, app, folder, scenario):
                         return conn.execute("SELECT max(version) FROM refinery_schema_history").fetchone()[0]
                     finally:
                         conn.close()
-                assert schema(db)==21
+                assert schema(db)==22
                 if old_gateway:
                     assert schema(snapshots[0]) == legacy_schema
             snapshot = request(prefix, "/v2/snapshot", control).body

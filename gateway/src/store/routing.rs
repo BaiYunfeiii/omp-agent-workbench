@@ -238,7 +238,7 @@ const ELIGIBLE: &str = "
     AND (t.paused=0 OR (b.config_key IS NULL AND t.state='queued'))
     AND t.state IN ('working','delivered','queued','routing','ready','verifying','waiting_children','waiting_deployment','verification_ready')
     AND NOT EXISTS (SELECT 1 FROM runs WHERE ticket_id=t.id AND state='unknown')
-    AND NOT EXISTS (SELECT 1 FROM deliveries WHERE ticket=t.id AND needs_check)";
+    AND NOT EXISTS (SELECT 1 FROM activities WHERE ticket=t.id AND needs_check)";
 
 fn candidate(
     db: &Connection,
@@ -282,10 +282,10 @@ fn eligible(
 fn offer(db: &Connection, input: &board::Submission, location: &str) -> Result<Offer> {
     let mut row=db.query_row("SELECT o.nonce,t.id,t.title,o.reason,
             (SELECT count(*) FROM sessions WHERE ticket_id=t.id),
-            t.state='delivered' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id) AND d.disposition='accept')
+            t.state='delivered' AND EXISTS(SELECT 1 FROM activities d WHERE d.id=(SELECT max(id) FROM activities WHERE ticket=t.id) AND d.disposition='accept')
         FROM route_offers o JOIN tickets t ON t.id=o.ticket WHERE o.event_id=?1 AND o.location_key=?2
         AND o.decision_revision=t.decision_revision AND o.move_seq IS t.move_seq
-        AND o.accepted IS (SELECT max(id) FROM deliveries WHERE ticket=t.id AND disposition='accept')",
+        AND o.accepted IS (SELECT max(id) FROM activities WHERE ticket=t.id AND disposition='accept')",
         params![input.event_id,location],|r|Ok(Offer{offer_id:r.get(0)?,ticket_id:r.get(1)?,title:r.get(2)?,reason:r.get(3)?,sessions:r.get(4)?,completed:r.get(5)?})).optional()?.ok_or(Failure::Conflict)?;
     if !eligible(db, &row.ticket_id, location, input)? {
         return Err(Failure::Conflict);
@@ -416,7 +416,7 @@ pub fn resolve(
     }
     if let Some((target, why)) = candidate(db, input, location)? {
         db.execute("INSERT INTO route_offers(event_id,nonce,request,ticket,location_key,decision_revision,move_seq,reason,accepted)
-            SELECT ?1,?2,?3,id,?4,decision_revision,move_seq,?5,(SELECT max(id) FROM deliveries WHERE ticket=?6 AND disposition='accept') FROM tickets WHERE id=?6",
+            SELECT ?1,?2,?3,id,?4,decision_revision,move_seq,?5,(SELECT max(id) FROM activities WHERE ticket=?6 AND disposition='accept') FROM tickets WHERE id=?6",
             params![input.event_id,id(),fingerprint(input),location,why,target])?;
         return Ok(Destination::Offer(offer(db, input, location)?));
     }
@@ -472,12 +472,36 @@ pub fn queued(db: &Connection, id: &str) -> rusqlite::Result<i64> {
         |r| r.get(0),
     )
 }
+// A response is safe to show and to put to sleep. Only an explicit release
+// on THIS request allows an automatic handoff. An old Worker cannot tell us
+// whether its "deliver" was a question or an actual return of execution.
+pub fn held_head(db: &Connection, ticket: &str) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT min(x.seq) FROM ticket_routes x JOIN tickets t ON t.id=x.ticket
+        JOIN board_targets b ON b.ticket_id=t.id
+        JOIN activities a ON a.id=(SELECT max(id) FROM activities WHERE ticket=t.id)
+        WHERE x.ticket=?1 AND x.state='queued' AND t.state='delivered' AND t.finished_at IS NULL
+          AND (a.event_id IS NOT b.event_id OR a.kind NOT IN ('release','verified'))",
+        [ticket],
+        |r| r.get(0),
+    )
+}
+
 pub fn advance(db: &Connection) -> Result<()> {
+    advance_ready(db, None)
+}
+
+// An owner release is an immediate, versioned transition for exactly one
+// queued request. Never persist a release that can be inherited by another.
+pub(super) fn advance_ready(db: &Connection, owner: Option<(&str, i64)>) -> Result<()> {
     let mut q=db.prepare("SELECT x.seq,x.ticket,x.actor,x.event_id,x.resume_id,x.stamp,d.id
         FROM ticket_routes x JOIN tickets t ON x.ticket=t.id
-        JOIN deliveries d ON d.id=(SELECT max(id) FROM deliveries WHERE ticket=t.id)
+        JOIN activities d ON d.id=(SELECT max(id) FROM activities WHERE ticket=t.id)
+        LEFT JOIN board_targets b ON b.ticket_id=t.id
         WHERE x.state='queued' AND t.visibility='board' AND t.state='delivered'
-        AND t.finished_at IS NULL AND t.queue_mode IN ('normal','auto') AND t.paused=0 AND x.decision_revision=t.decision_revision AND NOT d.needs_check
+        AND ((?2 IS NULL AND (b.ticket_id IS NULL OR (d.event_id=b.event_id AND d.kind IN ('release','verified'))))
+          OR (t.id=?2 AND x.seq=?3 AND b.ticket_id IS NOT NULL AND x.actor='board'))
+        AND t.finished_at IS NULL AND (?2 IS NOT NULL OR t.queue_mode IN ('normal','auto')) AND t.paused=0 AND x.decision_revision=t.decision_revision AND NOT d.needs_check
         AND x.seq=(SELECT min(seq) FROM ticket_routes WHERE ticket=t.id AND state='queued')
         AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
         AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs r ON r.token=c.run_token WHERE r.ticket_id=t.id)
@@ -486,24 +510,37 @@ pub fn advance(db: &Connection) -> Result<()> {
         AND NOT EXISTS(SELECT 1 FROM ticket_children WHERE ticket_id=t.id AND state NOT IN ('completed','stopped'))
         AND NOT EXISTS(SELECT 1 FROM sessions WHERE ticket_id=t.id AND seen>=?1)")?;
     let ready = q
-        .query_map([now() - LEASE_SECONDS], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })?
+        .query_map(
+            params![
+                now() - LEASE_SECONDS,
+                owner.map(|v| v.0),
+                owner.map(|v| v.1)
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    if owner.is_some() && ready.len() != 1 {
+        return Err(Failure::Conflict);
+    }
     for (seq, ticket, actor, event, resume, stamp, delivery) in ready {
         if actor == "board" {
             let changed=db.execute("UPDATE board_targets SET event_id=?2, request_text=(SELECT json_extract(body,'$.text') FROM board_submissions WHERE ticket_id=?1 AND event_id=?2),
                 resume_id=?3,stamp=?4 WHERE ticket_id=?1 AND resume_id IS NULL AND EXISTS(SELECT 1 FROM ticket_routes x WHERE x.seq=?5 AND (x.config IS NULL OR x.config=board_targets.config_key))",
                 params![ticket,event,resume,stamp,seq])?;
             if changed != 1 {
+                if owner.is_some() {
+                    return Err(Failure::Conflict);
+                }
                 continue;
             }
         }
@@ -556,7 +593,7 @@ pub fn intake(
           AND NOT EXISTS(SELECT 1 FROM worker_info w JOIN runs r ON r.token=w.run WHERE r.ticket_id=t.id AND w.config_key<>?8))",
         params![ticket,actor.name(),event.scope.unwrap_or(Scope::Research).name(),profile.map(|p|&p.id),profile.map(|p|&p.pin),event.cwd,event.project_id,config],|r|r.get(0))?;
     let queued=same && !event.paused && config.is_some() && db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM deliveries WHERE ticket=?1 AND disposition='accept' AND id=(SELECT max(id) FROM deliveries WHERE ticket=?1))",
+        "SELECT NOT EXISTS(SELECT 1 FROM activities WHERE ticket=?1 AND disposition='accept' AND id=(SELECT max(id) FROM activities WHERE ticket=?1))",
         [ticket],|r|r.get::<_,bool>(0))?;
     let why = if queued {
         "外部工单匹配，按原来源和授权继续。"
@@ -619,14 +656,14 @@ pub fn resume_digest(
         WHERE s.id=?1 AND t.id=?2 AND s.cwd=?3 AND b.cwd=s.cwd AND s.seen<0 AND s.file IS NOT NULL
         AND r.state='done' AND r.role='worker' AND i.source='boardWorker' AND i.config_key=?4 AND b.config_key=?4
         AND length(i.journal_digest)=64 AND t.visibility='board' AND t.state='delivered' AND NOT t.paused
-        AND b.resume_id IS NULL AND EXISTS(SELECT 1 FROM deliveries WHERE ticket=t.id AND session_id=s.id AND NOT needs_check)
+        AND b.resume_id IS NULL AND EXISTS(SELECT 1 FROM activities WHERE ticket=t.id AND session_id=s.id AND NOT needs_check)
         AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=s.id AND ticket_id<>t.id)
         AND NOT EXISTS(SELECT 1 FROM sessions WHERE ticket_id=t.id AND seen>=?5)
         AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
         AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending)
         AND NOT EXISTS(SELECT 1 FROM ticket_routes WHERE ticket=t.id AND state='queued')
         AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs v ON v.token=c.run_token WHERE v.ticket_id=t.id)
-        AND NOT EXISTS(SELECT 1 FROM deliveries WHERE ticket=t.id AND needs_check)",
+        AND NOT EXISTS(SELECT 1 FROM activities WHERE ticket=t.id AND needs_check)",
         params![item.session_id,item.ticket_id,item.cwd,config,now()-LEASE_SECONDS],|r|r.get(0)).optional()?)
 }
 

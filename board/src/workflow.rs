@@ -64,7 +64,7 @@ impl Workflow {
 pub(super) fn caption(op: &str) -> &'static str {
     match op {
         "defer" => "已安排空闲后退出",
-        "leave" => "已请求结束会话，保留成果",
+        "leave" => "已请求结束会话，保留对话",
         "cancelExit" => "已撤回退出请求",
         "withdraw" => "已撤回排队的会话，当前会话不受影响。",
         "interrupt" => "正在中断本次会话，请核对改动",
@@ -111,7 +111,7 @@ fn draft_key(t: &Ticket, kind: &str, flow: &Workflow) -> String {
     format!("{}/{}/{}", t.id, kind, id)
 }
 fn target(t: &Ticket) -> Option<&Session> {
-    t.reviewing_session()
+    t.reply_session()
 }
 fn review_action(
     t: &Ticket,
@@ -430,10 +430,14 @@ impl Board {
                 cx,
             ));
         }
-        if t.queued_sessions > 0 && t.state == "delivered" && !t.deferred() {
+        if t.queued_sessions > 0
+            && t.held_head().is_none()
+            && t.state == "delivered"
+            && !t.deferred()
+        {
             return bar.child(self.task_button(t, "route", "分派记录", false, cx));
         }
-        if t.pending_review() {
+        if t.has_reply() {
             if let Some(a) = t.conversation() {
                 return bar.child(self.act_button(
                     t,
@@ -444,7 +448,7 @@ impl Board {
                     cx,
                 ));
             }
-            return bar.child(self.task_button(t, "task", "查看成果", false, cx));
+            return bar.child(self.task_button(t, "task", "查看回复", false, cx));
         }
         if t.saved.as_ref().is_some_and(|s| s.status == "saved") {
             return if let Some(a) = t.conversation() {
@@ -705,16 +709,16 @@ impl Board {
             .unwrap_or(if d.verified {
                 "独立验证已通过，详见下方验证记录。"
             } else {
-                "旧版未记录成果摘要，请核对原会话。"
+                "请在原会话中查看详情。"
             });
-        let title = if d.submitted.is_none() {
-            "旧版交付记录"
-        } else if t.pending_review() {
-            "本次成果"
-        } else if t.accepted() {
-            "上次成果"
+        let title = if matches!(d.kind.as_str(), "external_chat" | "idle") {
+            "会话动态"
+        } else if d.verified {
+            "验证结果"
+        } else if t.has_reply() {
+            "最新回复"
         } else {
-            "上一次成果"
+            "上次回复"
         };
         let mut top = row()
             .gap(px(10.))
@@ -726,7 +730,7 @@ impl Board {
         body = body
             .child(top.child(self.copy_button(
                 "copy-delivery",
-                "复制成果",
+                "复制内容",
                 summary.to_string(),
                 cx,
             )))
@@ -738,12 +742,12 @@ impl Board {
                     .whitespace_normal(),
             );
         if let Some(answer) = &d.feedback {
-            body = body.child(text("你的修改意见", 13., TEAL)).child(
+            body = body.child(text("旧版修改意见", 13., TEAL)).child(
                 self.selectable("feedback", answer.clone(), 14., INK, cx)
                     .whitespace_normal(),
             );
         }
-        if t.pending_review() {
+        if t.has_reply() {
             let running = t.card.as_ref().is_some_and(|c| c.running > 0);
             let note = if d.needs_check {
                 Some("请先检查已有改动。")
@@ -887,7 +891,7 @@ impl Board {
                 t.working_directory.is_some()
                     && matches!(t.state.as_str(), "queued" | "review" | "clarify" | "failed"),
             ),
-            ("history", "成果记录", t.delivery.is_some()),
+            ("history", "活动记录", t.delivery.is_some()),
         ] {
             if visible {
                 tabs = tabs.child(self.task_button(t, key, label, self.flow.tab == key, cx))
@@ -1040,14 +1044,23 @@ impl Board {
         }
         if self.flow.tab == "history" {
             for d in info["history"].as_array().into_iter().flatten() {
-                let label = match val(d, "decision") {
-                    "revise" | "" if d["continued"] == true && d["feedback"].is_null() => {
-                        "已继续处理"
-                    }
-                    "accept" => "已完成",
-                    "abandon" => "已停止",
-                    "revise" => "已要求修改",
-                    _ => "已提交",
+                let label = match val(d, "kind") {
+                    "reply" => "Agent 回复",
+                    "release" => "本轮结束",
+                    "external_chat" => "外部续聊",
+                    "idle" => "会话退出",
+                    "verified" => "独立验证通过",
+                    _ => match val(d, "decision") {
+                        "accept" => "旧版已确认",
+                        "abandon" => "旧版已停止",
+                        "revise" if !d["feedback"].is_null() => "旧版修改意见",
+                        _ if d["continued"] == true => "已继续处理",
+                        _ => "历史回复",
+                    },
+                };
+                let label = match d["sessionId"].as_str() {
+                    Some(s) => format!("{label}　会话 {}", short_id(s)),
+                    None => label.to_owned(),
                 };
                 body = body.child(text(
                     format!(
@@ -1304,7 +1317,7 @@ impl Board {
                 if r["native"] != true {
                     "自定义 Router，未注入原生分派指令。"
                 } else if val(r, "scope") == "agent" {
-                    "按本人原话判断工作步骤。一般工作含文档写作用 dispatch。明确要求修改代码并验证用 implement，不能仅凭引文或历史推断许可。缺少必要决定时用 clarify，reason 直接写给本人的问题。"
+                    "看板任务默认用 dispatch，把原话交给主会话。实施、自测、追问和如何工作由主会话负责。只有无法确定委托目标或投递范围时才用 clarify，reason 写明需要本人回答的问题。"
                 } else {
                     "原生 OMP 单次分派，禁用工具。"
                 }

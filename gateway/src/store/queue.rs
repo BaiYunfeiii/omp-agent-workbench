@@ -10,6 +10,7 @@ pub struct Change {
     revision: i64,
     action: String,
     order_revision: Option<i64>,
+    head: Option<i64>,
     anchor: Option<String>,
     #[serde(default)]
     after: bool,
@@ -25,12 +26,13 @@ pub struct Position {
     next: bool,
     inspecting: bool,
     pub(super) up_next: bool,
+    pub(super) held_head: Option<i64>,
 }
 
 pub fn position(db: &Connection, id: &str) -> Result<Position> {
     Ok(db.query_row("SELECT queue_pos,queue_mode,finished_at,EXISTS(SELECT 1 FROM next_requests WHERE ticket=t.id),
           EXISTS(SELECT 1 FROM conversation_opens o JOIN runs r ON o.run=r.token WHERE r.ticket_id=t.id AND o.ending IS NOT NULL)
-          FROM tickets t WHERE id=?1",[id],|r|Ok(Position{pos:r.get(0)?,mode:r.get(1)?,finished:r.get(2)?,next:r.get(3)?,inspecting:r.get(4)?,up_next:false}))?)
+          FROM tickets t WHERE id=?1",[id],|r|Ok(Position{pos:r.get(0)?,mode:r.get(1)?,finished:r.get(2)?,next:r.get(3)?,inspecting:r.get(4)?,up_next:false,held_head:routing::held_head(db,id)?}))?)
 }
 
 pub fn order(db: &Connection) -> rusqlite::Result<i64> {
@@ -94,12 +96,23 @@ impl Store {
               EXISTS(SELECT 1 FROM questions WHERE ticket_id=t.id AND pending) OR state IN ('parked','clarify','failed','review','unknown')
               OR (state='delivered' AND NOT EXISTS(SELECT 1 FROM ticket_routes WHERE ticket=t.id AND state='queued'))
               OR EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state='unknown'),
-              state='delivered' AND coalesce((SELECT disposition='accept' FROM deliveries WHERE ticket=t.id ORDER BY id DESC LIMIT 1),0),paused
+              state='delivered' AND coalesce((SELECT disposition='accept' FROM activities WHERE ticket=t.id ORDER BY id DESC LIMIT 1),0),paused
              FROM tickets t WHERE id=?1 AND visibility='board' AND revision=?2",
             params![ticket,c.revision],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or(Failure::Conflict)?;
+        let held = routing::held_head(&tx, ticket)?;
+        let needs = needs || held.is_some();
         let done = ended || state == "stopped" || accepted;
         let queued = mode != "normal" || matches!(state.as_str(), "queued" | "ready");
         match c.action.as_str() {
+            // A historical acceptance still appears under Ended. It must not
+            // strand a newly confirmed request or release it automatically.
+            "advance" if !ended && !paused && held.is_some() && held == c.head => {
+                let l = launch
+                    .filter(|l| l.board_enabled())
+                    .ok_or(Failure::Conflict)?;
+                board::target(&tx, ticket, l)?.ok_or(Failure::Conflict)?;
+                routing::advance_ready(&tx, Some((ticket, held.unwrap())))?;
+            }
             "finish" if !done => finish(&tx, ticket)?,
             "continue" if done => {
                 if position(&tx, ticket)?.next {
@@ -266,7 +279,7 @@ pub fn advance(db: &Connection, l: &Launch) -> Result<()> {
          AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id=t.id AND state<>'done')
          AND NOT EXISTS(SELECT 1 FROM sessions WHERE ticket_id=t.id AND seen>=?2)
          AND NOT EXISTS(SELECT 1 FROM run_effect_claims c JOIN runs r ON c.run_token=r.token WHERE r.ticket_id=t.id)
-         AND NOT EXISTS(SELECT 1 FROM deliveries WHERE ticket=t.id AND needs_check)")?;
+         AND NOT EXISTS(SELECT 1 FROM activities WHERE ticket=t.id AND needs_check)")?;
     let ready = q
         .query_map(params![l.config_key, now() - LEASE_SECONDS], |r| {
             Ok((

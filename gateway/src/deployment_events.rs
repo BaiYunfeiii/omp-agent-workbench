@@ -133,7 +133,7 @@ pub fn accept(tx: &Transaction<'_>, event: &DeploymentEvent) -> Result<(Deployme
         .query_row(
             "SELECT d.verification_id FROM deployment_waits d JOIN ticket_verifications v
              ON v.id=d.verification_id JOIN tickets t ON t.id=v.ticket_id
-             WHERE t.id=?1 AND t.state='waiting_deployment' AND t.scope='implement'
+             WHERE t.id=?1 AND t.state='waiting_deployment' AND (t.scope='implement' OR EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=t.id AND b.verification_required=1)) AND v.retired=0
              AND d.receipt_id IS NULL AND v.assessment IS NULL AND v.verifier_run IS NULL
              AND v.basis=v.current_basis AND json_extract(v.basis, '$.decisionRevision')=t.decision_revision
              AND v.integration=?2 AND json_extract(v.basis, '$.environment')=?3
@@ -225,7 +225,7 @@ mod tests {
             .unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE ticket_verifications ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE ticket_verifications ADD COLUMN retired INTEGER NOT NULL DEFAULT 0; CREATE TABLE board_targets(ticket_id TEXT,verification_required INTEGER);",
             )
             .unwrap();
         connection

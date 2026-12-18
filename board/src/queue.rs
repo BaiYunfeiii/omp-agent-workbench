@@ -318,7 +318,7 @@ impl Board {
                     );
                 }
             }
-            if !t.deferred() && t.paused != Some(true) {
+            if !t.deferred() && t.paused != Some(true) && t.held_head().is_none() {
                 line = line.child(if q.mode == "manual" {
                     action("auto", "加入排队", true)
                 } else {
@@ -363,7 +363,7 @@ impl Board {
         } else if t.lane() != 3 || t.deferred() || t.paused == Some(true) {
             line = line.child(self.live_actions(t, cx))
         }
-        line.child(action("finish", "完成", t.pending_review()))
+        line.child(action("finish", "完成", t.has_reply()))
     }
     pub(super) fn dismiss_queue(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.save_edit(cx).is_err() {

@@ -1,8 +1,10 @@
 # 工作台管调度，OMP 管对话
 
-2026-12-18 · B103 职责审查 · 基线 [v0.1.18](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.18) · [D65 分工建议](../../architecture.md#d65-工作台与-omp-的职责分工提议)
+2026-12-18 · B103 职责审查 · 基线 [v0.1.18](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.18) · [D65 分工](../../architecture.md#d65-工作台与-omp-的职责分工)
 
-**本人决定这件事还做不做。Agent 根据上下文理解下一句话。工作台只需知道哪件事、哪个会话、该不该启动、是否需要本人处理。** 这是本轮确认的方向。下文的改造顺序和交互仍是建议，正式程序未改。
+**本人决定这件事还做不做。Agent 根据上下文理解下一句话。工作台只需知道哪件事、哪个会话、该不该启动、是否需要本人处理。** v0.1.19 已按此方向落地。下文保留基于 v0.1.18 的审查和反例。当前结果见[对话和调度联测](../../verification.md#对话和调度)，实际操作见[同卡排队和对话](../../releases/board-tasks.md#同卡排队和对话)。
+
+复测本版可运行 `python -B experiments/terminal/scheduling_audit.py "解压目录\app\omp-workbench-gateway.exe" --current`。不带最后的参数时按旧版协议复现基线。
 
 ## 三个能看见后果的例子
 

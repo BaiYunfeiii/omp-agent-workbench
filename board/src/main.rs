@@ -998,7 +998,7 @@ impl Board {
                             _ => ("设置已保存".into(), false),
                         },
                         Err(Problem::Stale) if matches!(action, Action::Review { .. }) => (
-                            "本次未能确认操作，请检查会话、成果版本和配置后重试。".into(),
+                            "任务有变化，请核对当前会话和配置后重试。".into(),
                             true,
                         ),
                         Err(problem) => (problem.message().into(), true),
@@ -1258,7 +1258,7 @@ impl Board {
             "failed" => 0xa53024,
             _ if ticket.deferred() || ticket.lane() == 0 => AMBER,
             _ if ticket.ended() => TEAL,
-            "delivered" if ticket.is_delivered() => TEAL,
+            "delivered" if ticket.has_result() => TEAL,
             "clarify" | "delivered" | "review" => AMBER,
             "stopped" => MUTED,
             _ if ticket.paused == Some(true) => PURPLE,
@@ -1748,17 +1748,19 @@ impl Board {
                 )
             })
             .when(ticket.queued_sessions > 0, |body| {
-                body.child(
-                    text(
-                        format!(
-                            "{} 个新会话等候分派，当前工作和待答会保留。",
-                            ticket.queued_sessions
-                        ),
-                        13.,
-                        TEAL,
-                    )
-                    .whitespace_normal(),
-                )
+                let held=ticket.held_head();
+                let mut bar=row().gap(px(8.)).child(text(if held.is_some(){
+                    format!("还有 {} 项未启动",ticket.queued_sessions)
+                }else{format!("{} 项等待分派",ticket.queued_sessions)},13.,TEAL).flex_1());
+                if let Some(head)=held
+                    && ticket.paused!=Some(true)
+                    && ticket.card.as_ref().is_some_and(|c|c.running==0 && c.unknown==0 && !c.can_reconcile)
+                    && ticket.questions().next().is_none() && ticket.resource_claims.is_empty(){
+                    let action=Action::Queue{ticket:ticket.id.clone(),revision:ticket.revision,op:"advance",
+                        body:serde_json::json!({"ticketId":ticket.id,"revision":ticket.revision,"action":"advance","head":head})};
+                    bar=bar.child(self.act_button(ticket,"advance","让下一项排队",action,false,cx));
+                }
+                body.child(bar)
             })
             .when(ticket.delivery.is_some(), |body| {
                 body.child(self.delivery_body(ticket, cx))
@@ -1825,7 +1827,7 @@ impl Board {
             })
             .when(
                 (ticket.state == "clarify" && pending == 0)
-                    || (ticket.is_delivered() && ticket.delivery.is_none()),
+                    || (ticket.has_result() && ticket.delivery.is_none()),
                 |body| {
                     body.when_some(
                         ticket

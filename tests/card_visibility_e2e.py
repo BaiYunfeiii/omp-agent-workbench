@@ -246,7 +246,7 @@ class CardLifecycle(BoardTasks):
         self.kill_gateway()
         self.assertEqual(self.migration_history()[-1][0], 14)
         self.start_gateway()
-        self.assertEqual(self.migration_history()[-1][0], 21)
+        self.assertEqual(self.migration_history()[-1][0], 22)
         self.assertEqual(self.ok(self.post("submit", data)), receipt)
         self.assertEqual(self.options(),dict(cfg,idleMinutes=10))
         self.assertTrue(self.ticket(ticket)["card"]["firstStart"])

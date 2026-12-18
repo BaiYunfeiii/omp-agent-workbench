@@ -148,7 +148,7 @@ class Backlog(Conversation):
         self.ok(self.report(ref,"inactive"))
         self.kill_gateway()
         self.start_gateway(launch=True)
-        self.assertEqual(self.migration_history()[-1][0],21)
+        self.assertEqual(self.migration_history()[-1][0],22)
         self.ok(self.edit(ticket,"continue",text="Fresh instruction"))
         self.wait_for("new delivery",lambda:self.ticket(ticket)["state"]=="delivered")
         self.assertEqual(self.by_session(ticket)[ref["sessionId"]]["questions"],[])

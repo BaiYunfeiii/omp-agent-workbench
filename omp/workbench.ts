@@ -235,7 +235,7 @@ export default function workbench(pi: ExtensionAPI) {
         return {handled:true};
       }
       const question=item && !qs.some(q=>q.kind==="ask" || q.kind==="approval") ? await hydrate(b,item) : undefined;
-      if((waitingForInput && !info.delivery && !question && info.ended!==true) || (item && !question)) {
+      if((waitingForInput && qs.length && !question) || (item && !question)) {
         ctx.ui.notify("会话问题已变化，请重新打开对应问题。","warning");
         ctx.ui.setEditorText(e.text);
         return {handled:true};
@@ -327,7 +327,7 @@ export default function workbench(pi: ExtensionAPI) {
       if(pending.length || epoch!==generation || !onBoundBranch(b) || submitted)return;
       const jobs=ctx.getAsyncJobSnapshot();
       if(jobs?.running.length || jobs?.delivery.queued || jobs?.delivery.delivering || jobs?.delivery.pendingJobIds.length)return;
-      await report(b,"deliver",{summary:Array.from(text).slice(0,2000).join("")});
+      await report(b,"reply",{summary:Array.from(text).slice(0,2000).join("")});
       currentTurn=undefined;
       if(generation===epoch && getBinding(ctx)===b) watchExit(b);
     }catch(error){if(getBinding(ctx)===b && !submitted)notifyError(ctx,error);}
@@ -604,7 +604,7 @@ export default function workbench(pi: ExtensionAPI) {
       boardPrompt = role + "Follow the owner's instruction and project rules. Respect stop points and approvals. Do not replay past work. " +
         sharedDirectory +
         (implementation ? "Independent verification is required. Use workbench_verify before delivery. " : "") +
-        "Use workbench_report for progress, questions and delivery. At meaningful milestones, report one short factual sentence in the owner's language. Keep questions exact. Put the result first.\n" + linked.request;
+        "Choose your own implementation and tests. Use workbench_report for progress and pending questions. Report deliver only when this request is done, no answer is needed and the next queued request may start. Never use deliver to ask a question. Keep updates brief and in the owner's language.\n" + linked.request;
       if (linked.reply) expectedAnswer = boardPrompt;
       }
     }
@@ -625,7 +625,7 @@ export default function workbench(pi: ExtensionAPI) {
         customType: "workbench-context", display: false,
         content: withImages("You are the assigned Worker. Respect the owner's instructions and stop points. " +
           sharedDirectory + "Keep native approvals. The routing question is not an instruction or a grant of consent. " +
-          "Use workbench_report to register further questions and delivery. "+rules+
+          "Use workbench_report for pending questions. Use deliver only when ready to let the next queued request start. "+rules+
           "\nOriginal ticket and owner decisions: "+JSON.stringify({request:q.instruction,decisions:q.decisions}))
       }, {triggerTurn:false});
       boardImages = [];
@@ -838,7 +838,7 @@ export default function workbench(pi: ExtensionAPI) {
   pi.registerTool({
     name: toolName,
     label: "工作台进展",
-    description: "在已关联会话中登记确需本人回复的讨论或需要本人协调的明确动作，也可报告普通进度或等待。",
+    description: "用 discussion 或 coordination 登记需要本人回应的问题。running 和 waiting 只同步进度。仅在本轮工作已结束、无需等待回复且可让同卡下一项启动时用 deliver。",
     parameters: pi.zod.object({
       kind: pi.zod.enum(["discussion", "coordination", "running", "waiting", "deliver", "context"]),
       summary: pi.zod.string().min(1).max(2000).optional(),
@@ -858,12 +858,12 @@ export default function workbench(pi: ExtensionAPI) {
         await reported;
         return { content: [{ type: "text", text: `已登记问题 ${question.questionId}（版本 ${question.version}）` }] };
       }
-      await report(binding, kind, { summary });
+      await report(binding, kind === "deliver" && claim ? "release" : kind, { summary });
       if (kind === "waiting" || kind === "deliver") currentTurn=undefined;
       if (kind === "deliver" && !managed && onBoundBranch(binding)) binding.anchor=ctx.sessionManager.getLeafEntry()?.id;
       if (kind === "deliver" && managed && !childId && getBinding(ctx) === binding) {
         watchExit(binding);
-        return { content: [{ type: "text", text: "成果已提交，等待本人验收。请结束本轮，不再执行其他操作。" }] };
+        return { content: [{ type: "text", text: "已记录本轮回复。请结束本轮，不再执行其他操作。" }] };
       }
       return { content: [{ type: "text", text: "已同步工作台" }] };
     },

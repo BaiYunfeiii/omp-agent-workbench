@@ -145,7 +145,7 @@ def host(folder, package, standalone, gui):
         args.append("--shared-directory")
     if "--image-task" in sys.argv:
         args.append("--image-task")
-    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
+    args.extend(a for a in sys.argv if a in ("--follow","--park-open","--external-chat","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
     args.extend(a for a in sys.argv if a.startswith("--previous-gateway="))
     if "--card-summary" in sys.argv:
         args=[arg for arg in args if arg not in ("--session-lifecycle","--viewer-test","--drive-window")]
@@ -256,7 +256,7 @@ def exercise(folder, package, standalone, gui):
         for value in sys.argv:
             if value.startswith("--previous-gateway="):
                 command.append("--previous-gateway=" + str(Path(value.split("=",1)[1]).resolve(strict=True)))
-    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
+    command.extend(a for a in sys.argv if a in ("--follow","--park-open","--external-chat","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
     with desktop.desktop() as (name, desk), desktop.launch(name, command, folder, False) as (_, pid, _):
 
         def signal(key):

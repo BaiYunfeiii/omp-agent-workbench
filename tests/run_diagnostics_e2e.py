@@ -285,7 +285,7 @@ class Diagnostics(BoardTasks):
         self.kill_gateway()
         self.assertEqual(self.migration_history()[-1][0], 16)
         self.start_gateway(launch=True)
-        self.assertEqual(self.migration_history()[-1][0], 21)
+        self.assertEqual(self.migration_history()[-1][0], 22)
         self.assertEqual(self.history(old), {"legacyStage": "分派", "attempts": []})
         self.assertNotIn("errorSummary", self.ticket(old))
         self.failed(self.submit("invalid"))

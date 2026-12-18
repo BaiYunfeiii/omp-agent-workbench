@@ -96,7 +96,7 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
     let unknown = r.get::<_, u32>(6)?;
     let claims = r.get::<_, bool>(7)?;
     let needs_review: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE ticket=?1 AND needs_check=1)",
+        "SELECT EXISTS(SELECT 1 FROM activities WHERE ticket=?1 AND needs_check=1)",
         [ticket],
         |r| r.get(0),
     )?;
@@ -141,7 +141,7 @@ pub fn card(db: &Connection, ticket: &str, launch: Option<&Launch>) -> Result<(C
     } else if pending {
         Some("请先回复，或点「完成」。")
     } else if state == "delivered" {
-        let approved:bool=db.query_row("SELECT COALESCE((SELECT disposition='accept' FROM deliveries WHERE ticket=?1 ORDER BY id DESC LIMIT 1),0)",[ticket],|r|r.get(0))?;
+        let approved:bool=db.query_row("SELECT COALESCE((SELECT disposition='accept' FROM activities WHERE ticket=?1 ORDER BY id DESC LIMIT 1),0)",[ticket],|r|r.get(0))?;
         if approved {
             None
         } else {

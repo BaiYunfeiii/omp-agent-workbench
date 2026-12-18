@@ -29,7 +29,7 @@ pub fn arm(db: &Connection, ticket: &str, deadline_ms: i64) -> Result<()> {
         "INSERT INTO deployment_reviews(verification_id,deadline_ms)
          SELECT v.id,?2 FROM ticket_verifications v
          JOIN deployment_waits w ON w.verification_id=v.id JOIN tickets t ON t.id=v.ticket_id
-         WHERE t.id=?1 AND t.state IN ('working','waiting_deployment') AND t.scope='implement'
+         WHERE t.id=?1 AND t.state IN ('working','waiting_deployment') AND (t.scope='implement' OR EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=t.id AND b.verification_required=1)) AND v.retired=0
            AND v.assessment IS NULL AND v.verifier_run IS NULL AND w.receipt_id IS NULL
            AND v.basis=v.current_basis
            AND json_extract(v.basis,'$.decisionRevision')=t.decision_revision
@@ -48,7 +48,7 @@ pub fn due(db: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     db.execute(
         "UPDATE deployment_reviews SET reviewed_at_ms=?1,state=(
            SELECT CASE
-                WHEN t.state='stopped' OR t.scope<>'implement'
+                WHEN t.state='stopped' OR v.retired OR (t.scope<>'implement' AND NOT EXISTS(SELECT 1 FROM board_targets b WHERE b.ticket_id=t.id AND b.verification_required=1))
                   OR v.basis<>v.current_basis
                   OR json_extract(v.basis,'$.decisionRevision') IS NOT t.decision_revision
                     THEN 'retired'

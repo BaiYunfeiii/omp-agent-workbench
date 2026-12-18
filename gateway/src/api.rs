@@ -466,7 +466,7 @@ async fn reopen_inner(app: Shared, input: Reopen) -> Outcome<OpenReplyBody> {
     let l = app.launch.as_ref().ok_or_else(Issue::config)?;
     let source = app.db().original(l, &req)?;
     let session_id = req.session_id.clone();
-    let (source, digest) = tokio::task::spawn_blocking(move || {
+    let (source, (digest, external_chat)) = tokio::task::spawn_blocking(move || {
         let digest = source.verify(&session_id).map_err(|mut issue| {
             issue.local_file = Some(source.file.clone());
             issue
@@ -495,7 +495,7 @@ async fn reopen_inner(app: Shared, input: Reopen) -> Outcome<OpenReplyBody> {
         )? {
             return Ok(Json(prompt));
         }
-        let run = db.reserve_view(l, &req, &source, &digest)?;
+        let run = db.reserve_view(l, &req, &source, &digest, external_chat)?;
         let token = run.token.clone();
         let attempt = crate::launch::launch_view(app.clone(), l, &db, run, &app.url);
         (token, attempt)

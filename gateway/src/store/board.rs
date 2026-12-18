@@ -38,6 +38,9 @@ pub struct SettingUpdate {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submission {
+    /// Authenticated owner requests only. A Router proposal cannot set this.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub independent_verification: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
     #[serde(default, skip_serializing_if = "super::is_false")]
@@ -230,7 +233,7 @@ pub fn clarification(
     let Some((action, outcome, config, current, verify, profile, pin)) = row else {
         return Ok("external");
     };
-    if action.as_deref() == Some("implement") && outcome.as_deref() == Some("clarify") {
+    if verify && (action.as_deref() != Some("clarify") || launch.is_none()) {
         return Ok("configuration");
     }
     if action.as_deref() != Some("clarify") || outcome.as_deref() != Some("clarify") || !current {
@@ -403,6 +406,12 @@ impl Store {
         };
         let ticket = self.bind_inner(binding, Some(&token), Some(claim))?;
         if viewing {
+            let verification = verification
+                && self.db.query_row(
+                    "SELECT park IS NOT NULL FROM conversation_opens WHERE run=?1",
+                    [&token],
+                    |r| r.get::<_, bool>(0),
+                )?;
             return Ok(
                 serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,"waitForInput":true,"verificationRequired":verification}),
             );

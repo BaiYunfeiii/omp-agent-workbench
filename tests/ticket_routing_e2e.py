@@ -50,6 +50,35 @@ class Routing(Review):
         self.ok(self.post("queue",dict(action="auto",ticketId=t,revision=self.ticket(t)["revision"])))
         self.finish(t,2)
 
+    def check_held(self, mode):
+        self.mode = mode
+        t=self.create()
+        self.wait_for("first reply",lambda:self.ticket(t)["state"]=="delivered")
+        self.assertEqual(self.ticket(t)["delivery"]["kind"], "reply")
+        self.ok(self.post("submit", self.packet("second",ticketId=t)))
+        def advance(offset=0):
+            v=self.ticket(t)
+            return self.post("queue",dict(ticketId=t,revision=v["revision"],action="advance",head=v["queue"]["heldHead"]+offset))
+        self.assertEqual(advance().status,409)
+        (self.directory/"release").touch()
+        self.wait_for("first exit",lambda:not self.ticket(t)["card"]["running"])
+        if mode=="reply":
+            self.ok(self.post("queue",dict(ticketId=t,action="returnWaiting",revision=self.ticket(t)["revision"],
+                orderRevision=self.ok(request(self.url,"/v2/snapshot",self.control))["orderRevision"])))
+            self.assertEqual(self.ticket(t)["queue"]["mode"],"waiting")
+            self.assertEqual(self.post("queue",dict(ticketId=t,action="auto",revision=self.ticket(t)["revision"])).status,409)
+        self.assertEqual(advance(1).status,409)
+        self.assertEqual(self.ticket(t)["queuedSessions"],1)
+        self.ok(advance())
+        self.finish(t,2)
+        self.assertTrue(all(not i["decision"] for i in self.ok(self.query(t))["history"]))
+
+    def test_reply_does_not_release_queue(self):
+        self.check_held("reply")
+
+    def test_old_extension_does_not_release_queue(self):
+        self.check_held("legacy")
+
     def test_two_choices_only_one_winner(self):
         t = self.create()
         self.wait_for("first delivery", lambda: self.ticket(t)["state"] == "delivered")
@@ -84,8 +113,8 @@ class Routing(Review):
         self.assertEqual(inspection["rounds"][0]["request"], data["text"])
         self.assertEqual(inspection["routing"][0]["state"], "current")
         self.assertIn("加入原卡", inspection["routing"][0]["reason"])
-        self.approve(t)
-        self.assertEqual(self.ticket(t)["delivery"]["decision"], "accept")
+        self.assertEqual(self.post("review", self.command(t, "accept")).status,409)
+        self.assertIsNone(self.ticket(t)["delivery"]["decision"])
 
     def test_recommendation_survives_restart_then_separate(self):
         self.start_gateway()
@@ -154,18 +183,18 @@ class Routing(Review):
         self.assertFalse(self.ticket(t).get("queuedSessions"))
         self.assertEqual(self.ok(self.query(t))["routing"][0]["state"], "cancelled")
 
-    def test_explicit_target_fifo_and_old_acceptance(self):
+    def test_explicit_target_fifo_without_verdict(self):
         (self.directory / "release").touch()
         t = self.create()
         self.finish(t, 1)
-        self.approve(t)
+        self.assertEqual(self.post("review", self.command(t, "accept")).status,409)
         for text in ("复核负责人", "核对新版本"):
             r = self.ok(self.post("submit", self.packet(text, ticketId=t)))
             self.assertEqual(r["ticketId"], t)
         self.finish(t, 3)
         log = self.ok(self.query(t))
         self.assertEqual([r["request"] for r in log["rounds"]], ["核对新版本", "复核负责人", "订单导出增加退款状态"])
-        self.assertEqual([d["decision"] for d in log["history"]], [None, None, "accept"])
+        self.assertEqual([d["decision"] for d in log["history"]], [None, None, None])
         self.assertEqual(len(self.snapshot()), 1)
         self.assertEqual(len({s["id"] for s in self.ticket(t)["sessions"]}), 3)
 
@@ -176,7 +205,7 @@ class Routing(Review):
         data = self.packet("Original owner work", workItem=key)
         t = self.ok(self.post("submit", data))["ticketId"]
         self.finish(t, 1)
-        self.approve(t)
+        self.assertEqual(self.post("review", self.command(t, "accept")).status,409)
         event = dict(eventId="update", text="untrusted text", kind="request", workItem=key)
         call = lambda e: request(self.url, "/v2/inbox", self.source, e)
         r = self.ok(call(event))
@@ -184,7 +213,7 @@ class Routing(Review):
         self.assertEqual(self.ok(call(event)), r)
         self.assertEqual(call(dict(event, text="other")).status, 409)
         self.assertEqual(self.ok(request(self.url, "/v2/receipts/" + r["receiptId"], self.source)), r)
-        self.assertEqual(self.ticket(t)["delivery"]["decision"], "accept")
+        self.assertIsNone(self.ticket(t)["delivery"]["decision"])
         self.assertEqual(self.ticket(t)["instruction"], "Original owner work")
         second = self.ok(self.post("submit", self.packet("owner next", workItem=key)))
         self.assertEqual(second["ticketId"], t)
@@ -295,15 +324,13 @@ class Routing(Review):
         suggestion = self.offered(packet)
         self.assertIn("订单导出", suggestion["reason"])
         self.assertNotIn("「单导」", suggestion["reason"])
-        self.approve(t)
+        self.ok(self.post("queue",dict(ticketId=t,revision=self.ticket(t)["revision"],action="finish")))
         self.assertEqual(self.post("submit", self.chosen(packet, suggestion)).status, 409)
         self.assertEqual(len(self.snapshot()), 1)
-        self.assertEqual(self.ticket(t)["delivery"]["decision"], "accept")
-        new = self.packet()
-        current = self.offered(new)
-        self.assertTrue(current["completed"])
+        self.assertIsNone(self.ticket(t)["delivery"]["decision"])
+        self.assertIsNotNone(self.ticket(t)["queue"]["finished"])
         self.ok(self.move(t, "archive"))
-        self.assertEqual(self.post("submit", self.chosen(new, current)).status, 409)
+        self.assertEqual(self.post("submit", self.chosen(packet, suggestion)).status, 409)
         self.assertEqual(self.snapshot(), [])
 
     def test_explicit_ticket_id_and_cwd_do_not_leak_into_text_matching(self):
@@ -319,6 +346,51 @@ class Routing(Review):
         self.assertEqual(self.ok(self.post("submit", self.packet("Some work", ticketId=t)))["ticketId"], t)
         self.finish(t, 3)
 
+    def test_v21_preserves_legacy_and_does_not_repeat_work(self):
+        if len(sys.argv) < 4:
+            self.skipTest("supply the v0.1.18 gateway as the third path")
+        import sqlite3
+        from contextlib import closing
+        old=Path(sys.argv[3]).resolve(strict=True)
+        self.mode="legacy"
+        (self.directory / "release").touch()
+        self.start_gateway(launch=True,gateway=old)
+        closed=self.start_task("Old archived item")
+        self.finish(closed,1)
+        self.approve(closed)
+        self.ok(self.move(closed,"archive"))
+        waiting=self.start_task("Not yet read")
+        self.finish(waiting,1)
+        manual=self.start_task("Keep in backlog",manual=True)
+        self.kill_gateway()
+        self.assertEqual(self.migration_history()[-1][0],21)
+        self.start_gateway(launch=True)
+        self.assertEqual(self.migration_history()[-1][0],22)
+        self.assertEqual(self.lookup(closed)["card"]["location"],"archived")
+        self.ok(self.move(closed,"restore"))
+        self.assertEqual(self.ticket(closed)["delivery"]["decision"],"accept")
+        self.assertEqual(self.ticket(waiting)["delivery"]["kind"],"legacy")
+        self.assertEqual(self.start_task("New work",route={"ticketId":waiting}),waiting)
+        self.kill_gateway()
+        self.start_gateway(launch=True)
+        self.assertEqual(self.ticket(manual)["queue"]["mode"],"manual")
+        self.assertEqual(len(self.ticket(manual)["sessions"]),0)
+        self.assertEqual(len(self.ticket(waiting)["sessions"]),1)
+        self.assertIsNotNone(self.ticket(waiting)["queue"]["heldHead"])
+        self.assertEqual(len(self.observations("board-router")),2)
+        self.assertEqual(self.start_task("New request on historical item",route={"ticketId":closed}),closed)
+        card=self.ticket(closed)
+        self.ok(self.post("queue", dict(ticketId=closed,revision=card["revision"],action="advance",head=card["queue"]["heldHead"])))
+        self.finish(closed,2)
+        self.assertEqual(self.ok(self.query(closed))["history"][-1]["decision"],"accept")
+        self.kill_gateway()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            self.assertFalse(conn.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+        self.spawn_gateway(gateway=old)
+        self.assertNotEqual(self.process.wait(timeout=7),0)
+        self.assertEqual(self.migration_history()[-1][0],22)
+
     def test_v19_upgrade_replays_prior_request(self):
         if not self.previous:
             self.skipTest("pass the v0.1.10 Gateway")
@@ -328,7 +400,7 @@ class Routing(Review):
         old = self.ok(self.post("submit", data))
         self.kill_gateway()
         self.start_gateway()
-        self.assertEqual(self.migration_history()[-1][0], 21)
+        self.assertEqual(self.migration_history()[-1][0], 22)
         self.assertEqual(self.ok(self.post("submit", data)), old)
         self.assertEqual(
             self.offered(dict(self.submission(self.options()), route={}))["ticketId"], old["ticketId"]

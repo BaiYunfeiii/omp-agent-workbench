@@ -507,7 +507,11 @@ impl Store {
         limits::initialize(&tx, initial_limit)?;
         tx.execute_batch(
             "UPDATE route_rounds SET finished=unixepoch()*1000,outcome='unknown',explanation='工作台重启时分派尚未结束' WHERE finished IS NULL;
-             UPDATE deliveries SET needs_check=1 WHERE disposition IS NULL AND ticket IN (SELECT ticket_id FROM runs WHERE state='active');
+             UPDATE activities SET needs_check=1 WHERE disposition IS NULL AND id IN
+                (SELECT max(a.id) FROM activities a JOIN tickets t ON t.id=a.ticket
+                 JOIN runs r ON r.ticket_id=t.id AND r.state='active'
+                 WHERE t.state='delivered' OR EXISTS(SELECT 1 FROM conversation_opens o WHERE o.run=r.token AND o.delivery=a.id)
+                 GROUP BY a.ticket);
              UPDATE worker_info SET request=NULL,activity=NULL WHERE request IS NOT NULL;
              UPDATE tickets SET state='unknown', revision=revision+1,
                 waiting='先核对上次进程，当前名额仍保留'
@@ -823,7 +827,7 @@ impl Store {
             [ticket],
         )?;
         let checked = tx.execute(
-            "UPDATE deliveries SET needs_check=0 WHERE ticket=?1 AND needs_check=1",
+            "UPDATE activities SET needs_check=0 WHERE ticket=?1 AND needs_check=1",
             [ticket],
         )?;
         if released == 0 && checked == 0 {
@@ -1604,7 +1608,7 @@ impl Store {
                     params![report.ticket_id, report.session_id, summary],
                 )?;
             }
-            "deliver" => {
+            "deliver" | "reply" | "release" => {
                 // A manual binding must not submit on behalf of a running
                 // managed process. Only its own lease can authorize that exit.
                 if worker.is_none()
@@ -1649,7 +1653,12 @@ impl Store {
                     "UPDATE tickets SET state='delivered', execution=?2, waiting=NULL WHERE id=?1",
                     params![report.ticket_id, summary],
                 )?;
-                tx.execute("UPDATE deliveries SET session_id=?2 WHERE id=(SELECT max(id) FROM deliveries WHERE ticket=?1)",params![report.ticket_id,report.session_id])?;
+                // A regular turn, including an old extension's implicit "deliver",
+                // does not entitle the scheduler to start another request.
+                let release = report.operation == "release" && worker.is_some();
+                tx.execute("UPDATE activities SET session_id=?2,kind=CASE WHEN ?3 AND kind='reply' THEN 'release' ELSE kind END
+                            WHERE id=(SELECT max(id) FROM activities WHERE ticket=?1)",
+                           params![report.ticket_id,report.session_id,release])?;
                 if let Some(run) = worker {
                     tx.execute(
                         "UPDATE worker_info SET request='defer',submitted=1,instance=?2 WHERE run=?1 AND (instance=?2 OR instance IS NULL)",
@@ -2099,6 +2108,20 @@ impl Store {
                 "ready" | "clarify" => Role::Worker,
                 _ => Role::Verifier,
             };
+            if role == Role::Worker
+                && board.is_some()
+                && launch.verifier_args(project).is_none()
+                && tx.query_row(
+                    "SELECT verification_required FROM board_targets WHERE ticket_id=?1",
+                    [&ticket],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                if !preview {
+                    tx.execute("UPDATE tickets SET state='clarify',waiting='本次委托指定了独立验证，请检查验证配置',revision=revision+1 WHERE id=?1",[&ticket])?;
+                }
+                continue;
+            }
             if role == Role::Verifier && launch.verifier_args(project).is_none() {
                 if preview {
                     continue;
@@ -2492,7 +2515,7 @@ impl Store {
             } else {
                 resources::mark_uncertain(tx, &run.token)?;
                 tx.execute(
-                    "UPDATE deliveries SET needs_check=1 WHERE ticket=?1 AND disposition IS NULL",
+                    "UPDATE activities SET needs_check=1 WHERE id=(SELECT max(id) FROM activities WHERE ticket=?1) AND disposition IS NULL",
                     [&run.ticket_id],
                 )?;
             }
@@ -2554,7 +2577,28 @@ impl Store {
                 [&run.ticket_id],
                 |r| r.get::<_, bool>(0),
             )?;
-            if unclaimed || delivered {
+            // A clean, bound OMP may exit without posting any summary. Keep
+            // the session reachable, but grant no permission to advance.
+            let closed = !unclaimed && !delivered && matches!(result, Completion::Exited)
+                && !attempt.was_stopped() && proof.as_ref().is_some_and(|(marker,_)| marker=="@delivery")
+                && !child_work::has_unsettled_children(tx,&run.ticket_id)?
+                && tx.execute("UPDATE tickets SET state='delivered',waiting=NULL,
+                    execution='本轮已退出，可打开会话继续',revision=revision+1 WHERE id=?1
+                    AND state='working' AND finished_at IS NULL AND NOT paused
+                    AND EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1 AND NOT verification_required)
+                    AND EXISTS(SELECT 1 FROM sessions s JOIN worker_info w ON w.run=s.run
+                        WHERE s.ticket_id=?1 AND s.run=?2 AND s.instance=w.instance AND w.source='boardWorker'
+                        AND w.activity='idle' AND w.request IS NULL AND w.submitted=0)
+                    AND NOT EXISTS(SELECT 1 FROM questions WHERE ticket_id=?1 AND pending)",
+                    params![run.ticket_id,run.token])?==1;
+            if closed {
+                tx.execute(
+                    "UPDATE activities SET kind='idle',session_id=(SELECT id FROM sessions WHERE run=?2)
+                    WHERE id=(SELECT max(id) FROM activities WHERE ticket=?1)",
+                    params![run.ticket_id, run.token],
+                )?;
+            }
+            if unclaimed || delivered || closed {
                 resources::release_confirmed(tx, &run.token, &run.effects)?;
                 if unclaimed {
                     let waiting: Option<String> = tx.query_row(
@@ -2626,7 +2670,7 @@ impl Store {
                 ("ready", "等 OMP Worker 名额")
             }
             Completion::Clarify(_) => ("clarify", "需核对委托范围"),
-            Completion::Exited => ("unknown", "OMP Worker 已退出，需核对交付情况"),
+            Completion::Exited => ("unknown", "会话意外退出，请检查运行记录"),
             Completion::Failed | Completion::NotStarted => ("failed", attempt.summary()),
             Completion::Unconfirmed => ("unknown", "进程结局未确认，名额保留"),
             Completion::Verification(_) => unreachable!("verified report belongs to verifier"),
@@ -2638,12 +2682,6 @@ impl Store {
             | Completion::Clarify(reason) => Some(reason.as_str()),
             _ => None,
         };
-        if run.scope == Scope::Agent && matches!(result, Completion::Implement(_)) {
-            tx.execute(
-                "UPDATE board_targets SET verification_required=1 WHERE ticket_id=?1",
-                [&run.ticket_id],
-            )?;
-        }
         let worker_scope = match result {
             _ if run.scope == Scope::Agent => None,
             Completion::Research(_) => Some(Scope::Research.name()),
@@ -2944,8 +2982,8 @@ fn latest_continuation(db: &Connection, ticket: &str) -> rusqlite::Result<Option
         "SELECT group_concat(text,char(10)) FROM (
           SELECT text,rev FROM (
             SELECT text,ticket_revision AS rev FROM ticket_continuations WHERE ticket_id=?1 ORDER BY rowid DESC LIMIT 1)
-          UNION ALL SELECT feedback,feedback_revision FROM deliveries WHERE id=(
-              SELECT max(id) FROM deliveries WHERE ticket=?1 AND disposition='revise')
+          UNION ALL SELECT feedback,feedback_revision FROM activities WHERE id=(
+              SELECT max(id) FROM activities WHERE ticket=?1 AND disposition='revise')
               AND NOT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1)
           ORDER BY rev) WHERE rev>=coalesce((SELECT started_revision FROM ticket_routes WHERE ticket=?1 AND state='current'),0)",
         [ticket],
@@ -3002,6 +3040,15 @@ fn finish_verification(
     let (state, waiting) = match assessment {
         Assessment::Verified if !pending => ("delivered", None),
         Assessment::Verified => ("review", Some("独立验证已通过，仍有本人待答")),
+        Assessment::ActionableFailure
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM board_targets WHERE ticket_id=?1)",
+                [&run.ticket_id],
+                |r| r.get::<_, bool>(0),
+            )? =>
+        {
+            ("review", Some("独立验证发现问题，请查看验证记录"))
+        }
         Assessment::ActionableFailure
             if verification_store::repeated_failure(db, &run.ticket_id)? =>
         {

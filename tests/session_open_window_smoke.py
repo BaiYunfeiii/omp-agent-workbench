@@ -34,7 +34,7 @@ def run(app,previous):
             summary = ("已在订单导出中增加退款状态。退款中和已退款分开显示，空值保留原有格式。\n\n"
                        "已检查单笔退款、多次部分退款、整单退款和无退款四种情况。导出前后的行数与金额一致。\n\n"
                        "原有列名和顺序保持不变，新字段追加到最后。")
-            db.execute("UPDATE deliveries SET summary=? WHERE ticket=?",[summary,tid])
+            db.execute("UPDATE activities SET summary=? WHERE ticket=?",[summary,tid])
             db.execute("INSERT INTO session_subjects VALUES(?,?,?)",[tid,args["sessionId"],"调整订单导出字段"])
             db.execute("INSERT INTO sessions(ticket_id,id,cwd,file,instance,seen) VALUES(?,'018e06ed-f434-4d1c-917f-ccbd8b925a68',?,NULL,'old-instance',-1)",[tid,sample_dir])
             db.execute("INSERT INTO session_subjects VALUES(?,?,?)",[tid,"018e06ed-f434-4d1c-917f-ccbd8b925a68","核对旧版格式"])

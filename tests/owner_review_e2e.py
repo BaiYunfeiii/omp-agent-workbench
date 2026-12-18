@@ -32,6 +32,10 @@ def worker(root, mode):
         return result.body
 
     call("capabilities", sample)
+    if mode == "clean":
+        (root / f"{ref['sessionId']}.jsonl").write_text(
+            '{"type":"custom","customType":"session_exit","data":{"kind":"normal"}}\n',encoding="utf-8")
+        return
     if mode == "hold":
         deadline = time.monotonic() + 16
         while (
@@ -40,7 +44,7 @@ def worker(root, mode):
             and time.monotonic() < deadline
         ):
             time.sleep(0.05)
-    call("report", {**ref, "operation": "deliver", "summary": "Submitted result"})
+    call("report", {**ref, "operation": {"reply": "reply", "legacy":"deliver"}.get(mode, "release"), "summary": "Submitted result"})
     deadline = time.monotonic() + 23
     while time.monotonic() < deadline and not (root / "shutdown").exists():
         if (root / "release").exists():
@@ -70,9 +74,9 @@ class Review(CardLifecycle):
             ],
         }
 
-    def start_task(self, text="Test with a staged delivery"):
+    def start_task(self, text="Test with a staged delivery", **options):
         data = self.submission(self.options())
-        data["text"] = text
+        data.update(text=text, **options)
         return self.ok(self.post("submit", data))["ticketId"]
 
     def staged(self, text="Test with a staged delivery"):
@@ -198,6 +202,18 @@ class Review(CardLifecycle):
         self.assertEqual(versions[1]["feedback"], "Please add a table")
         self.assertEqual(versions[0]["decision"], "accept")
 
+    def test_clean_idle_exit_without_summary_does_not_grant_handoff(self):
+        self.mode="clean"
+        self.start_gateway(launch=True)
+        tid=self.start_task()
+        self.wait_for("process closed",lambda: self.ticket(tid)["state"] in ("delivered","review","unknown"))
+        t=self.ticket(tid)
+        self.assertEqual(t["state"],"delivered")
+        self.assertEqual(t["delivery"]["kind"],"idle")
+        self.assertEqual(self.start_task("Follow up",route={"ticketId":tid}),tid)
+        self.assertIsNotNone(self.ticket(tid)["queue"]["heldHead"])
+        self.assertEqual(len(self.ticket(tid)["sessions"]),1)
+
     def test_process_exit_preserves_pending_result(self):
         tid = self.staged()
         t = self.ticket(tid)
@@ -214,7 +230,8 @@ class Review(CardLifecycle):
         self.assertFalse(self.ticket(tid)["resourceClaims"])
         self.assertIsNone(self.ticket(tid)["delivery"]["decision"])
         self.assertEqual(self.move(tid, "archive").status, 409)
-        self.ok(self.post("review", self.command(tid, "revise", text="Please revise")))
+        self.assertEqual(self.post("review", self.command(tid, "revise", text="Please revise")).status,409)
+        self.assertEqual(self.start_task("Please revise",route={"ticketId":tid}),tid)
         self.wait_for("submitted a second time", lambda: len(self.ok(self.query(tid))["history"]) == 2)
         history = self.ok(self.query(tid))
         self.assertIn("Please revise", history["rounds"][0]["request"])
@@ -262,7 +279,7 @@ class Review(CardLifecycle):
 
     def test_changed_configuration_requires_explicit_current_key(self):
         self.start_gateway(launch=True)
-        tid = self.start_task("Implement and verify")
+        tid = self.start_task("Implement and verify", independentVerification=True)
         self.wait_for("awaiting capability", lambda: self.ticket(tid)["state"] == "clarify")
         old = self.ok(self.query(tid))
         self.kill_gateway()
@@ -309,11 +326,12 @@ class Review(CardLifecycle):
                 tid, "reconcile-effects", {"revision": t["revision"], "evidence": "Inspected changes"}
             )
         )
-        self.ok(self.post("review", self.command(tid, "abandon")))
+        self.assertEqual(self.post("review", self.command(tid, "abandon")).status,409)
+        self.ok(self.post("queue",dict(ticketId=tid,revision=self.ticket(tid)["revision"],action="finish")))
         t = self.ticket(tid)
-        self.assertEqual(t["state"], "stopped")
+        self.assertIsNotNone(t["queue"]["finished"])
         self.assertEqual(t["delivery"]["summary"], "Submitted result")
-        self.assertEqual(t["delivery"]["decision"], "abandon")
+        self.assertIsNone(t["delivery"]["decision"])
         self.assertEqual(self.post("review", self.command(tid, "accept")).status, 409)
 
     def test_unconfirmed_exit_does_not_accept_later(self):
@@ -333,30 +351,32 @@ class Review(CardLifecycle):
         self.wait_for("late exit", lambda: self.ticket(tid)["card"]["running"] == 0)
         self.assertIsNone(self.ticket(tid)["delivery"]["decision"])
         self.assertEqual(self.post("review", command).status, 409)
-        self.ok(self.post("review", self.command(tid, "accept")))
+        self.assertEqual(self.post("review", self.command(tid, "accept")).status,409)
 
-    def test_approve_only_after_verified_exit(self):
+    def test_no_verdict_or_implicit_exit_and_finish_works(self):
         tid = self.staged()
         instance = self.ticket(tid)["sessions"][0]["instance"]
         self.ok(self.post("review", self.command(tid, "cancelExit", instance=instance)))
-        (self.directory / "release").touch()
         action = self.command(tid, "acceptExit", instance=instance)
-        self.ok(self.post("review", action))
-        self.ok(self.post("review", action))
+        self.assertEqual(self.post("review", action).status,409)
         self.assertEqual(self.post("review", {**action, "action": "reviseExit", "text": "new"}).status, 409)
+        self.assertTrue(self.ticket(tid)["card"]["running"])
+        (self.directory / "release").touch()
+        self.ok(self.post("queue",dict(ticketId=tid,revision=self.ticket(tid)["revision"],action="finish")))
+        self.wait_for("exit",lambda:not self.ticket(tid)["card"]["running"])
         t = self.ticket(tid)
-        self.assertEqual(t["delivery"]["decision"], "accept")
-        self.assertEqual(t["card"]["running"], 0)
+        self.assertIsNone(t["delivery"]["decision"])
+        self.assertIsNotNone(t["queue"]["finished"])
 
     def test_advice_before_gateway_override_and_stopped_guards(self):
         self.start_gateway(launch=True)
-        tid = self.start_task("Implement and verify")
+        tid = self.start_task("Implement and verify", independentVerification=True)
         self.wait_for("missing verifier", lambda: self.ticket(tid)["state"] == "clarify")
         current = self.ok(self.query(tid))
         self.assertFalse(current["verifier"])
         r = current["rounds"][0]
         self.assertEqual(
-            (r["proposal"], r["reason"], r["outcome"]), ("implement", "Synthetic board task", "clarify")
+            (r["proposal"], r["reason"], r["outcome"]), ("implement", "Synthetic board task", "dispatch")
         )
         self.assertFalse(r["workerStarted"])
         self.assertTrue(current["canRetry"])
@@ -387,12 +407,12 @@ class Review(CardLifecycle):
         env["OMP_WORKBENCH_DB"] = str(probe)
         checked = subprocess.run([str(self.gateway), "--validate-upgrade", str(probe)], env=env,
                                  capture_output=True, text=True, timeout=16, creationflags=subprocess.CREATE_NO_WINDOW)
-        self.assertEqual((checked.returncode,checked.stdout.strip()), (0, "verified 21"))
+        self.assertEqual((checked.returncode,checked.stdout.strip()), (0, "verified 22"))
         self.assertEqual(self.migration_history()[-1][0], 17)
         with closing(sqlite3.connect(probe)) as migrated:
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0], 1)
         self.start_gateway()
-        self.assertEqual(self.migration_history()[-1][0], 21)
+        self.assertEqual(self.migration_history()[-1][0], 22)
         self.assertEqual(self.lookup(tid)["card"]["location"], "archived")
         self.ok(self.move(tid, "restore"))
         t = self.ticket(tid)

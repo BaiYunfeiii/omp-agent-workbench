@@ -18,16 +18,19 @@ def exercise(app):
     test.gateway = app / "omp-workbench-gateway.exe"
     test.setUp()
     try:
+        test.mode="reply"
+        (test.directory/"release").touch()
         first = test.staged("整理上周客服反馈\n按问题类型汇总反馈，给出一项改进建议。")
-        # Use a shareable display fixture, never a workstation path or personal session.
+        test.wait_for("exit",lambda:not test.ticket(first)["card"]["running"])
+        assert test.start_task("补充一项建议",route={"ticketId":first})==first
+        assert test.ticket(first)["queue"]["heldHead"]
+        # Use synthetic content in the temporary database.
         with sqlite3.connect(test.db_path) as db:
             db.execute(
-                "UPDATE deliveries SET summary='共 28 条反馈。16 条找不到导出入口，8 条反映文件乱码，其他 4 条。建议将导出按钮移到表格上方。' WHERE ticket=?",
+                "UPDATE activities SET summary='共 28 条反馈。16 条找不到导出入口，8 条反映文件乱码，其他 4 条。建议将导出按钮移到表格上方。' WHERE ticket=?",
                 [first],
             )
             db.execute("UPDATE route_rounds SET reason='只需要整理已有材料，给出改进建议。' WHERE ticket=?", [first])
-            db.execute("UPDATE board_targets SET cwd='D:/demo/support' WHERE ticket_id=?", [first])
-            db.execute("UPDATE sessions SET cwd='D:/demo/support' WHERE ticket_id=?", [first])
 
         env = board_env(test.url, test.control)
         env["LOCALAPPDATA"] = str(test.directory)
@@ -54,8 +57,9 @@ def exercise(app):
 
                 time.sleep(2)
                 try:
+                    capture("waiting")
                     # Drag-select a fragment without opening the card or touching the clipboard.
-                    x, y, z = 54, 199, 166
+                    x, y, z = 722, 201, 826
                     desktop.check(POST(hwnd, 0x200, 0, point(x, y, dpi)))
                     desktop.check(POST(hwnd, 0x201, 1, point(x, y, dpi)))
                     for i in range(18):
@@ -67,36 +71,26 @@ def exercise(app):
                     assert any(
                         col == (189, 230, 246) and count > 100 for count, col in selection.getcolors(100000)
                     )
-                    press(150, 173)
-                    capture("result")
+                    press(889, 294)
+                    capture("reply")
                     press(787, 71)
                     route = capture("route")
                     press(885, 73)
                     tools = capture("tools")
-                    assert route.tobytes() != tools.tobytes()
+                    press(985, 73)
+                    activity = capture("activity")
+                    assert route.tobytes() != tools.tobytes() != activity.tobytes()
+                    assert test.ticket(first)["queuedSessions"] == 1
                     press(705, 71)
-                    press(1243, 737)
-                    for ch in "请补充分类依据":
-                        desktop.check(POST(hwnd, 0x102, ord(ch), 1))
-                    capture("feedback")
-                    desktop.check(POST(hwnd, 0x100, 27, 1))
-                    desktop.check(POST(hwnd, 0x101, 27, 1))
-                    time.sleep(0.5)
-                    assert test.ticket(first)["delivery"]["decision"] is None
-                    # Hold the worker until the combined owner intent arrives.
-                    s = test.ticket(first)["sessions"][0]
-                    test.ok(test.post("review", test.command(first, "cancelExit", instance=s["instance"])))
-                    time.sleep(2)
-                    (test.directory / "release").touch()
+                    press(1287, 255)
+                    test.wait_for("second session only after clicking", lambda:
+                        len(test.ticket(first)["sessions"]) == 2 and not test.ticket(first)["card"]["running"])
+                    time.sleep(1.5)
+                    capture("second")
                     press(1315, 734)
-                    test.wait_for(
-                        "owner acceptance and exit",
-                        lambda: test.ticket(first)["delivery"]["decision"] == "accept",
-                    )
-                    assert not test.ticket(first)["card"]["running"]
-                    time.sleep(1)
-                    capture("accepted")
-                    print("PASS drag, inspection, feedback, owner acceptance after actual Worker exit")
+                    test.wait_for("owner finished", lambda: test.ticket(first)["queue"]["finished"])
+                    assert all(a["decision"] is None for a in test.ok(test.query(first))["history"])
+                    print("PASS selection, activity, explicit handoff, finish without verdict")
                 except Exception:
                     capture("failure")
                     raise

@@ -1,4 +1,4 @@
-//! Owner-only result decisions. A submission and a human acceptance are separate facts.
+//! Session activity and lifecycle commands. Legacy decisions are confined to non-board clients.
 use super::*;
 use serde_json::{Value, json};
 
@@ -30,15 +30,16 @@ pub struct Sample {
 }
 
 pub fn submission(db: &Connection, ticket: &str) -> rusqlite::Result<Option<Value>> {
-    let mut value=db.query_row("SELECT id,submitted,summary,disposition,feedback,needs_check,proof IS NOT NULL,decision_revision
-      FROM deliveries WHERE ticket=?1 ORDER BY id DESC LIMIT 1",[ticket],|r|Ok(json!({
+    let mut value=db.query_row("SELECT id,submitted,summary,disposition,feedback,needs_check,proof IS NOT NULL,decision_revision,kind
+      FROM activities WHERE ticket=?1 ORDER BY id DESC LIMIT 1",[ticket],|r|Ok(json!({
         "id":r.get::<_,i64>(0)?,"submitted":r.get::<_,Option<i64>>(1)?,
         "summary":r.get::<_,Option<String>>(2)?,"decision":r.get::<_,Option<String>>(3)?,
         "feedback":r.get::<_,Option<String>>(4)?,"needsCheck":r.get::<_,bool>(5)?,
-        "verified":r.get::<_,bool>(6)?,"basis":r.get::<_,u64>(7)?
+        "verified":r.get::<_,bool>(6)?,"basis":r.get::<_,u64>(7)?,"kind":r.get::<_,String>(8)?
     }))).optional()?;
     if let Some(v) = &mut value
         && v["decision"].is_null()
+        && v["kind"] == "external"
     {
         v["blocked"] = json!(accept_blocker(db, ticket)?);
     }
@@ -60,7 +61,7 @@ fn accept_blocker(db: &Connection, ticket: &str) -> rusqlite::Result<Option<Stri
             AND json_extract(v.basis,'$.decisionRevision')=t.decision_revision
             AND json_extract(v.assessment,'$.status')='verified')
          THEN '验证依据已更新，请要求修改并重新验证'
-       END FROM tickets t JOIN deliveries d ON t.id=d.ticket WHERE t.id=?1 ORDER BY d.id DESC LIMIT 1",
+       END FROM tickets t JOIN activities d ON t.id=d.ticket WHERE t.id=?1 ORDER BY d.id DESC LIMIT 1",
        [ticket],|r|r.get(0))
 }
 
@@ -191,7 +192,7 @@ fn retry_safe(db: &Connection, id: &str, launch: &Launch) -> Result<bool> {
     let candidate: bool = db.query_row(
         "SELECT visibility='board' AND state IN ('clarify','failed','review','queued')
         AND NOT EXISTS (SELECT 1 FROM runs WHERE ticket_id=?1 AND role<>'router')
-        AND NOT EXISTS (SELECT 1 FROM deliveries WHERE ticket=?1)
+        AND NOT EXISTS (SELECT 1 FROM activities WHERE ticket=?1)
         AND EXISTS (SELECT 1 FROM board_targets b WHERE b.ticket_id=?1 AND b.resume_id IS NULL)
         AND (state<>'queued' OR paused=1) FROM tickets WHERE id=?1",
         [id],
@@ -225,9 +226,9 @@ impl Store {
         let (revision,config):(i64,Option<String>)=self.db.query_row(
             "SELECT t.revision,b.config_key FROM tickets t LEFT JOIN board_targets b ON b.ticket_id=t.id WHERE t.id=?1",
             [id], |r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Failure::Missing)?;
-        let mut q=self.db.prepare("SELECT id,summary,submitted,disposition,feedback,decided,EXISTS(SELECT 1 FROM ticket_routes x WHERE x.prior_delivery=deliveries.id) OR EXISTS(SELECT 1 FROM conversation_turns c WHERE c.delivery=deliveries.id) FROM deliveries WHERE ticket=?1 ORDER BY id DESC LIMIT 20")?;
+        let mut q=self.db.prepare("SELECT id,summary,submitted,disposition,feedback,decided,EXISTS(SELECT 1 FROM ticket_routes x WHERE x.prior_delivery=activities.id) OR EXISTS(SELECT 1 FROM conversation_turns c WHERE c.delivery=activities.id),kind,session_id FROM activities WHERE ticket=?1 ORDER BY id DESC LIMIT 20")?;
         let history=q.query_map([id],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"summary":r.get::<_,Option<String>>(1)?,
-            "submitted":r.get::<_,Option<i64>>(2)?,"decision":r.get::<_,Option<String>>(3)?,"feedback":r.get::<_,Option<String>>(4)?,"decided":r.get::<_,Option<i64>>(5)?,"continued":r.get::<_,bool>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            "submitted":r.get::<_,Option<i64>>(2)?,"decision":r.get::<_,Option<String>>(3)?,"feedback":r.get::<_,Option<String>>(4)?,"decided":r.get::<_,Option<i64>>(5)?,"continued":r.get::<_,bool>(6)?,"kind":r.get::<_,String>(7)?,"sessionId":r.get::<_,Option<String>>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let current = launch.map(|l| l.config_key.as_str());
         let can_retry = launch.is_some_and(|l| retry_safe(&self.db, id, l).unwrap_or(false));
         let rules = launch.map(|l| l.worker_settings(Scope::Agent, None));
@@ -340,6 +341,16 @@ impl Store {
         if req.revision.checked_add(i64::from(completing)) != Some(revision) || state == "stopped" {
             return Err(Failure::Conflict);
         }
+        // Never let a retired approval action (even a combined exit) affect
+        // a personal board session. Read-only history survives the upgrade.
+        if board_task
+            && matches!(
+                req.action.as_str(),
+                "accept" | "acceptExit" | "revise" | "reviseExit" | "abandon"
+            )
+        {
+            return Err(Failure::Conflict);
+        }
         let action = match req.action.as_str() {
             "acceptExit" if completing => "accept",
             "reviseExit" if completing => "revise",
@@ -369,7 +380,7 @@ impl Store {
         } else {
             let (version, checked): (i64, bool) = tx
                 .query_row(
-                    "SELECT id,needs_check FROM deliveries WHERE ticket=?1 AND disposition IS NULL
+                    "SELECT id,needs_check FROM activities WHERE ticket=?1 AND disposition IS NULL
                  ORDER BY id DESC LIMIT 1",
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
@@ -379,7 +390,7 @@ impl Store {
             if state != "delivered"
                 || req.delivery != Some(version)
                 || tx.query_row(
-                    "SELECT max(id)<>?2 FROM deliveries WHERE ticket=?1",
+                    "SELECT max(id)<>?2 FROM activities WHERE ticket=?1",
                     params![id, version],
                     |r| r.get::<_, bool>(0),
                 )?
@@ -413,7 +424,7 @@ impl Store {
                     tx.execute("UPDATE tickets SET revision=revision+1 WHERE id=?1", [id])?;
                 }
                 "abandon" => {
-                    tx.execute("UPDATE deliveries SET disposition='abandon',decided=unixepoch() WHERE id=?1",[version])?;
+                    tx.execute("UPDATE activities SET disposition='abandon',decided=unixepoch() WHERE id=?1",[version])?;
                     tx.execute("UPDATE tickets SET state='stopped',waiting=NULL,paused=0,revision=revision+1 WHERE id=?1",[id])?;
                     handoff::stop(&tx, id)?;
                 }
@@ -433,16 +444,10 @@ impl Store {
                     } else {
                         None
                     };
-                    tx.execute("UPDATE deliveries SET disposition=?2,feedback=?3,feedback_revision=?4,decided=unixepoch() WHERE id=?1",params![version,action,feedback,revision])?;
-                    if let Some(feedback) = feedback {
+                    tx.execute("UPDATE activities SET disposition=?2,feedback=?3,feedback_revision=?4,decided=unixepoch() WHERE id=?1",params![version,action,feedback,revision])?;
+                    if feedback.is_some() {
                         let manual = !board_task && scope == "manual";
-                        if board_task {
-                            let l = launch.ok_or(Failure::Conflict)?;
-                            if !l.board_enabled() || board::target(&tx, id, l)?.is_none() {
-                                return Err(Failure::Conflict);
-                            }
-                            if tx.execute("UPDATE board_targets SET request_text=request_text||char(10)||'本人要求修改：'||?2 WHERE ticket_id=?1 AND length(CAST(request_text AS BLOB))+length(CAST(?2 AS BLOB))<60000",params![id,feedback])?!=1{return Err(Failure::Invalid)}
-                        } else if !manual {
+                        if !manual {
                             let l = launch.ok_or(Failure::Conflict)?;
                             if !l.dispatch_enabled() {
                                 return Err(Failure::Conflict);
