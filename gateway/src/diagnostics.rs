@@ -152,6 +152,8 @@ pub enum Code {
     Unconfirmed,
     NoDelivery,
     NoClaim,
+    ImageInput,
+    ImageFile,
     Resume,
     Reply,
     Save,
@@ -446,6 +448,13 @@ impl Attempt {
     }
     // The first process error and the handoff outcome can both matter.
     pub fn outcome(&mut self, code: Code) {
+        // If the extension exits after a rejected image handoff, keep its
+        // numeric exit code but report the actionable cause of the rejection.
+        if matches!(code, Code::ImageInput | Code::ImageFile)
+            && self.report.code == Some(Code::Exit)
+        {
+            self.report.code = None;
+        }
         self.outcome = Some(code);
         self.fail(code);
     }
@@ -460,6 +469,8 @@ impl Attempt {
             Some(Code::Timeout) => "验证超时",
             Some(Code::Unconfirmed) => "无法确认进程是否退出",
             Some(Code::NoClaim) => "会话未连接",
+            Some(Code::ImageInput) => "OMP 未能接收图片",
+            Some(Code::ImageFile) => "任务图片无法读取",
             Some(Code::Reply) => "回复未确认送达",
             Some(Code::Save) => "会话未能保存",
             _ => match self.report.component.as_str() {
@@ -595,6 +606,16 @@ impl Attempt {
                 "请先检查已完成的工作。",
                 "session ended without delivery".into(),
             ),
+            ImageInput => (
+                "当前 OMP 扩展或模型不支持图片".into(),
+                "请使用同版本的 workbench.ts 和支持看图的模型，再提交图文任务。",
+                "board worker did not confirm image input".into(),
+            ),
+            ImageFile => (
+                "本机任务图片缺失或解密失败".into(),
+                "请核对当前 Windows 账户及图片文件，或重新粘贴图片。",
+                "encrypted task image unavailable".into(),
+            ),
             NoClaim => (
                 "会话没有接到任务".into(),
                 "请检查 OMP 启动配置和会话状态。",
@@ -646,6 +667,8 @@ impl Attempt {
         } else if let Some(outcome) = self.outcome {
             tip = match outcome {
                 NoClaim => format!("会话没有接到任务。{tip}"),
+                ImageInput => "请使用同版本的工作台扩展和支持看图的模型。".into(),
+                ImageFile => "任务图片无法解密，请核对原 Windows 账户和文件。".into(),
                 Resume => "未确认原会话接到任务。请检查会话和工作目录。".to_owned(),
                 Reply => "未确认回复是否送达。请先查看原会话，避免重复发送。".to_owned(),
                 Save => "会话未能保存。请检查原会话和项目目录。".to_owned(),

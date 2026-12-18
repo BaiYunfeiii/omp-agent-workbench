@@ -36,6 +36,8 @@ pub type Result<T> = std::result::Result<T, Failure>;
 #[derive(Debug)]
 pub enum Failure {
     Database(rusqlite::Error),
+    Images,
+    ExternalImages,
     Invalid,
     Unauthorized,
     Forbidden,
@@ -149,6 +151,7 @@ pub struct Receipt {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
+    pub image_input: Option<bool>,
     pub wait_for_input: Option<bool>,
     pub question_node: Option<String>,
     pub ticket_id: Option<String>,
@@ -2554,6 +2557,16 @@ impl Store {
             if unclaimed || delivered {
                 resources::release_confirmed(tx, &run.token, &run.effects)?;
                 if unclaimed {
+                    let waiting: Option<String> = tx.query_row(
+                        "SELECT waiting FROM tickets WHERE id=?1",
+                        [&run.ticket_id],
+                        |r| r.get(0),
+                    )?;
+                    if let Some(code) = board::image_failure(waiting.as_deref()) {
+                        attempt.outcome(code);
+                        tx.execute("UPDATE tickets SET state='review',revision=revision+1 WHERE id=?1 AND state<>'stopped'",[&run.ticket_id])?;
+                        return Ok(());
+                    }
                     attempt.outcome(
                         if run.board.as_ref().is_some_and(|b| b.resume_id.is_some()) {
                             Code::Resume

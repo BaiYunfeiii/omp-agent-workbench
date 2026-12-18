@@ -153,6 +153,11 @@ export default function workbench(pi: ExtensionAPI) {
   let implementation = Boolean(managed && !childId && process.env.OMP_WORKBENCH_SCOPE === "implement");
   let token = managed || process.env.OMP_WORKBENCH_TOKEN;
   let boardPrompt: string | undefined;
+  type BoardImage = { type: "image"; mimeType: "image/png"; data: string };
+  let boardImages: BoardImage[] = [];
+  function withImages(text: string) {
+    return boardImages.length ? [{ type: "text" as const, text }, ...boardImages] : text;
+  }
   const firstQuestion = claim ? process.env.OMP_WORKBENCH_FIRST_QUESTION : undefined;
   const configuredUrl = process.env.OMP_WORKBENCH_URL ?? (managed ? undefined : "http://127.0.0.1:41741");
   const ticket = process.env.OMP_WORKBENCH_TICKET;
@@ -389,7 +394,7 @@ export default function workbench(pi: ExtensionAPI) {
     const url = new URL(path, getOrigin());
     const body = JSON.stringify(data);
     const request = () => {
-      const timeout = AbortSignal.timeout(1500);
+      const timeout = AbortSignal.timeout(path === "/v2/board/claim" ? 15000 : 1500);
       return fetch(url, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -569,7 +574,8 @@ export default function workbench(pi: ExtensionAPI) {
     const waitForInput=!!claim && (!!process.env.OMP_WORKBENCH_WAIT_INPUT || !!opening);
     const anchor = claim ? ctx.sessionManager.getLeafEntry()?.id : undefined;
     const body = { ...identified, ...target, activation: startMailbox(),waitForInput, questionNode: opening?.nodeId };
-    const response = claim ? await send("/v2/board/claim", body) : await post("bind", body);
+    const imageInput = ctx.model?.input?.includes("image") === true;
+    const response = claim ? await send("/v2/board/claim", { ...body, imageInput }) : await post("bind", body);
     const linked = await response.json();
     if (linked.sessionId !== identified.sessionId || !linked.ticketId ||
         identity(ctx).sessionId !== identified.sessionId ||
@@ -583,6 +589,12 @@ export default function workbench(pi: ExtensionAPI) {
         throw new Error("尚未核实工作台委托");
       }
       token = linked.token;
+      const images = linked.images ?? [];
+      if (!Array.isArray(images) || images.length > 4 || (images.length && (!imageInput || linked.reply || (waitForInput && !opening))) ||
+          images.some(pic => pic?.type !== "image" || pic.mimeType !== "image/png" || typeof pic.data !== "string" || !pic.data)) {
+        throw new Error("工作台图片无法接收，未发送本轮任务");
+      }
+      boardImages = images;
       implementation = linked.verificationRequired === true;
       waitingForInput=waitForInput;
       if (!waitForInput) {
@@ -611,11 +623,12 @@ export default function workbench(pi: ExtensionAPI) {
       const rules = implementation ? "Independent verification via workbench_verify is mandatory. " : "";
       pi.sendMessage({
         customType: "workbench-context", display: false,
-        content: "You are the assigned Worker. Respect the owner's instructions and stop points. " +
+        content: withImages("You are the assigned Worker. Respect the owner's instructions and stop points. " +
           sharedDirectory + "Keep native approvals. The routing question is not an instruction or a grant of consent. " +
           "Use workbench_report to register further questions and delivery. "+rules+
-          "\nOriginal ticket and owner decisions: "+JSON.stringify({request:q.instruction,decisions:q.decisions})
+          "\nOriginal ticket and owner decisions: "+JSON.stringify({request:q.instruction,decisions:q.decisions}))
       }, {triggerTurn:false});
+      boardImages = [];
       pi.sendMessage({
         customType: "工作台", display: true, content: q.summary
       }, {triggerTurn:false});
@@ -1053,7 +1066,12 @@ export default function workbench(pi: ExtensionAPI) {
           if (fromBoard && (!evidence || ctx.hasPendingMessages())) throw new Error("工作台上下文不完整，未派发任务");
           const message = evidence ? `${prompt}\nScoped ticket context:\n${JSON.stringify(evidence)}` : prompt;
           if (claim && !implementation && !childId && !expectedAnswer) currentTurn=binding;
-          void pi.sendUserMessage(message, { attribution: "agent" }).catch(error => notifyError(ctx, error));
+          const parts = withImages(message);
+          boardImages = [];
+          void pi.sendUserMessage(parts, { attribution: "agent" }).catch(error => {
+            notifyError(ctx, error);
+            if (Array.isArray(parts)) ctx.shutdown();
+          });
         }
       }
     } catch (error) {

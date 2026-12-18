@@ -11,6 +11,8 @@ mod launch;
 mod limits;
 mod local;
 mod loopback;
+#[path = "../../shared/media.rs"]
+mod media;
 mod migrations;
 mod picker;
 mod projects;

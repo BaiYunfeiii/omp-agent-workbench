@@ -1,6 +1,7 @@
 use gpui::{prelude::*, *};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
+mod attachments;
 
 /// Editable text with IME composition. Tag and search editors stay single-line.
 pub struct TagInput {
@@ -13,6 +14,7 @@ pub struct TagInput {
     dragging: bool,
     placeholder: &'static str,
     rows: usize,
+    attachments: Option<attachments::Attachments>,
 }
 
 struct InputLayout {
@@ -74,6 +76,7 @@ impl TagInput {
             dragging: false,
             placeholder,
             rows,
+            attachments: None,
         }
     }
 
@@ -86,6 +89,7 @@ impl TagInput {
     }
 
     pub fn replace_all(&mut self, value: String, cx: &mut Context<Self>) {
+        self.attachments = None;
         self.cursor = value.len();
         self.anchor = 0;
         self.value = value;
@@ -171,7 +175,13 @@ impl TagInput {
                     }
                 }
                 "v" => {
-                    if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let clipboard = cx.read_from_clipboard();
+                    if self.paste_picture(clipboard.as_ref(), cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if let Some(value) = clipboard.and_then(|item| item.text()) {
                         self.replace(selection, &self.normalize(&value));
                     }
                 }
@@ -359,7 +369,7 @@ impl Render for TagInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shape = cx.entity();
         let paint = shape.clone();
-        div()
+        let field = div()
             .id(self.placeholder)
             .w_full()
             .h(px(10. + 21. * self.rows as f32))
@@ -513,6 +523,20 @@ impl Render for TagInput {
                 )
                 .w_full()
                 .h(px(21. * self.rows as f32)),
-            )
+            );
+        if self.attachments.is_none() {
+            return field.into_any_element();
+        }
+        div()
+            .id("task-input")
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w_full()
+            .on_drop(cx.listener(Self::drop_files))
+            .drag_over::<ExternalPaths>(|d, _, _, _| d.bg(rgb(0xd2ebe4)))
+            .child(field)
+            .child(self.picture_strip(cx))
+            .into_any_element()
     }
 }

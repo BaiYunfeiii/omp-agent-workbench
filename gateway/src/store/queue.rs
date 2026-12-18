@@ -4,6 +4,8 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Change {
+    #[serde(default)]
+    images: Vec<String>,
     ticket_id: String,
     revision: i64,
     action: String,
@@ -79,6 +81,9 @@ fn reorder(db: &Connection, c: &Change) -> Result<()> {
 
 impl Store {
     pub fn change_queue(&mut self, c: Change, launch: Option<&Launch>) -> Result<()> {
+        if c.action != "continue" && !c.images.is_empty() {
+            return Err(Failure::Invalid);
+        }
         if self.draining {
             return Err(Failure::Conflict);
         }
@@ -114,6 +119,9 @@ impl Store {
                     .filter(|l| l.dispatch_enabled())
                     .ok_or(Failure::Conflict)?;
                 let cwd = if let Some(external) = external_directory(&tx, ticket, l)? {
+                    if !c.images.is_empty() {
+                        return Err(Failure::ExternalImages);
+                    }
                     external
                 } else {
                     if !l.board_enabled() {
@@ -125,9 +133,10 @@ impl Store {
                     cwd
                 };
                 let (_, key) = board::directory(&cwd)?;
+                board::check_images(&tx, &c.images)?;
                 let event = id();
                 tx.execute("INSERT INTO board_submissions(event_id,body,response,ticket_id) VALUES(?1,?2,?3,?4)",
-                    params![event,serde_json::json!({"text":text,"cwd":cwd}).to_string(),serde_json::json!({"receiptId":id(),"ticketId":ticket,"state":"attached","revision":c.revision+1}).to_string(),ticket])?;
+                    params![event,serde_json::json!({"text":text,"cwd":cwd,"images":c.images}).to_string(),serde_json::json!({"receiptId":id(),"ticketId":ticket,"state":"attached","revision":c.revision+1}).to_string(),ticket])?;
                 tx.execute("INSERT INTO next_requests(ticket,event_id,config,body,cwd,location) VALUES(?1,?2,?3,?4,?5,?6)",
                     params![ticket,event,l.config_key,text,cwd,key])?;
                 tx.execute("UPDATE tickets SET revision=revision+1,finished_at=coalesce(finished_at,unixepoch()),queue_pos=(SELECT max(queue_pos)+1 FROM tickets) WHERE id=?1",[ticket])?;

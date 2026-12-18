@@ -20,7 +20,7 @@ pub(super) struct Composer {
     folder_picked: bool,
     newer: Option<Settings>,
     once: Option<String>,
-    request: Entity<TagInput>,
+    pub(super) request: Entity<TagInput>,
     search: Entity<TagInput>,
     session: Option<Candidate>,
     base_revision: Option<u64>,
@@ -43,7 +43,7 @@ pub(super) struct Composer {
 
 impl Composer {
     pub(super) fn new(cx: &mut Context<Board>) -> Self {
-        let request = cx.new(|cx| TagInput::editor(cx, "想让 OMP 做什么？", 4));
+        let request = cx.new(|cx| TagInput::editor(cx, "描述任务，可粘贴截图或拖入文件", 4));
         let idle = cx.new(|cx| TagInput::editor(cx, "分钟", 1));
         cx.observe(&idle, |_: &mut Board, _, cx| cx.notify())
             .detach();
@@ -123,11 +123,18 @@ impl Composer {
             .read(cx)
             .value()
             .ok_or("请先完成输入法选字。")?;
+        let editor = self.request.read(cx);
+        if editor.importing() {
+            return Err("图片正在保存，请稍后再试。");
+        }
+        let images = editor.image_ids();
         let values = (!text.trim().is_empty()
+            || !images.is_empty()
             || self.session.is_some()
             || self.manual
             || (self.once.is_some() && self.target.is_none()))
         .then(|| Draft {
+            images,
             text: text.into(),
             cwd: self.cwd().map(str::to_owned),
             manual: self.manual,
@@ -257,7 +264,12 @@ impl Composer {
             return false;
         }
         if let Some(request) = &self.retry {
+            // The Gateway checks the receipt before reading local image files.
+            // Even a missing picture must not trap a submitted draft here.
             return request.preview.is_none() && request.clarify.is_none();
+        }
+        if !self.request.read(cx).images_ready() {
+            return false;
         }
         let pref = self.settings.as_ref().unwrap();
         if pref.worker.as_ref().is_some_and(|w| w.0 == "fallback")
@@ -489,6 +501,11 @@ impl Board {
                                                 .is_none()
                                     })
                                 });
+                            let images = retry
+                                .as_ref()
+                                .map(|d| d.images.clone())
+                                .or_else(|| saved.as_ref().map(|d| d.images.clone()))
+                                .unwrap_or_default();
                             if let Some(request) = &retry {
                                 draft.target =
                                     request.route.as_ref().and_then(|r| r.ticket_id.clone());
@@ -518,6 +535,9 @@ impl Board {
                                     .request
                                     .update(cx, |v, cx| v.resume_text(old.text, cx));
                             }
+                            draft
+                                .request
+                                .update(cx, |v, cx| v.task_images(&options.instance, &images, cx));
                             draft.retry = retry;
                         }
                         draft.settings = Some(options);
@@ -950,6 +970,7 @@ impl Board {
         }
         let retry = draft.retry.is_some();
         let input = draft.retry.clone().unwrap_or_else(|| Submission {
+            images: draft.request.read(cx).image_ids(),
             manual: draft.manual && draft.target.is_none(),
             event_id: uuid::Uuid::new_v4().to_string(),
             instance: settings.instance.clone(),
@@ -977,6 +998,7 @@ impl Board {
             self.vault.change(
                 &key,
                 Some(Draft {
+                    images: input.images.clone(),
                     text: input.text.clone(),
                     cwd: Some(input.cwd.clone()),
                     manual: input.manual,
@@ -1578,7 +1600,13 @@ impl Board {
                     .min_h_0()
                     .id("form-body")
                     .overflow_y_scroll();
-                body = body.child(text("任务内容", 14., INK).font_weight(FontWeight::SEMIBOLD));
+                let picture_count = draft.request.read(cx).image_ids().len();
+                let label = if picture_count == 0 {
+                    "任务内容".to_owned()
+                } else {
+                    format!("任务内容　·　{picture_count} 张图片")
+                };
+                body = body.child(text(label, 14., INK).font_weight(FontWeight::SEMIBOLD));
                 if locked {
                     body = body.child(
                         text(

@@ -1,6 +1,8 @@
 //! Versioned defaults and pinned execution targets for the board only.
 use super::*;
+use crate::media;
 use crate::picker::Candidate;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
 
@@ -36,6 +38,8 @@ pub struct SettingUpdate {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submission {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub manual: bool,
     pub instance: String,
@@ -57,6 +61,99 @@ pub struct Submission {
 pub struct Clarification {
     pub ticket_id: String,
     pub ticket_revision: i64,
+}
+
+const NO_IMAGE_INPUT: &str = "当前 OMP 扩展或模型不支持图片";
+const IMAGE_MISSING: &str = "任务图片无法读取，请重新添加";
+pub(super) fn image_failure(message: Option<&str>) -> Option<Code> {
+    match message {
+        Some(NO_IMAGE_INPUT) => Some(Code::ImageInput),
+        Some(IMAGE_MISSING) => Some(Code::ImageFile),
+        _ => None,
+    }
+}
+
+fn workspace(db: &Connection) -> Result<String> {
+    Ok(db.query_row(
+        "SELECT instance FROM board_settings WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn check_images(db: &Connection, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    if ids.len() > media::LIMIT {
+        return Err(Failure::Images);
+    }
+    let instance = workspace(db)?;
+    for (i, id) in ids.iter().enumerate() {
+        if ids[..i].contains(id) || media::load(&instance, id).is_err() {
+            return Err(Failure::Images);
+        }
+    }
+    Ok(())
+}
+
+// Only the current event owns the prompt. A legacy clarification appends to
+// that prompt, so include the preceding request up to the first non-clarification.
+fn current_images(db: &Connection, ticket: &str) -> Result<Vec<String>> {
+    let mut stmt=db.prepare(
+        "SELECT coalesce(json_extract(s.body,'$.images'),'[]'),json_extract(s.body,'$.clarify') IS NOT NULL
+         FROM board_targets b JOIN board_submissions s ON s.ticket_id=b.ticket_id
+         LEFT JOIN ticket_routes x ON x.actor='board' AND x.event_id=s.event_id AND x.ticket=b.ticket_id
+         WHERE b.ticket_id=?1 AND (s.event_id=b.event_id OR x.state='past')
+         ORDER BY s.event_id=b.event_id DESC, x.seq DESC")?;
+    let mut rows = stmt.query([ticket])?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut earlier: Vec<String> =
+            serde_json::from_str(&row.get::<_, String>(0)?).map_err(|_| Failure::Images)?;
+        if earlier.len() + ids.len() > media::LIMIT {
+            return Err(Failure::Images);
+        }
+        earlier.append(&mut ids);
+        ids = earlier;
+        if !row.get::<_, bool>(1)? {
+            break;
+        }
+    }
+    Ok(ids)
+}
+
+fn image_parts(db: &Connection, ticket: &str, binding: &Binding) -> Result<Vec<serde_json::Value>> {
+    let ids = current_images(db, ticket)?;
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    // A rejected binding must not change the outcome of the authentic claim.
+    let key: String = db.query_row(
+        "SELECT location_key FROM board_targets WHERE ticket_id=?1",
+        [ticket],
+        |r| r.get(0),
+    )?;
+    if directory(&binding.cwd)?.1 != key {
+        return Err(Failure::Conflict);
+    }
+    let instance = workspace(db)?;
+    let mut parts = Vec::new();
+    for id in ids {
+        let result = if binding.image_input == Some(true) {
+            media::load(&instance, &id).map_err(|_| IMAGE_MISSING)
+        } else {
+            Err(NO_IMAGE_INPUT)
+        };
+        match result{
+            Ok(bytes)=>parts.push(serde_json::json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes)})),
+            Err(reason)=>{
+                db.execute("UPDATE tickets SET waiting=?2,revision=revision+1 WHERE id=?1 AND state='working' AND waiting IS NOT ?2",params![ticket,reason])?;
+                return Err(Failure::Images)
+            }
+        }
+    }
+    Ok(parts)
 }
 
 /// A directory choice can change between displaying the draft and starting the process.
@@ -291,8 +388,21 @@ impl Store {
             .optional()?
             .ok_or(Failure::Unauthorized)?;
         let session = binding.session_id.clone();
+        // Viewing a saved conversation or delivering its pending answer
+        // already has the original history. Never replay its image payload.
+        let viewing = conversation::waiting(&self.db, &token)?;
+        let continuing: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_parks WHERE resume_run=?1)",
+            [&token],
+            |r| r.get(0),
+        )?;
+        let images = if viewing || continuing {
+            Vec::new()
+        } else {
+            image_parts(&self.db, ticket, &binding)?
+        };
         let ticket = self.bind_inner(binding, Some(&token), Some(claim))?;
-        if conversation::waiting(&self.db, &token)? {
+        if viewing {
             return Ok(
                 serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,"waitForInput":true,"verificationRequired":verification}),
             );
@@ -306,7 +416,7 @@ impl Store {
             let decisions = effective_decisions(&self.db, &ticket)?;
             return Ok(
                 serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,
-                "waitForInput":true,"verificationRequired":verification,
+                "waitForInput":true,"verificationRequired":verification,"images":images,
                 "question":{"id":q,"summary":summary,"instruction":text,"decisions":decisions}}),
             );
         }
@@ -322,7 +432,7 @@ impl Store {
         let text = answer.unwrap_or(text);
         Ok(
             serde_json::json!({"ticketId":ticket,"sessionId":session,"token":token,
-           "request":text,"verificationRequired":verification,"reply":reply}),
+           "request":text,"verificationRequired":verification,"reply":reply,"images":images}),
         )
     }
 
@@ -585,6 +695,13 @@ impl Store {
             return Err(Failure::Conflict);
         }
         let (_, key) = directory(&input.cwd)?;
+        if let Some(c) = &input.clarify {
+            let mut ids = current_images(&self.db, &c.ticket_id)?;
+            ids.extend_from_slice(&input.images);
+            check_images(&self.db, &ids)?;
+        } else {
+            check_images(&self.db, &input.images)?;
+        }
         if let Some(item) = &input.session {
             if !settings.sessions
                 || input.one_time

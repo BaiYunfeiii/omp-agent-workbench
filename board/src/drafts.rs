@@ -20,6 +20,8 @@ const MAX: usize = 16 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub(super) struct Draft {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
     pub cwd: Option<String>,
     pub manual: bool,
     pub session: Option<Candidate>,
@@ -43,70 +45,13 @@ struct FileData {
     slots: BTreeMap<String, Slot>,
 }
 
-#[cfg(windows)]
 fn protect(input: &[u8], seal: bool, instance: &str) -> Saved<Vec<u8>> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-        },
-    };
-    if input.is_empty() || input.len() > MAX {
-        return Err(if seal { WRITE } else { INVALID });
-    }
-    let entropy = format!("OMP-Agent-Workbench/drafts/1/{instance}");
-    let blob = |b: &[u8]| CRYPT_INTEGER_BLOB {
-        cbData: b.len() as u32,
-        pbData: b.as_ptr().cast_mut(),
-    };
-    let mut out = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-    // Current Windows user only. No plaintext fallback and no interactive prompt.
-    // DPAPI owns the returned buffer until we free it with LocalFree.
-    unsafe {
-        let data = blob(input);
-        let salt = blob(entropy.as_bytes());
-        let ok = if seal {
-            CryptProtectData(
-                &data,
-                null(),
-                &salt,
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        } else {
-            CryptUnprotectData(
-                &data,
-                null_mut(),
-                &salt,
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        };
-        if ok == 0 || out.pbData.is_null() {
-            return Err(if seal { WRITE } else { INVALID });
-        }
-        let len = out.cbData as usize;
-        let result = if len > 0 && len <= MAX {
-            Ok(std::slice::from_raw_parts(out.pbData, len).to_vec())
-        } else {
-            Err(if seal { WRITE } else { INVALID })
-        };
-        LocalFree(out.pbData.cast());
-        result
-    }
-}
-
-#[cfg(not(windows))]
-fn protect(_: &[u8], _: bool, _: &str) -> Saved<Vec<u8>> {
-    Err(WRITE)
+    crate::media::protect(
+        input,
+        seal,
+        &format!("OMP-Agent-Workbench/drafts/1/{instance}"),
+    )
+    .map_err(|_| if seal { WRITE } else { INVALID })
 }
 
 fn read_file(path: &Path, instance: &str) -> Saved<FileData> {
@@ -230,6 +175,23 @@ impl Vault {
     pub fn get(&self, key: &str) -> Option<&Draft> {
         self.values.get(key)
     }
+    // Never retire a submitted or uncertain attachment. A queued request
+    // can still need it after both the editor and the Gateway restart.
+    fn expire_undo(&mut self) {
+        if let Some((_, draft, _)) = self.undo.take()
+            && !draft.in_doubt
+            && draft.pending.is_none()
+            && let Some(instance) = self.instance()
+        {
+            for id in draft.images {
+                if !self.values.values().any(|d| d.images.contains(&id))
+                    && let Ok(path) = media::path(instance, &id)
+                {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
     pub fn change(&mut self, key: &str, next: Option<Draft>) {
         if self.get(key) == next.as_ref() {
             return;
@@ -241,7 +203,7 @@ impl Vault {
         }
         self.dirty.insert(key.into());
         if self.undo.as_ref().is_some_and(|(k, _, _)| k == key) {
-            self.undo = None
+            self.expire_undo()
         }
     }
     pub fn dirty(&self) -> bool {
@@ -333,7 +295,14 @@ impl Board {
                 self.vault.change(&key, value)
             }
         }
-        self.vault.flush()
+        self.vault.flush()?;
+        if self.composer.opened() {
+            self.composer.request.read(cx).remove_saved_images();
+        }
+        if self.queue_dialog.is_some() {
+            self.next_text.read(cx).remove_saved_images();
+        }
+        Ok(())
     }
 
     pub(super) fn autosave(&self, cx: &Context<Self>) {
@@ -360,7 +329,7 @@ impl Board {
                         .as_ref()
                         .is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(8))
                     {
-                        board.vault.undo = None;
+                        board.vault.expire_undo();
                         cx.notify();
                     }
                 })
@@ -489,6 +458,7 @@ impl Board {
             cx.notify();
             return;
         }
+        self.vault.expire_undo();
         self.vault.undo = Some((key, d, std::time::Instant::now()));
         cx.notify()
     }
@@ -586,11 +556,14 @@ impl Board {
             let target = key.clone();
             let discard = key.clone();
             let original = d.text.clone();
-            let description = if d.text.is_empty() {
+            let mut description = if d.text.is_empty() {
                 d.cwd.clone().unwrap_or_else(|| "已保留任务选项".into())
             } else {
                 d.text.lines().next().unwrap_or("").to_owned()
             };
+            if !d.images.is_empty() {
+                description = format!("{} 张图片　{}", d.images.len(), description);
+            }
             let label = if d.pending.as_ref().is_some_and(|p| p.preview.is_some()) {
                 "查看推荐"
             } else if d.in_doubt {

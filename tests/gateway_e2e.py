@@ -159,6 +159,7 @@ class GatewayE2E(unittest.TestCase):
             "OMP_WORKBENCH_SOURCE_TOKEN": self.source,
             "OMP_WORKBENCH_LISTENER_TOKEN": "unused-upstream-fixture-" + uuid4().hex,
             "OMP_WORKBENCH_LIMIT": "1",
+            "LOCALAPPDATA": str(self.directory),
             "PYTHONIOENCODING": "utf-8",
         })
         if launch:

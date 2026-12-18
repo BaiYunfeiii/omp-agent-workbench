@@ -23,10 +23,14 @@ def helper(mode, directory):
     assert "OMP_WORKBENCH_RUN" not in os.environ and "OMP_WORKBENCH_PROMPT" not in os.environ
     assert all(key not in os.environ for key in ("OMP_WORKBENCH_TOKEN","OMP_WORKBENCH_SOURCE_TOKEN"))
     ref = {"sessionId": str(uuid4()), "instanceId":str(uuid4()), "ticketId":ticket}
-    payload = {**ref,"cwd":str(Path.cwd()),"sessionFile":str(directory / "synthetic.jsonl")}
+    payload = {**ref,"cwd":str(Path.cwd()),"sessionFile":str(directory / "synthetic.jsonl"),
+               "imageInput": not (directory / "text-only").exists()}
     assert request(url, "/v2/session/bind", claim, payload).status == 401
     assert request(url, "/v2/board/claim", claim, {**payload, "cwd":str(directory)}).status == 409
     receipt = request(url, "/v2/board/claim", claim, payload)
+    if receipt.status == 415:
+        record(directory,"refused-images",{"status":receipt.status})
+        return
     assert receipt.status == 200, receipt.body
     assert request(url, "/v2/board/claim", claim, payload).status == 401
     token = receipt.body["token"]
@@ -35,6 +39,9 @@ def helper(mode, directory):
     record(directory, "board-profile", {"mode":mode, "args":sys.argv[4:]})
     assert request(url,"/v2/session/report",token,{**ref,"operation":"deliver","summary":"Checked."}).status == 204
     record(directory,"board-worker",{"cwd":str(Path.cwd()), "text":receipt.body["request"]})
+    if receipt.body.get("images"):
+        import base64,hashlib
+        record(directory,"received-images",[hashlib.sha256(base64.b64decode(b["data"],validate=True)).hexdigest() for b in receipt.body["images"]])
 
 
 class BoardTasks(GatewayE2E):

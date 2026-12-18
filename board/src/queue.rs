@@ -168,10 +168,23 @@ impl Board {
             .get(&t.id)
             .map(|v| v.text.clone())
             .unwrap_or_default();
-        self.next_text.update(cx, |v, cx| v.resume_text(text, cx));
+        self.resume_task_input(&t.id, text, cx);
         self.queue_dialog = Some(Prompt::Continue(self.drag_info(t), cwd));
         self.next_text.read(cx).focus(w);
         cx.notify()
+    }
+
+    fn resume_task_input(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
+        let images = self
+            .vault
+            .get(id)
+            .map(|d| d.images.clone())
+            .unwrap_or_default();
+        let instance = self.vault.instance().unwrap_or_default();
+        self.next_text.update(cx, |v, cx| {
+            v.resume_text(text, cx);
+            v.task_images(instance, &images, cx)
+        });
     }
 
     pub(super) fn queue_edit(
@@ -186,7 +199,11 @@ impl Board {
             .read(cx)
             .value()
             .ok_or("请先完成输入法选字。")?;
-        let value = (!text.trim().is_empty()).then(|| {
+        if self.next_text.read(cx).importing() {
+            return Err("图片正在保存，请稍后再试。");
+        }
+        let images = self.next_text.read(cx).image_ids();
+        let value = (!text.trim().is_empty() || !images.is_empty()).then(|| {
             let mut value = self
                 .vault
                 .get(&item.id)
@@ -198,6 +215,7 @@ impl Board {
                     ..Default::default()
                 });
             value.text = text.to_owned();
+            value.images = images;
             value
         });
         Ok(Some((item.id.clone(), value)))
@@ -233,7 +251,7 @@ impl Board {
                     .get(&item.id)
                     .map(|d| d.text.clone())
                     .unwrap_or_default();
-                b.next_text.update(cx, |v, cx| v.resume_text(body, cx));
+                b.resume_task_input(&item.id, body, cx);
                 b.queue_dialog = Some(Prompt::Continue(item.clone(), cwd.clone()));
                 b.next_text.read(cx).focus(w);
                 cx.notify()
@@ -489,14 +507,18 @@ impl Board {
                         }),
                     ));
                 }
-                let enabled = !draft.is_empty() && draft.len() <= 32000;
+                let enabled = !draft.is_empty()
+                    && draft.len() <= 32000
+                    && self.next_text.read(cx).images_ready();
                 if enabled {
-                    actions = actions.child(confirm(
-                        "send-new",
-                        "加入排队",
-                        item.change("continue", None, false, Some(draft)),
-                        true,
-                    ))
+                    let mut action = item.change("continue", None, false, Some(draft));
+                    let images = self.next_text.read(cx).image_ids();
+                    if let Action::Queue { body, .. } = &mut action
+                        && !images.is_empty()
+                    {
+                        body["images"] = json!(images);
+                    }
+                    actions = actions.child(confirm("send-new", "加入排队", action, true))
                 } else {
                     actions = actions.child(button("send-new", "加入排队", Some(TEAL), false))
                 }

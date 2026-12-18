@@ -129,6 +129,10 @@
 
 **[v0.1.16](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.16) 本机已验。** [看板会话共享工作目录](architecture.md#d62-看板会话共享工作目录)，是否拆 Git worktree 交给 Agent 和项目约定。[联测](verification.md#同目录并行与恢复)覆盖同目录及同项目子目录派工、旧版休眠后恢复、明确配置的集成环境、会话防重和并发上限。继续观察并行任务对同一文件的修改。
 
+### B101 带图布置任务
+
+**[v0.1.17](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.17) 本机已验。** [贴图和拖文件](releases/board-tasks.md#贴图和拖文件)支持加密草稿、按轮交接和路径插入。[联测与限制](verification.md#图文任务)覆盖重启、同卡多轮、模型实际收到图片及失败提示。继续关注系统剪贴板格式、物理拖放、模型路由和加密图片的长期占用。
+
 ## 相关验证项
 
 | 编号 | 优先级 | 状态 | 需求 | 验收条件 |

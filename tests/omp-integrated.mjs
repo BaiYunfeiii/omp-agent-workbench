@@ -34,6 +34,8 @@ function eventFile(name,data={}) {
 }
 const cardDisplay=process.argv.includes("--card-summary");
 const boardDelivery = process.argv.includes("--board-delivery");
+const imageTask = process.argv.includes("--image-task");
+const imageRequests = [];
 const legacyTools = process.argv.includes('--board-legacy-tools');
 const boardSubmit = legacyTools || boardDelivery || lifecycle || boardApproval || process.argv.includes("--board-submit");
 const nativeBoard = boardSubmit && Boolean(unpacked);
@@ -131,6 +133,11 @@ await withTerminals(import.meta.path, root => {
         if(routerQuestion && follow==="firstanswer"){
           assert.ok(context.includes("board-new-unique"), "missing original task in OMP");
           assert.ok(context.includes("Choose the report format"), "missing Router question in OMP");
+          if (imageTask) {
+            const images = messages.flatMap(m=>Array.isArray(m.content) ? m.content.filter(p=>p.type==="image_url") : []);
+            assert.equal(images.length,2,"missing or duplicated images after Router question");
+            console.log("PASS two images delivered with the first real answer to the Router question");
+          }
         }
         modelEvidence.push({follow});
         await Bun.sleep(1700);
@@ -167,6 +174,7 @@ await withTerminals(import.meta.path, root => {
         function: { name: "workbench_child", arguments: JSON.stringify({ action: "yield", decisionRevision: 0 }) } }] }, "tool_calls");
     }
     if (context.includes("按照当前 OMP Harness")) {
+      if(imageTask) assert.ok(!context.includes("data:image/") && !context.includes("image_url"));
       if (nativeBoard) assert.deepEqual(names, []);
       const research = context.includes("ROUTER-HARNESS-RESEARCH");
       const clarify = context.includes("ROUTER-HARNESS-CLARIFY");
@@ -182,6 +190,8 @@ await withTerminals(import.meta.path, root => {
       }) }, "stop");
     }
     if (last.role === "user" && JSON.stringify(last.content).includes("You are the Worker for a local workbench ticket")) {
+      if(imageTask) imageRequests.push(Array.isArray(last.content) ?
+        last.content.filter(p=>p.type==="image_url").map(p=>p.image_url.url) : []);
       modelEvidence.push({ worker: true, ...(boardSubmit ? {history:context.includes("previous-owner-conversation"), names,
         restricted:content.includes("Only research tools are authorized")} : {}) });
       assert.ok(!legacyTools, "missing boardWorker must never start a worker");
@@ -218,7 +228,7 @@ await withTerminals(import.meta.path, root => {
     return completion({ content: "fixture private response" }, "stop");
   } });
   return {
-    nativeDiscovery: nativeBoard, config: {autoResume:boardSubmit,
+    nativeDiscovery: nativeBoard, vision:imageTask, config: {autoResume:boardSubmit,
       ...(nativeBoard ? {tools:{approvalMode:boardApproval ? "always-ask" : "yolo"}} : {})},
     extension: probe, extraExtensions: [extension], origin: server.url.origin, ask: { timeout: 22 },
     dispose: () => server.stop(true),
@@ -344,6 +354,11 @@ await withTerminals(import.meta.path, root => {
         console.log("PASS missing boardWorker never starts legacy Worker, saves only");
         return;
       }
+      if(imageTask){
+        const result=Bun.spawnSync(["python.exe","-B",join(repo,"tests","images_e2e.py"),"--seed",root,settings.instance]);
+        assert.equal(result.exitCode,0,result.stderr.toString());
+        input.images=JSON.parse(result.stdout.toString());
+      }
       if (boardDelivery) {
         first=(await receive("/v2/board/submit",input)).body.ticketId;
         const read=async()=> (await snapshot()).tickets.find(x=>x.id===first);
@@ -356,6 +371,13 @@ await withTerminals(import.meta.path, root => {
           console.log("PASS native summary, original preserved and one routing call");
         }
         assert.equal(t.delivery.decision,null);
+        if(imageTask){
+          assert.equal(imageRequests.length,1);
+          assert.equal(imageRequests[0].length,2,"both pictures must reach the provider");
+          assert.ok(imageRequests[0].every(url=>url.startsWith("data:image/")));
+          assert.notEqual(imageRequests[0][0],imageRequests[0][1]);
+          console.log("PASS real OMP delivered two distinct images in the first Worker message, Router text only");
+        }
         assert.equal(t.resourceClaims.length,0);
         assert.deepEqual(t.sessions[0].tools.tools,["read","glob","grep","bash"]);
         assert.equal(t.sessions[0].tools.source,"boardWorker");
@@ -369,6 +391,7 @@ await withTerminals(import.meta.path, root => {
           const original = t.sessions[0];
           const submit = req => receive("/v2/board/submit",req);
           const next = {...input,route:{},eventId:"follow-up",text:input.text+" - test in another session"};
+          delete next.images;
           const offer = (await submit(next)).body.recommendation;
           assert.equal(offer.ticketId,first);
           assert.ok(offer.completed);
@@ -383,6 +406,7 @@ await withTerminals(import.meta.path, root => {
             return c.state==="delivered" && c.delivery.id!==d && c.card.running===0 && c;
           },read,210);
           const second = await waitNext(t.delivery.id);
+          if(imageTask) assert.deepEqual(imageRequests[1],[],"no stale pictures on the same ticket");
           assert.equal(second.sessions.length,2);
           assert.ok(second.sessions.every(s=>s.subject));
           assert.equal(second.delivery.decision,null);
@@ -392,10 +416,11 @@ await withTerminals(import.meta.path, root => {
           const session = list.find(s=>s.sessionId===original.id);
           assert.ok(session && !session.blocked,JSON.stringify(session));
           assert.equal(session.ticketId,first);
-          const follow = await submit({...input,route:{},eventId:"target-a",text:"continue in the first session",session});
+          const follow = await submit({...input,images:undefined,route:{},eventId:"target-a",text:"continue in the first session",session});
           assert.equal(follow.status,202,JSON.stringify(follow));
           assert.equal(follow.body.ticketId, first);
           const third = await waitNext(second.delivery.id);
+          if(imageTask) assert.deepEqual(imageRequests[2],[],"no duplicated image in the new turn of a resumed session");
           assert.equal(third.sessions.length,2);
           assert.equal(third.reopen,original.id);
           assert.notEqual(third.sessions[0].instance,original.instance);

@@ -1330,6 +1330,12 @@ impl Problem {
             200..=299 => Ok(()),
             401 | 403 => Err(Self::Permission),
             409 => Err(Self::Stale),
+            415 => Err(Self::Configuration(
+                "图片无法读取。请移除后重新添加，或检查工作台账户。",
+            )),
+            406 => Err(Self::Configuration(
+                "外部委托不支持附图，请从「新建任务」单独提交。",
+            )),
             426 => Err(Self::Protocol),
             _ => Err(Self::Rejected),
         }
@@ -1445,6 +1451,8 @@ pub struct Listing {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Submission {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
     #[serde(default)]
     pub manual: bool,
     pub instance: String,

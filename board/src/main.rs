@@ -4,6 +4,8 @@ mod compose;
 mod diagnostics;
 mod drafts;
 mod library;
+#[path = "../../shared/media.rs"]
+mod media;
 mod queue;
 #[cfg(windows)]
 #[path = "../../updates/mod.rs"]
@@ -405,7 +407,7 @@ impl Board {
             Ok(client) => (Some(client), SyncState::Starting),
             Err(problem) => (None, SyncState::Unavailable(problem)),
         };
-        let next_text = cx.new(|cx| TagInput::editor(cx, "接下来想做什么？", 3));
+        let next_text = cx.new(|cx| TagInput::editor(cx, "描述任务，可粘贴截图或拖入文件", 3));
         cx.observe(&next_text, |_: &mut Self, _, cx| cx.notify())
             .detach();
         let mut board = Self {

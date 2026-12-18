@@ -98,6 +98,15 @@
 - [真实 OMP 终端](../tests/terminal_window_smoke.py)用 `--shared-directory --previous-gateway=<v0.1.15 Gateway>` 保存待答会话，换新版 Gateway，启动第二个同目录 OMP，再打开第一段。原问题和会话身份保留，重复打开被拒，断开后第二个会话继续运行。另用独立版 OMP 19.2.1 跑 `--follow --park-open --finish-round`，验证原会话回复、完成后继续、一次超限及原上限不变。
 - 未操作个人工作库或连接线上模型。测试不保证多个 Agent 同时编辑同一文件时能自动解决冲突。
 
+### 图文任务
+
+**2026-12-18 · v0.1.17 · [D63](architecture.md#d63-任务图片和文件路径)。** 用本机的临时工作库、合成图片、独立窗口和回环模型验证。
+
+- [输入测试](../board/src/tag_input/attachments.rs)覆盖位图和 PNG 像素、无效数据、大图缩放、路径限制和 DPAPI 编号隔离。单独运行 `editor_paste_then_drop` 时将 `OMP_IMAGE_TEST` 和 `LOCALAPPDATA` 指向同一个新建临时目录。GPUI 编辑器接收剪贴板图片对象和拖放路径，验证光标前后文字、中文及空格、多个路径、原图删除后仍可读。系统拒绝新建隔离剪贴板所需的窗口站，未操作真实用户剪贴板，也未模拟资源管理器的物理拖动。
+- [窗口复验](../tests/images_window_smoke.py)从带两张图的加密草稿打开正式看板。核对预览、移除、关窗、恢复，再提交，主 Worker 只收到保留的那张。首次发现大图盖到会话选择区，给预览设置固定高度和裁剪后复验通过。
+- [Gateway 联测](../tests/images_e2e.py)覆盖重投、顺序变化、重启、手动排队、已结束卡再次发图及后续纯文字、无效引用、图片损坏和模型不支持。交接失败使用 `image_input` 或 `image_file`，诊断不附原图。复核时发现本机图片丢失曾使「检查并补发」无法点击，现优先核对原提交。已接收能取回原回执，新提交遇到同一缺失文件会被拒绝。
+- [OMP 19.2.1 回环](../tests/omp-integrated.mjs)用 `--board-delivery --ticket-routing --image-task` 检查实际模型请求。首轮主 Worker 收到两张不同的图片，Router 没有图片，第二段会话和回原会话的新消息没有附加旧图。[终端联测](../tests/terminal_window_smoke.py)加 `--image-task --router-question --follow --park-open --auto-sleep --finish-round`，在分派首问处休眠，重开只查看，再次打开并答复，模型请求中仍有两张图片。未调用线上服务或评估模型看图质量。
+
 ### 其他补充验收
 
 **N8 · 原生提问与提醒。** 按[隔离样例](poc/009-gateway-architecture/README.md#原生-ask-与普通对话)联测扩展、Gateway 与 GPUI。A 一次发出五字段表单，B 正在进行多轮讨论并显式报告一个待办。按会话能找到 A、B 两个入口。A 的工具事件与对应业务登记不能重复提醒。部分填写、取消或超时均不能批量清空未决问题。普通问句未登记时不从标点猜待办。原生表单失联时核对旧调用和现场，不能自动提交或臆测已恢复。

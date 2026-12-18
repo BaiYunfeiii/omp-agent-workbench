@@ -120,6 +120,8 @@ impl Failure {
     fn status(&self) -> StatusCode {
         match self {
             Self::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Images => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::ExternalImages => StatusCode::NOT_ACCEPTABLE,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::Missing => StatusCode::NOT_FOUND,

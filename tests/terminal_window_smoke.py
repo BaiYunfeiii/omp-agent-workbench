@@ -143,6 +143,8 @@ def host(folder, package, standalone, gui):
     args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
     if "--shared-directory" in sys.argv:
         args.append("--shared-directory")
+    if "--image-task" in sys.argv:
+        args.append("--image-task")
     args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
     args.extend(a for a in sys.argv if a.startswith("--previous-gateway="))
     if "--card-summary" in sys.argv:
@@ -248,6 +250,8 @@ def exercise(folder, package, standalone, gui):
         (folder / "router-question").touch()
     if "--shared-directory" in sys.argv:
         command.append("--shared-directory")
+    if "--image-task" in sys.argv:
+        command.append("--image-task")
     if "--router-question" in sys.argv or "--shared-directory" in sys.argv:
         for value in sys.argv:
             if value.startswith("--previous-gateway="):

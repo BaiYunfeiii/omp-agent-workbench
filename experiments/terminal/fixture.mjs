@@ -47,7 +47,7 @@ export async function withTerminals(script, setup, test) {
     }));
     writeFileSync(join(agent, "models.yml"), JSON.stringify({ providers: {
       fixture: { api: "openai-completions", baseUrl: (origin ?? "http://127.0.0.1:1") + "/v1", apiKey: "local",
-        models: [{ id: "unused", name: "Unused", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 2048 }] },
+        models: [{ id: "unused", name: "Unused", reasoning: false, input: options.vision ? ["text","image"] : ["text"], contextWindow: 64000, maxTokens: 2048 }] },
     }}));
     const guard = join(root, "offline.ts");
     writeFileSync(guard, `

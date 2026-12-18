@@ -3076,6 +3076,7 @@ dependencies = [
  "fs2",
  "gpui",
  "httpdate",
+ "image",
  "percent-encoding",
  "serde",
  "serde_json",
