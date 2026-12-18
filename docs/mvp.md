@@ -27,7 +27,7 @@
 
 本人希望像独立工具一样常开，切回来即可查看。前后台切换时保留原有筛选和工作位置，断连时提示同步状态。实际 GPUI 已验证重开、断连和原窗口重连。首版仍在原生 OMP 答复。[本机试点验收](releases/mvp.md)
 
-**v0.1.13 本地版采用四列。** [试用交互稿](poc/017-backlog/board.html) · [交互规则](poc/017-backlog/README.md) · [D59](architecture.md#d59-四列看板与可继续的任务)。一张工单始终只占一张卡。v0.1.12 本地构建和当前公开包仍为[三列](poc/010-desktop-board/README.md#三列看板与催办演练)。
+**v0.1.13 采用四列。** [试用交互稿](poc/017-backlog/board.html) · [交互规则](poc/017-backlog/README.md) · [D59](architecture.md#d59-四列看板与可继续的任务)。一张工单始终只占一张卡。v0.1.12 及更早版本使用[三列](poc/010-desktop-board/README.md#三列看板与催办演练)。
 
 | Backlog（排队） | 进行中 | 待我处理 | 已结束 |
 | --- | --- | --- | --- |
