@@ -251,32 +251,6 @@ fn explain_target(db: &Connection, l: &Launch, a: &SessionAction) -> Outcome<Iss
     })
 }
 
-pub fn effects(
-    l: &Launch,
-    board: &board::BoardRun,
-    project: Option<&Project>,
-) -> Result<Vec<Resource>> {
-    let mut effects = l.resources(
-        Role::Worker,
-        if project.is_some() {
-            Scope::Implement
-        } else {
-            Scope::Agent
-        },
-        project,
-    );
-    let root = board
-        .cwd
-        .ancestors()
-        .find(|p| p.join(".git").exists())
-        .unwrap_or(&board.cwd);
-    let worktree = Resource::worktree(root).map_err(|_| Failure::Conflict)?;
-    if !effects.contains(&worktree) {
-        effects.push(worktree);
-    }
-    Ok(effects)
-}
-
 impl Store {
     pub fn manual_focus(&self, a: &SessionAction) -> Result<Option<Value>> {
         if candidate(&self.db, &a.ticket_id, None)?.as_ref() != Some(&a.session_id) {
@@ -338,8 +312,7 @@ impl Store {
         {
             return Err(Issue::config());
         }
-        let effects =
-            effects(l, &target, project.as_ref()).map_err(|f| Issue::folder().cause(f))?;
+        let effects = l.resources(Role::Worker, Scope::Agent, project.as_ref());
         let transferable = if proof.park.is_some() {
             vec![proof.prior.clone()]
         } else {
@@ -355,8 +328,8 @@ impl Store {
         if !resources::try_claim(&tx, &token, &effects)? {
             return Err(Issue::new(
                 "claim_changed",
-                "预约工作目录",
-                "目录占用刚刚变化",
+                "检查资源占用",
+                "会话或环境占用刚刚变化",
                 "请刷新后检查占用。",
             ));
         }

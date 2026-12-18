@@ -558,6 +558,8 @@ export default function workbench(pi: ExtensionAPI) {
     return { ticketId: binding.ticketId, sessionId: binding.sessionId, instanceId: binding.instanceId };
   }
 
+  const sharedDirectory = "Other agents may share this directory. Preserve existing changes and decide when to use a separate Git worktree based on the task and project rules. ";
+
   async function bind(ctx: ExtensionContext, target: { ticketId?: string; title?: string; text?: string }) {
     if (!isMainTui(ctx)) throw new Error("请在原生 OMP 主会话中使用工作台");
     if (current) throw new Error("本会话已关联，请从工单详情查看");
@@ -588,6 +590,7 @@ export default function workbench(pi: ExtensionAPI) {
         ? "You are continuing a saved workbench discussion. Check the files before continuing. The owner has replied. "
         : "You are the Worker for a local workbench ticket. ";
       boardPrompt = role + "Follow the owner's instruction and project rules. Respect stop points and approvals. Do not replay past work. " +
+        sharedDirectory +
         (implementation ? "Independent verification is required. Use workbench_verify before delivery. " : "") +
         "Use workbench_report for progress, questions and delivery. At meaningful milestones, report one short factual sentence in the owner's language. Keep questions exact. Put the result first.\n" + linked.request;
       if (linked.reply) expectedAnswer = boardPrompt;
@@ -609,7 +612,7 @@ export default function workbench(pi: ExtensionAPI) {
       pi.sendMessage({
         customType: "workbench-context", display: false,
         content: "You are the assigned Worker. Respect the owner's instructions and stop points. " +
-          "Keep native approvals. The routing question is not an instruction or a grant of consent. " +
+          sharedDirectory + "Keep native approvals. The routing question is not an instruction or a grant of consent. " +
           "Use workbench_report to register further questions and delivery. "+rules+
           "\nOriginal ticket and owner decisions: "+JSON.stringify({request:q.instruction,decisions:q.decisions})
       }, {triggerTurn:false});

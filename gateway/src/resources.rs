@@ -61,15 +61,21 @@ fn encode(resources: &[Resource]) -> String {
 
 #[cfg(test)]
 pub fn blocked(connection: &Connection, resources: &[Resource]) -> rusqlite::Result<bool> {
-    blocked_except(connection, resources, &[])
+    Ok(wait_reason(connection, resources, &[])?.is_some())
 }
 
-pub fn blocked_except(
+pub fn wait_reason(
     connection: &Connection,
     resources: &[Resource],
     transferable: &[String],
-) -> rusqlite::Result<bool> {
-    Ok(conflict(connection, resources, transferable)?.is_some())
+) -> rusqlite::Result<Option<&'static str>> {
+    Ok(
+        conflict(connection, resources, transferable)?.map(|(kind, _, _)| match kind.as_str() {
+            "integration" => "等待集成环境空闲",
+            "environment" => "等待测试环境空闲",
+            _ => "等待工作目录空闲",
+        }),
+    )
 }
 
 fn conflict(
@@ -77,6 +83,9 @@ fn conflict(
     resources: &[Resource],
     transferable: &[String],
 ) -> rusqlite::Result<Option<(String, String, bool)>> {
+    if resources.is_empty() {
+        return Ok(None);
+    }
     db.query_row(
         "SELECT held.namespace, coalesce(r.ticket_id,''), held.state='uncertain'
              FROM json_each(?1) requested JOIN run_effect_claims held
@@ -110,7 +119,7 @@ pub fn open_conflict(
             let next = if uncertain {
                 "占用状态待核对。请在对应工单点「检查占用」。"
             } else {
-                "请在「查看占用」里找到对应工单，等目录或环境释放后再试。"
+                "请等占用这项资源的任务结束后再试。"
             };
             let label = uuid::Uuid::parse_str(&owner)
                 .map(|id| id.to_string())
@@ -206,6 +215,26 @@ pub fn mark_interrupted(connection: &Connection) -> rusqlite::Result<()> {
         [],
     )?;
     Ok(())
+}
+
+/// Before v0.1.16 a saved or yielded board session kept its worktree
+/// reservation. A resumed agent no longer requests that key, so it would
+/// never transfer. Keep interrupted runs and named environments intact.
+pub fn retire_board_worktrees(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "DELETE FROM run_effect_claims
+         WHERE namespace='worktree' AND state='held' AND run_token IN (
+             SELECT r.token FROM runs r JOIN worker_info w ON w.run=r.token
+             JOIN tickets t ON t.id=r.ticket_id
+             WHERE r.role='worker' AND r.state='done' AND w.source='boardWorker'
+               AND ((t.yielding_run=r.token AND t.state IN ('waiting_children','ready'))
+                 OR EXISTS(SELECT 1 FROM session_parks p WHERE p.run=r.token AND p.ticket_id=t.id
+                           AND p.status IN ('saved','queued') AND p.digest IS NOT NULL))
+         );
+         UPDATE tickets SET waiting=NULL,revision=revision+1
+         WHERE waiting='等待工作树或测试环境可用'
+           AND state IN ('queued','ready','verification_ready');",
+    )
 }
 
 /// Call only with evidence that the listed effects have been reconciled.
@@ -331,6 +360,77 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_retires_only_saved_board_directory_claims() {
+        let db = database();
+        db.execute_batch(
+            "UPDATE runs SET state='done';
+             INSERT INTO worker_info(run,source,config_key,limited,approval)
+             SELECT token,'boardWorker','config',0,'inherit' FROM runs WHERE token IN ('one','three');
+             INSERT INTO sessions(ticket_id,id,cwd,instance,run,seen)
+             SELECT ticket_id,token,'dir','instance',token,-1 FROM runs WHERE token IN ('one','three');
+             INSERT INTO questions(id,ticket_id,origin,session_id,summary,kind)
+             SELECT id,ticket_id,id,id,'pending','discussion' FROM sessions;
+             INSERT INTO session_parks(id,ticket_id,run,session_id,instance,file,question,version,node,decision_revision,status,digest)
+             SELECT id,ticket_id,run,id,instance,'journal',id,1,'node',0,
+                CASE id WHEN 'one' THEN 'saved' ELSE 'queued' END,'digest' FROM sessions;
+             INSERT INTO run_effect_claims VALUES
+                ('worktree','old-dir','one','held'), ('worktree','old-repo','three','held'),
+                ('worktree','check','one','uncertain'), ('integration','branch','one','held'),
+                ('environment','lab','three','held'), ('worktree','external','two','held');
+             INSERT INTO tickets(id,title,text,tags,state,waiting) VALUES
+                ('next','next','next','[]','ready','等待工作树或测试环境可用');",
+        )
+        .unwrap();
+        retire_board_worktrees(&db).unwrap();
+        retire_board_worktrees(&db).unwrap();
+        let remaining = db
+            .prepare("SELECT resource_key FROM run_effect_claims ORDER BY resource_key")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(remaining, ["branch", "check", "external", "lab"]);
+        let next: (i64, Option<String>) = db
+            .query_row(
+                "SELECT revision,waiting FROM tickets WHERE id='next'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(next, (2, None));
+    }
+
+    #[test]
+    fn upgrade_retires_yielded_board_worktrees_only_after_exit() {
+        let db = database();
+        db.execute_batch(
+            "INSERT INTO worker_info(run,source,config_key,limited,approval) VALUES
+                ('one','boardWorker','config',0,'inherit'),
+                ('two','developmentWorker','config',0,'inherit'),
+                ('three','boardWorker','config',0,'inherit');
+             UPDATE runs SET state='done' WHERE token<>'three';
+             UPDATE tickets SET yielding_run='one',state='waiting_children' WHERE id='a';
+             UPDATE tickets SET yielding_run='three',state='ready' WHERE id='b';
+             INSERT INTO run_effect_claims VALUES
+                ('worktree','agent','one','held'), ('integration','branch','one','held'),
+                ('worktree','external','two','held'), ('worktree','active','three','held');",
+        )
+        .unwrap();
+        retire_board_worktrees(&db).unwrap();
+        assert_eq!(view(&db, "a").unwrap().len(), 2);
+        assert_eq!(view(&db, "b").unwrap().len(), 1);
+        db.execute_batch(
+            "UPDATE tickets SET yielding_run='two' WHERE id='a';
+             UPDATE runs SET state='done' WHERE token='three';",
+        )
+        .unwrap();
+        retire_board_worktrees(&db).unwrap();
+        assert_eq!(view(&db, "a").unwrap().len(), 2);
+        assert!(view(&db, "b").unwrap().is_empty());
+    }
+
+    #[test]
     fn overlapping_claim_is_all_or_nothing_and_unrelated_work_proceeds() {
         let db = database();
         let worktree = Resource::worktree(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -338,9 +438,17 @@ mod tests {
         let deployment = Resource::environment("wallet/test").unwrap();
         assert!(try_claim(&db, "one", &[worktree.clone(), merge.clone()]).unwrap());
         assert!(try_claim(&db, "one", &[worktree.clone(), worktree.clone()]).unwrap());
+        assert_eq!(
+            wait_reason(&db, &[worktree.clone()], &[]).unwrap(),
+            Some("等待工作目录空闲")
+        );
         assert!(!try_claim(&db, "two", &[deployment.clone(), worktree]).unwrap());
         assert!(!blocked(&db, std::slice::from_ref(&deployment)).unwrap());
-        assert!(try_claim(&db, "three", &[deployment]).unwrap());
+        assert!(try_claim(&db, "three", std::slice::from_ref(&deployment)).unwrap());
+        assert_eq!(
+            wait_reason(&db, &[deployment], &[]).unwrap(),
+            Some("等待测试环境空闲")
+        );
         assert!(!try_claim(&db, "absent", &[merge]).unwrap());
     }
 

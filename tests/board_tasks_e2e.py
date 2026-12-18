@@ -108,7 +108,8 @@ class BoardTasks(GatewayE2E):
             self.wait_for("board profile", lambda: self.ticket(ticket)["state"] == "delivered")
             self.assertEqual(self.observations("board-profile")[index],
                              {"mode":mode, "args":args})
-            self.wait_for("worker exit", lambda: not self.ticket(ticket)["resourceClaims"])
+            self.wait_for("worker exit", lambda: not self.ticket(ticket)["card"]["running"])
+            self.assertEqual(self.ticket(ticket)["card"]["unknown"], 0)
             self.kill_gateway()
 
     def test_missing_board_worker_only_saves_until_owner_starts_with_new_configuration(self):

@@ -514,6 +514,7 @@ impl Store {
              UPDATE sessions SET seen=0 WHERE seen>0;",
         )?;
         resources::mark_interrupted(&tx)?;
+        resources::retire_board_worktrees(&tx)?;
         tx.execute("UPDATE session_parks SET status='failed' WHERE status='saved' AND id IN(SELECT park FROM conversation_opens)",[])?;
         tx.execute("DELETE FROM conversation_opens", [])?;
         tx.execute(
@@ -2111,25 +2112,20 @@ impl Store {
             } else {
                 Scope::from_database(&scope)
             };
-            let mut effects = launch.resources(role, scope, project);
-            if let Some(target) = &board {
-                if role == Role::Worker && launch.has_board_worker() {
-                    effects = conversation::effects(launch, target, project)?;
-                }
-            }
+            let effects = launch.resources(role, scope, project);
             let transferable = if role == Role::Worker {
                 resources::transferable(&tx, &ticket)?
             } else {
                 Vec::new()
             };
-            if resources::blocked_except(&tx, &effects, &transferable)? {
+            if let Some(reason) = resources::wait_reason(&tx, &effects, &transferable)? {
                 if preview {
                     continue;
                 }
                 tx.execute(
-                    "UPDATE tickets SET waiting='等待工作树或测试环境可用',revision=revision+1
-                     WHERE id=?1 AND waiting IS NOT '等待工作树或测试环境可用'",
-                    [&ticket],
+                    "UPDATE tickets SET waiting=?2,revision=revision+1
+                     WHERE id=?1 AND waiting IS NOT ?2",
+                    params![ticket, reason],
                 )?;
                 continue;
             }
@@ -2796,7 +2792,7 @@ fn reserve_child_run(db: &Connection, launch: &Launch, owned_console: bool) -> R
             let scope = Scope::from_database(&child.scope);
             let effects = launch.resources(role, scope, project);
             let transferable = resources::transferable(db, &child.ticket_id)?;
-            if resources::blocked_except(db, &effects, &transferable)? {
+            if resources::wait_reason(db, &effects, &transferable)?.is_some() {
                 continue;
             }
             let token = id();

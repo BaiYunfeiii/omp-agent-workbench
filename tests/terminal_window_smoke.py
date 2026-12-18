@@ -141,6 +141,8 @@ def host(folder, package, standalone, gui):
         "--signals=" + str(folder),
     ]
     args += ["--drive-board"] if gui else ["--viewer-test", "--drive-window"]
+    if "--shared-directory" in sys.argv:
+        args.append("--shared-directory")
     args.extend(a for a in sys.argv if a in ("--follow","--park-open","--card-flow","--router-question","--exit-first","--auto-sleep","--finish-round","--finish-before-answer"))
     args.extend(a for a in sys.argv if a.startswith("--previous-gateway="))
     if "--card-summary" in sys.argv:
@@ -244,6 +246,9 @@ def exercise(folder, package, standalone, gui):
         command.append("--card-summary")
     if "--router-question" in sys.argv:
         (folder / "router-question").touch()
+    if "--shared-directory" in sys.argv:
+        command.append("--shared-directory")
+    if "--router-question" in sys.argv or "--shared-directory" in sys.argv:
         for value in sys.argv:
             if value.startswith("--previous-gateway="):
                 command.append("--previous-gateway=" + str(Path(value.split("=",1)[1]).resolve(strict=True)))
@@ -286,7 +291,8 @@ def exercise(folder, package, standalone, gui):
                 return result
 
             first = None
-            if "--follow" in sys.argv:
+            drive_steps = "--follow" in sys.argv or "--shared-directory" in sys.argv
+            if drive_steps:
                 with ExitStack() as stack:
                     if "--card-flow" in sys.argv:
                         signal("open.json")
@@ -313,7 +319,8 @@ def exercise(folder, package, standalone, gui):
                             (folder/(label+".clicked")).touch()
                         click_action("open",878)
                     sequence = [6] if "--auto-sleep" in sys.argv and "--router-question" in sys.argv else []
-                    for n in sequence + ([0] if "--park-open" in sys.argv or "--exit-first" in sys.argv else []) + [1,2,3,4,5]:
+                    sequence += ([0] if "--park-open" in sys.argv or "--exit-first" in sys.argv else []) + [1,2,3,4,5]
+                    for n in ([0] if "--shared-directory" in sys.argv else sequence):
                         if "--card-flow" in sys.argv and n==3:
                             click_action("complete",963)
                             click_action("reopen1",1306)
@@ -331,7 +338,7 @@ def exercise(folder, package, standalone, gui):
                             desktop.screenshot(hwnd,CAPTURES/("conversation-active-"+str(n)+".png"),sparse=True)
                     if "--card-flow" in sys.argv:
                         close(job,hwnd)
-            for step in (() if "--follow" in sys.argv else (1, 2)):
+            for step in (() if drive_steps else (1, 2)):
                 signal("first.json" if step == 1 else "second.json")
                 live = processes()
                 viewer, worker = live["viewer"], live["worker"]
@@ -351,7 +358,7 @@ def exercise(folder, package, standalone, gui):
                 wait(lambda: not viewer.is_running(), "viewer detach", 6)
                 assert worker.is_running()
                 (folder / ("detached" if step == 1 else "checked")).touch()
-            if "--follow" not in sys.argv:
+            if not drive_steps:
                 print("PASS Chinese input, resize, Ctrl+], same process, reattached draft")
         wait(lambda: (folder / "result").exists(), "fixture completion")
         assert (folder / "result").read_text() == "0"

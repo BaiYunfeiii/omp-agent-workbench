@@ -11,7 +11,8 @@
 | 打开错误码 | 下一步 |
 | --- | --- |
 | `ticket_changed` | 刷新，看工单是否已换轮次，重新选择那一行 |
-| `worktree_busy`、`environment_busy`、`integration_busy` | 从 `ownerTicket` 定位占用它的任务。`uncertain` 表示需要先核对占用 |
+| `environment_busy`、`integration_busy` | 从 `ownerTicket` 定位占用指定环境的任务。`uncertain` 表示需要先核对占用 |
+| `worktree_busy` | 旧版的目录占用记录。v0.1.16 起看板主会话支持[同目录并行](board-tasks.md#同目录并行)。若新开会话仍报这个错误，请核对正在运行的 Gateway 版本 |
 | `journal_missing`、`journal_denied`、`journal_io` | 看本次弹窗里的原文件位置和 `osError`，检查移动、删除和读权限 |
 | `journal_changed`、`journal_writing` | 核对是否还有其他窗口在写同一日志，保留原件，先不要覆盖 |
 | `exit_unverified`、`pending_tools`、`checkpoint_missing` | 检查上次退出、未完成的工具和保存点，避免重发原委托 |

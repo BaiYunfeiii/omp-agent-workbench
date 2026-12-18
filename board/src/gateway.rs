@@ -768,6 +768,15 @@ impl Ticket {
         self.state == "failed" || self.current_error
     }
 
+    fn resource_wait(&self) -> Option<&str> {
+        self.waiting.as_deref().filter(|reason| {
+            matches!(
+                *reason,
+                "等待集成环境空闲" | "等待测试环境空闲" | "等待工作目录空闲"
+            )
+        })
+    }
+
     /// The persisted waiting text can outlive the configuration that produced it.
     /// Use live state for the card and keep explanations in the detail pane.
     pub fn headline(&self, dispatch: bool) -> &str {
@@ -831,10 +840,7 @@ impl Ticket {
                 if pos.up_next {
                     return "下一项";
                 }
-                if self.waiting.as_deref() == Some("等待工作树或测试环境可用") {
-                    return "等待目录或测试环境可用";
-                }
-                return "自动排队";
+                return self.resource_wait().unwrap_or("自动排队");
             }
             if self.saved.as_ref().is_some_and(|s| s.status == "saved") {
                 return "等你回复";
@@ -981,16 +987,13 @@ impl Ticket {
                 _ => "请核对分派记录",
             },
             "queued" | "ready" if !dispatch => "自动执行未开启",
-            "queued" | "ready" if self.waiting.as_deref() == Some("等待工作树或测试环境可用") => {
-                "正在等其他任务释放资源"
-            }
-            "queued" | "ready" => "排队中",
+            "queued" | "ready" => self.resource_wait().unwrap_or("排队中"),
             "routing" => "正在安排任务",
             "working" => "运行中",
             "active" => "跟进中",
             "waiting_children" => "等待子任务完成",
             "waiting_deployment" => "等待部署",
-            "verification_ready" => "等待测试",
+            "verification_ready" => self.resource_wait().unwrap_or("等待测试"),
             "verifying" => "测试中",
             _ => self.execution(),
         }
@@ -2086,6 +2089,25 @@ mod tests {
         t.clarification = Some("question".into());
         t.scope = Some("research".into());
         assert!(!t.can_discuss());
+    }
+
+    #[test]
+    fn backlog_shows_only_the_specific_resource_wait() {
+        let mut ticket: Ticket = serde_json::from_value(serde_json::json!({
+            "id":"demo", "revision":1, "tags":[], "text":"task", "title":"demo",
+            "state":"ready","scope":"agent","sessions":[],
+            "queue":{"pos":1,"mode":"normal","next":false},
+            "waiting":"等待工作树或测试环境可用"
+        }))
+        .unwrap();
+        assert_eq!(ticket.headline(true), "自动排队");
+        ticket.waiting = Some("等待集成环境空闲".into());
+        assert_eq!(ticket.headline(true), "等待集成环境空闲");
+        ticket.queue.as_mut().unwrap().up_next = true;
+        assert_eq!(ticket.headline(true), "下一项");
+        ticket.state = "verification_ready".into();
+        ticket.waiting = Some("等待测试环境空闲".into());
+        assert_eq!(ticket.headline(true), "等待测试环境空闲");
     }
 
     #[test]

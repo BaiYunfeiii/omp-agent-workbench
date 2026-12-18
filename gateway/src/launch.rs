@@ -430,6 +430,11 @@ impl Launch {
 
     pub fn resources(&self, role: Role, scope: Scope, project: Option<&Project>) -> Vec<Resource> {
         match (role, scope, project) {
+            // Board agents share their starting directory. The agent decides
+            // whether to create a worktree. Only a named integration is exclusive.
+            (Role::Worker, Scope::Agent, Some(project)) => {
+                project.effects.integration.clone().into_iter().collect()
+            }
             (Role::Child, Scope::Implement, Some(project)) => {
                 vec![project.effects.worktree.clone()]
             }

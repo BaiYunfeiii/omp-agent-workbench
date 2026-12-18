@@ -19,7 +19,7 @@ def worker(root, mode):
         url,
         "/v2/board/claim",
         os.environ["OMP_WORKBENCH_CLAIM"],
-        {**ref, "cwd": str(Path.cwd()), "sessionFile": str(root / "fake.jsonl")},
+        {**ref, "cwd": str(Path.cwd()), "sessionFile": str(root / f"{ref['sessionId']}.jsonl")},
     )
     assert link.status == 200, link.body
     token = link.body["token"]
@@ -83,6 +83,76 @@ class Review(CardLifecycle):
 
     def query(self, tid, token=None):
         return request(self.url, f"/v2/tickets/{tid}/inspection", token or self.control)
+
+    def shared_project(self, **claims):
+        config = self.launch_config()
+        config["projects"] = {
+            "demo": dict(cwd=str(self.project), developmentWorker=config["worker"], **claims)
+        }
+        self.launch_config = lambda: config
+
+    def two_slots(self):
+        path = "/v2/execution-limit"
+        rev = self.ok(request(self.url, path, self.control))["revision"]
+        self.ok(request(self.url, path, self.control, {"limit": 2, "revision": rev}))
+
+    def finish_workers(self):
+        (self.directory / "shutdown").touch()
+        self.wait_for("fixture workers exited", lambda: all(not t["card"]["running"] for t in self.snapshot()))
+
+    def test_same_directory_runs_two_board_sessions_but_not_a_third(self):
+        self.mode = "hold"
+        self.start_gateway(launch=True)
+        self.two_slots()
+        first = self.start_task("Trace a failed order")
+        second = self.start_task("Check a missing account")
+        for tid in (first, second):
+            self.wait_for("both workers bound", lambda: self.ticket(tid)["sessions"])
+        a, b = self.ticket(first), self.ticket(second)
+        self.assertNotEqual(a["sessions"][0]["id"], b["sessions"][0]["id"])
+        for card in (a, b):
+            self.assertEqual(card["workingDirectory"], str(self.project))
+            self.assertEqual(card["resourceClaims"], [])
+            self.assertEqual(card["card"]["running"], 1)
+        third = self.start_task("Review logs")
+        self.assertEqual(self.ticket(third)["state"], "queued")
+        self.assertEqual(self.ticket(third)["card"]["running"], 0)
+        (self.directory / "shutdown").touch()
+        self.wait_for("third task starts when capacity frees", lambda: self.ticket(third)["sessions"])
+        self.finish_workers()
+
+    def test_project_and_git_root_do_not_serialize_board_workers(self):
+        self.shared_project(environmentClaim="test-only")
+        (self.project / ".git").mkdir()
+        subfolder = self.project / "client"
+        subfolder.mkdir()
+        first = self.staged("Check service")
+        self.two_slots()
+        self.ok(self.change(subfolder))
+        second = self.start_task("Check UI")
+        self.wait_for("second result", lambda: self.ticket(second)["state"] == "delivered")
+        for tid in (first, second):
+            card = self.ticket(tid)
+            self.assertEqual(card["projectId"], "demo")
+            self.assertEqual(card["resourceClaims"], [])
+            self.assertEqual(card["card"]["running"], 1)
+        self.finish_workers()
+
+    def test_explicit_integration_is_still_exclusive(self):
+        self.shared_project(integrationClaim="shared-integration")
+        first = self.staged()
+        self.two_slots()
+        held = self.ticket(first)
+        self.assertEqual([c["namespace"] for c in held["resourceClaims"]], ["integration"])
+        second = self.start_task("Check integration")
+        self.wait_for("specific wait reason", lambda: self.ticket(second).get("waiting") == "等待集成环境空闲")
+        self.assertEqual(self.ticket(second)["sessions"], [])
+        instance = held["sessions"][0]["instance"]
+        self.ok(self.post("review", self.command(first, "leave", instance=instance)))
+        (self.directory / "release").touch()
+        self.wait_for("automatically dispatched", lambda: self.ticket(second)["sessions"])
+        self.assertEqual(self.ticket(first)["resourceClaims"], [])
+        self.finish_workers()
 
     def command(self, tid, action, **extra):
         t = self.ticket(tid)

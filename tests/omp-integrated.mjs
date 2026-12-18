@@ -21,6 +21,7 @@ const boardApproval = process.argv.includes("--board-approval");
 const sleepTest=process.argv.includes("--auto-sleep");
 const finishRound=process.argv.includes("--finish-round")||process.argv.includes("--card-flow");
 const lifecycle = process.argv.includes("--session-lifecycle");
+const sharedDirectory = process.argv.includes("--shared-directory");
 const routerQuestion = process.argv.includes("--router-question");
 const viewerTest = process.argv.includes("--viewer-test");
 const manualViewer=process.argv.includes("--drive-window");
@@ -298,10 +299,10 @@ await withTerminals(import.meta.path, root => {
     } : {}),
     activation,
   }));
-  const previous = routerQuestion && process.argv.find(arg=>arg.startsWith("--previous-gateway="))?.slice("--previous-gateway=".length);
+  const previous = (routerQuestion || sharedDirectory) && process.argv.find(arg=>arg.startsWith("--previous-gateway="))?.slice("--previous-gateway=".length);
   const startGateway = (port = "0", exe = binary) => Bun.spawn([exe], { cwd, env: { ...process.env,
     OMP_WORKBENCH_TOKEN: control, OMP_WORKBENCH_SOURCE_TOKEN: source, OMP_WORKBENCH_PORT: port,
-    OMP_WORKBENCH_LIMIT: nativeParallel ? "2" : "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
+    OMP_WORKBENCH_LIMIT: nativeParallel || sharedDirectory ? "2" : "1", OMP_WORKBENCH_DB: join(root, "workbench.sqlite"), OMP_WORKBENCH_LAUNCH: launch,
     OMP_WORKBENCH_NOTIFICATIONS: "off",
   }, stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   let gateway = startGateway("0", previous || binary);
@@ -485,6 +486,56 @@ await withTerminals(import.meta.path, root => {
         assert.equal((await post("terminal",{...req,instanceId:"stale"})).status,409);
         assert.equal((await receive("/v2/board/save-session",req,source)).status,403);
         await Bun.sleep(1200);
+        if (sharedDirectory) {
+          assert.equal((await post("save-session", req)).status, 200);
+          const saved = await until(async () => { const t = await read(); return t.state === "parked" && t; }, read);
+          if (previous) {
+            assert.ok(saved.resourceClaims.some(c => c.namespace === "worktree" && !c.uncertain));
+            gateway.kill();
+            await gateway.exited;
+            gateway = startGateway(address.split(":").at(-1));
+            assert.equal(await gatewayAddress(gateway), address);
+          }
+          const paused = await read();
+          assert.equal(paused.saved.id, saved.saved.id);
+          assert.deepEqual(paused.resourceClaims, []);
+          assert.equal(paused.reopen, original.id);
+          const other = await post("submit", {...input, eventId:"parallel", text:"independent account check"});
+          assert.equal(other.status, 202);
+          const second = other.body.ticketId;
+          assert.notEqual(second, first);
+          const otherCard = async () => (await snapshot()).tickets.find(t => t.id === second);
+          try {
+            const ready = await until(async () => {
+              const t = await otherCard();
+              return t.sessions[0]?.terminal?.canSave && t;
+            }, otherCard);
+            assert.equal(ready.workingDirectory, paused.workingDirectory);
+            assert.deepEqual(ready.resourceClaims, []);
+            assert.notEqual(ready.sessions[0].id, original.id);
+            const action = {...req, revision: paused.revision};
+            const opened = await post("reopen", action);
+            assert.equal(opened.status, 200, JSON.stringify(opened));
+            assert.equal((await post("reopen", action)).status, 409);
+            const current = await read();
+            assert.equal(current.sessions[0].id, original.id);
+            assert.equal(current.sessions[0].questions[0].id, original.questions[0].id);
+            assert.equal((await otherCard()).sessions[0].instance, ready.sessions[0].instance);
+            assert.equal((await snapshot()).executionLimit.occupied, 2);
+            eventFile("step0.json", {text:""});
+            await until(() => existsSync(join(fixtureSignal, "typed0")), read);
+            await until(async () => !(await read()).card.running, read);
+            assert.equal((await read()).saved.id, saved.saved.id);
+            assert.equal((await otherCard()).card.running, 1);
+            console.log("PASS saved session reopens beside a second OMP in the same directory, preserving both identities and rejecting duplicate open");
+          } finally {
+            await receive("/v2/tickets/" + second + "/stop", {});
+            await receive("/v2/tickets/" + first + "/stop", {});
+            await until(async () => (await snapshot()).executionLimit.occupied === 0, snapshot);
+            first = undefined;
+          }
+          return;
+        }
         if (sleepTest){
           const prefs=(await post("settings")).body;
           assert.equal(prefs.idleMinutes,10);
@@ -603,7 +654,8 @@ await withTerminals(import.meta.path, root => {
             const again=await closed();
             assert.equal(again.state,"parked",JSON.stringify(again));
             assert.equal(again.saved.id,initial.saved.id);
-            assert.ok(again.resourceClaims.length>0&&!again.card.canReconcile);
+            assert.deepEqual(again.resourceClaims, []);
+            assert.equal(again.card.canReconcile, false);
             await reopen(again);
             console.log("PASS saved, read only, released and re-opened");
           }else if (!routerQuestion) {
@@ -702,15 +754,16 @@ await withTerminals(import.meta.path, root => {
           const stopped=await read();
           assert.equal(stopped.state,"stopped");
           assert.equal(stopped.saved,undefined);
-          assert.ok(stopped.card.canReconcile);
+          assert.equal(stopped.card.canReconcile, false);
+          assert.deepEqual(stopped.resourceClaims, []);
           assert.equal((await post("reply",{ticketId:first,checkpoint:parked.saved.id,revision:parked.revision,
             eventId:"after-stop",answer:"do not start"})).status,409);
-          console.log("PASS stopping a parked session preserves a resource check and forbids a late reply");
+          console.log("PASS stopping a parked session leaves no directory claim and forbids a late reply");
           return;
         }
         assert.equal(parked.sessions[0].questions.length,1);
         assert.equal((await snapshot()).executionLimit.occupied,0);
-        assert.ok(parked.resourceClaims.some(c=>!c.uncertain));
+        assert.deepEqual(parked.resourceClaims, []);
         console.log("PASS saved discussion and released slot");
         if (guiProof) {
           eventFile("parked.json");
@@ -826,13 +879,10 @@ await withTerminals(import.meta.path, root => {
         await until(async () => (await snapshot()).executionLimit.occupied===0,snapshot);
         if (nativeBoard) {
           const stopped = (await snapshot()).tickets.find(t=>t.id===first);
-          assert.ok(stopped.resourceClaims.some(c=>c.uncertain));
+          assert.deepEqual(stopped.resourceClaims, []);
+          assert.equal(stopped.card.canReconcile, false);
           assert.equal(await Bun.file(join(child, "sample.txt")).text(), "sample-evidence\n");
           assert.ok(!existsSync(join(child,"must-not-write.txt")));
-          const checked = await receive("/v2/tickets/"+first+"/reconcile-effects", {
-            revision:stopped.revision, evidence:"Checked fixture input and absence of the proposed output after stop.",
-          });
-          assert.equal(checked.status,204);
         }
         first=undefined;
       };

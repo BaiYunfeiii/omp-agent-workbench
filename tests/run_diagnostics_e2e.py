@@ -262,7 +262,8 @@ class Diagnostics(BoardTasks):
         tid = self.submit("worker")
         result = self.failed(tid)
         self.assertEqual((result["component"], result["exitCode"]), ("worker", 17))
-        self.assertTrue(self.ticket(tid)["card"]["canReconcile"])
+        self.assertFalse(self.ticket(tid)["card"]["canReconcile"])
+        self.assertEqual(self.ticket(tid)["resourceClaims"], [])
 
     def test_exit_before_claim(self):
         self.worker = "before"

@@ -125,6 +125,10 @@
 
 **[v0.1.15](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.15) 本机已验。** [接着写草稿](releases/board-tasks.md#接着写草稿) · [验证结果](verification.md#卡片摘要与日常操作联测目标)。按工作库和工单加密保存，目录和休眠合并提交，统一「打开看板」。已保存的看板草稿不单独拦截升级。失联和待核对提交不偷偷重发。后续关注多窗口同稿冲突、非正常关机及账户变化。
 
+### B100 同目录启动多个看板会话
+
+**[v0.1.16](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/tag/v0.1.16) 本机已验。** [看板会话共享工作目录](architecture.md#d62-看板会话共享工作目录)，是否拆 Git worktree 交给 Agent 和项目约定。[联测](verification.md#同目录并行与恢复)覆盖同目录及同项目子目录派工、旧版休眠后恢复、明确配置的集成环境、会话防重和并发上限。继续观察并行任务对同一文件的修改。
+
 ## 相关验证项
 
 | 编号 | 优先级 | 状态 | 需求 | 验收条件 |

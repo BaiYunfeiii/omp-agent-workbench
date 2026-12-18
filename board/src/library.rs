@@ -498,12 +498,8 @@ impl Board {
                         let action = terminal_action(t, session, true);
                         panel = panel
                             .child(
-                                text(
-                                    "退出后会释放名额。任务已占用的目录会保留，稍后可回来回复。",
-                                    14.,
-                                    INK,
-                                )
-                                .whitespace_normal(),
+                                text("退出后会释放名额，稍后可以打开原会话回复。", 14., INK)
+                                    .whitespace_normal(),
                             )
                             .child(
                                 text(

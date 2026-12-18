@@ -1863,23 +1863,7 @@ impl Board {
                 body.child(child_work_details(ticket))
             })
             .when(!ticket.resource_claims.is_empty(), |body| {
-                let resources = &ticket.resource_claims;
-                if resources.len() == 1
-                    && resources[0].namespace == "worktree"
-                    && !resources[0].uncertain
-                    && ticket
-                        .working_directory
-                        .as_deref()
-                        .is_some_and(|path| path == resources[0].key.trim_start_matches(r"\\?\"))
-                {
-                    if ticket.state == "parked" {
-                        body.child(text("此目录仍留给这项任务。", 13., MUTED))
-                    } else {
-                        body
-                    }
-                } else {
-                    body.child(resource_details(resources))
-                }
+                body.child(resource_details(&ticket.resource_claims))
             })
     }
 
