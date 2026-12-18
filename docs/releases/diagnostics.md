@@ -25,7 +25,7 @@
 
 v0.1.17 恢复前会核查正常退出及待处理工具，再比较整份 JSONL 的 SHA-256。仅文件内容发生字节变化就可能触发 `journal_changed`，包括追加空行或标题记录。此时尚未启动这次会话。文件修改时间变化本身不会触发这条错误。
 
-从源码取出[独立检查脚本](../../experiments/terminal/check_omp_session.py)，在出错电脑用启动工作台的同一账户执行。无需安装第三方包。默认使用 `OMP_WORKBENCH_DB` 或当前账户的默认库，查最近一次此类错误。先保留现场，不要覆盖日志、补写校验值或重新派工。
+从 v0.1.17 Release 单独下载 [check_omp_session.py](https://github.com/BaiYunfeiii/omp-agent-workbench/releases/download/v0.1.17/check_omp_session.py)，在出错电脑用启动工作台的同一账户执行。无需重装工作台或安装第三方包。[脚本源码](../../experiments/terminal/check_omp_session.py)默认使用 `OMP_WORKBENCH_DB` 或当前账户的默认库，查最近一次此类错误。先保留现场，不要覆盖日志、补写校验值或重新派工。
 
 ```powershell
 python -B .\check_omp_session.py
